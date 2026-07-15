@@ -1,0 +1,248 @@
+import AppKit
+import SwiftUI
+
+struct PetRootView: View {
+    @ObservedObject var session: PetSession
+    let onCollapseChanged: (Bool) -> Void
+
+    var body: some View {
+        Group {
+            if session.isCollapsed {
+                collapsedView
+                    .frame(width: 64, height: 64)
+            } else {
+                expandedView
+                    .frame(width: 376, height: 640)
+            }
+        }
+        .onChange(of: session.isCollapsed) { _, value in
+            onCollapseChanged(value)
+        }
+    }
+
+    private var collapsedView: some View {
+        Button {
+            session.setCollapsed(false)
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.indigo, Color.purple.opacity(0.85)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        Image(systemName: "pawprint.fill")
+                            .font(.system(size: 27, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 14, height: 14)
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
+            }
+        }
+        .buttonStyle(.plain)
+        .help("Open Desktop Pet")
+        .accessibilityLabel("Open Desktop Pet")
+    }
+
+    private var expandedView: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().opacity(0.5)
+            statusPanel
+            Divider().opacity(0.5)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if session.responseText.isEmpty && session.toolActivity.isEmpty {
+                            ContentUnavailableView(
+                                "Ready for Codex",
+                                systemImage: "sparkles",
+                                description: Text("Messages run in the pinned project with your existing Codex configuration.")
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 130)
+                        }
+
+                        if !session.responseText.isEmpty {
+                            Text(session.responseText)
+                                .font(.body)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                                .id("response-bottom")
+                        }
+
+                        ForEach(session.toolActivity) { activity in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: activity.isComplete ? "checkmark.circle.fill" : "gearshape.2.fill")
+                                    .foregroundStyle(activity.isComplete ? .green : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(activity.title).font(.caption.weight(.semibold))
+                                    if let detail = activity.detail {
+                                        Text(detail)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(3)
+                                    }
+                                }
+                            }
+                        }
+
+                        ForEach(session.pendingRequests) { request in
+                            PendingRequestCard(session: session, request: request)
+                        }
+                    }
+                    .padding(12)
+                }
+                .onChange(of: session.responseText) {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo("response-bottom", anchor: .bottom)
+                    }
+                }
+            }
+
+            Divider().opacity(0.5)
+            composer
+        }
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(.white.opacity(0.12), lineWidth: 1)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .bottomTrailing) {
+                Circle()
+                    .fill(LinearGradient(colors: [.indigo, .purple], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 36, height: 36)
+                    .overlay {
+                        Image(systemName: "pawprint.fill")
+                            .foregroundStyle(.white)
+                    }
+                Circle().fill(statusColor).frame(width: 9, height: 9)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Desktop Pet").font(.headline)
+                Text(statusText).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                session.setCollapsed(true)
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            .buttonStyle(.borderless)
+            .disabled(!session.pendingRequests.isEmpty)
+            .help(session.pendingRequests.isEmpty ? "Collapse" : "Resolve the pending request first")
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+            }
+            .buttonStyle(.borderless)
+            .help("Quit Desktop Pet")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var statusPanel: some View {
+        VStack(spacing: 4) {
+            statusRow("Codex", session.connectionInfo.map { "v\($0.codexVersion)" } ?? "—")
+            statusRow("Model", session.threadInfo?.model ?? "—")
+            statusRow("Sandbox", session.threadInfo?.sandbox ?? "—")
+            statusRow("Approval", session.threadInfo?.approvalPolicy ?? "—")
+            if let reviewer = session.threadInfo?.approvalsReviewer {
+                statusRow("Reviewer", reviewer)
+            }
+            statusRow("cwd", session.threadInfo?.cwd ?? "/Users/lecktang/Documents/desktop-pet")
+            if let home = session.connectionInfo?.codexHome {
+                statusRow("CODEX_HOME", home)
+            }
+            if let warning = session.connectionInfo?.warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let error = session.lastError {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(3)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private func statusRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
+            Text(value).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .font(.caption2.monospaced())
+    }
+
+    private var composer: some View {
+        VStack(spacing: 8) {
+            TextEditor(text: $session.composerText)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .frame(height: 58)
+                .padding(6)
+                .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .disabled(session.connectionState != .connected || session.isTurnActive)
+
+            HStack {
+                Button("Reconnect") { Task { await session.reconnect() } }
+                    .disabled(session.connectionState == .connecting || session.isTurnActive)
+                Button("New Task") { Task { await session.newTask() } }
+                    .disabled(session.connectionState != .connected || session.isTurnActive)
+                Spacer()
+                if session.isTurnActive {
+                    Button("Stop", role: .destructive) { Task { await session.stop() } }
+                } else {
+                    Button("Send") { Task { await session.send() } }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                        .buttonStyle(.borderedProminent)
+                        .disabled(
+                            session.connectionState != .connected
+                                || session.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(12)
+    }
+
+    private var statusColor: Color {
+        switch session.connectionState {
+        case .connected: session.isTurnActive ? .blue : .green
+        case .connecting: .yellow
+        case .failed: .red
+        case .disconnected: .gray
+        }
+    }
+
+    private var statusText: String {
+        switch session.connectionState {
+        case .connected: session.isTurnActive ? "Codex is working" : "Connected"
+        case .connecting: "Connecting…"
+        case let .failed(message): "Failed: \(message)"
+        case .disconnected: "Disconnected"
+        }
+    }
+}
