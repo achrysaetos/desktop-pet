@@ -6,16 +6,27 @@ final class CodexEventMapperTests: XCTestCase {
         XCTAssertEqual(
             CodexEventMapper.map(
                 method: "item/agentMessage/delta",
-                params: .object(["delta": .string("Hello")])
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-7"),
+                    "delta": .string("Hello"),
+                ])
             ),
-            .agentDelta("Hello")
+            .agentDelta(
+                threadID: "thread-1",
+                turnID: "turn-7",
+                delta: "Hello"
+            )
         )
         XCTAssertEqual(
             CodexEventMapper.map(
                 method: "turn/started",
-                params: .object(["turn": .object(["id": .string("turn-7")])])
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turn": .object(["id": .string("turn-7")]),
+                ])
             ),
-            .turnStarted("turn-7")
+            .turnStarted(threadID: "thread-1", turnID: "turn-7")
         )
     }
 
@@ -24,19 +35,26 @@ final class CodexEventMapperTests: XCTestCase {
             CodexEventMapper.map(
                 method: "turn/completed",
                 params: .object([
+                    "threadId": .string("thread-1"),
                     "turn": .object([
                         "id": .string("turn-7"),
                         "status": .string("interrupted"),
                     ]),
                 ])
             ),
-            .turnCompleted(id: "turn-7", status: .interrupted, message: nil)
+            .turnCompleted(
+                threadID: "thread-1",
+                turnID: "turn-7",
+                status: .interrupted,
+                message: nil
+            )
         )
 
         XCTAssertEqual(
             CodexEventMapper.map(
                 method: "turn/completed",
                 params: .object([
+                    "threadId": .string("thread-1"),
                     "turn": .object([
                         "id": .string("turn-8"),
                         "status": .string("failed"),
@@ -44,20 +62,31 @@ final class CodexEventMapperTests: XCTestCase {
                     ]),
                 ])
             ),
-            .turnCompleted(id: "turn-8", status: .failed, message: "boom")
+            .turnCompleted(
+                threadID: "thread-1",
+                turnID: "turn-8",
+                status: .failed,
+                message: "boom"
+            )
         )
 
         XCTAssertEqual(
             CodexEventMapper.map(
                 method: "turn/completed",
                 params: .object([
+                    "threadId": .string("thread-1"),
                     "turn": .object([
                         "id": .string("turn-9"),
                         "status": .string("completed"),
                     ]),
                 ])
             ),
-            .turnCompleted(id: "turn-9", status: .completed, message: nil)
+            .turnCompleted(
+                threadID: "thread-1",
+                turnID: "turn-9",
+                status: .completed,
+                message: nil
+            )
         )
     }
 
@@ -66,11 +95,27 @@ final class CodexEventMapperTests: XCTestCase {
             CodexEventMapper.map(
                 method: "error",
                 params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
                     "error": .object(["message": .string("temporary failure")]),
                     "willRetry": .bool(true),
                 ])
             ),
-            .retryingError(message: "temporary failure", willRetry: true)
+            .retryingError(
+                threadID: "thread-1",
+                turnID: "turn-1",
+                message: "temporary failure",
+                willRetry: true
+            )
+        )
+        XCTAssertNil(
+            CodexEventMapper.map(
+                method: "error",
+                params: .object([
+                    "error": .object(["message": .string("unscoped failure")]),
+                    "willRetry": .bool(false),
+                ])
+            )
         )
         XCTAssertEqual(
             CodexEventMapper.map(

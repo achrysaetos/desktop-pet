@@ -35,10 +35,15 @@ final class PetSessionTests: XCTestCase {
         session.composerText = "Hello"
 
         await session.send()
-        session.receive(.agentDelta("Hello"))
-        session.receive(.agentDelta(" there"))
+        session.receive(.agentDelta(threadID: "live-thread", turnID: "turn-1", delta: "Hello"))
+        session.receive(.agentDelta(threadID: "live-thread", turnID: "turn-1", delta: " there"))
         session.receive(
-            .turnCompleted(id: "turn-1", status: .completed, message: nil)
+            .turnCompleted(
+                threadID: "live-thread",
+                turnID: "turn-1",
+                status: .completed,
+                message: nil
+            )
         )
 
         XCTAssertEqual(session.responseText, "Hello there")
@@ -46,6 +51,23 @@ final class PetSessionTests: XCTestCase {
         XCTAssertNil(session.activeTurnID)
         let turns = await service.turnRequests
         XCTAssertEqual(turns.map(\.text), ["Hello"])
+    }
+
+    func testStopInterruptsTheActiveThreadAndTurn() async {
+        let service = FakeCodexService()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+        await session.connect()
+        session.composerText = "Keep working"
+        await session.send()
+
+        await session.stop()
+
+        let interrupts = await service.interruptRequests
+        XCTAssertEqual(interrupts, [.init(threadID: "live-thread", turnID: "turn-1")])
     }
 
     func testReconnectNeverAutomaticallyResendsInterruptedText() async {
@@ -65,6 +87,98 @@ final class PetSessionTests: XCTestCase {
         let turns = await service.turnRequests
         XCTAssertEqual(turns.map(\.text), ["Do this once"])
         XCTAssertFalse(session.isTurnActive)
+    }
+
+    func testStaleThreadAndTurnEventsCannotMutateActiveTurn() async {
+        let service = FakeCodexService()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+        await session.connect()
+        session.composerText = "Hello"
+        await session.send()
+
+        session.receive(
+            .agentDelta(threadID: "stale-thread", turnID: "turn-1", delta: "wrong thread")
+        )
+        session.receive(
+            .agentDelta(threadID: "live-thread", turnID: "stale-turn", delta: "wrong turn")
+        )
+        let staleItem: JSONValue = .object([
+            "id": .string("stale-item"),
+            "type": .string("commandExecution"),
+            "command": .string("rm -rf ignored"),
+        ])
+        session.receive(
+            .itemStarted(threadID: "stale-thread", turnID: "turn-1", item: staleItem)
+        )
+        session.receive(
+            .itemCompleted(threadID: "live-thread", turnID: "stale-turn", item: staleItem)
+        )
+        session.receive(
+            .retryingError(
+                threadID: "live-thread",
+                turnID: "stale-turn",
+                message: "wrong error",
+                willRetry: false
+            )
+        )
+        session.receive(
+            .turnCompleted(
+                threadID: "live-thread",
+                turnID: "stale-turn",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        XCTAssertEqual(session.responseText, "")
+        XCTAssertTrue(session.toolActivity.isEmpty)
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "turn-1")
+        XCTAssertNil(session.lastError)
+    }
+
+    func testResponseKeepsNewestValidUTF8WithinDisplayLimit() async {
+        let service = FakeCodexService()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+        await session.connect()
+        session.composerText = "Generate a long response"
+        await session.send()
+
+        let newest = "newest text ✅"
+        let oversized = String(repeating: "a", count: 600 * 1024) + newest
+        session.receive(
+            .agentDelta(threadID: "live-thread", turnID: "turn-1", delta: oversized)
+        )
+
+        XCTAssertLessThanOrEqual(session.responseText.utf8.count, 512 * 1024)
+        XCTAssertTrue(session.responseText.hasPrefix("[Earlier output truncated]\n"))
+        XCTAssertTrue(session.responseText.hasSuffix(newest))
+        XCTAssertNotNil(session.responseText.data(using: .utf8))
+    }
+
+    func testFailedConnectCancelsEventConsumer() async {
+        let recorder = StreamTerminationRecorder()
+        let service = FailingCodexService(recorder: recorder)
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+
+        await session.connect()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(session.connectionState, .failed("connection failed"))
+        let eventConsumerTerminated = await recorder.terminated
+        XCTAssertTrue(eventConsumerTerminated)
     }
 
     func testPendingRequestsQueueResolveAndUserInputAutoResolves() async throws {
@@ -162,10 +276,16 @@ private actor FakeCodexService: CodexServing {
         let result: JSONValue
     }
 
+    struct InterruptRequest: Sendable, Equatable {
+        let threadID: String
+        let turnID: String
+    }
+
     nonisolated let events: AsyncStream<CodexEvent> = AsyncStream { _ in }
 
     private(set) var lastThreadRequest: ThreadRequest?
     private(set) var turnRequests: [TurnRequest] = []
+    private(set) var interruptRequests: [InterruptRequest] = []
     private(set) var responses: [Response] = []
 
     func connect() async throws -> ConnectionInfo {
@@ -193,13 +313,60 @@ private actor FakeCodexService: CodexServing {
         return TurnInfo(id: "turn-1")
     }
 
-    func interrupt(threadId: String, turnId: String) async throws {}
+    func interrupt(threadId: String, turnId: String) async throws {
+        interruptRequests.append(InterruptRequest(threadID: threadId, turnID: turnId))
+    }
 
     func respond(requestId: RPCID, result: JSONValue) async throws {
         responses.append(Response(id: requestId, result: result))
     }
 
     func disconnect() async {}
+}
+
+private actor StreamTerminationRecorder {
+    private(set) var terminated = false
+
+    func recordTermination() {
+        terminated = true
+    }
+}
+
+private actor FailingCodexService: CodexServing {
+    nonisolated let events: AsyncStream<CodexEvent>
+    private let eventContinuation: AsyncStream<CodexEvent>.Continuation
+
+    init(recorder: StreamTerminationRecorder) {
+        let (events, continuation) = AsyncStream.makeStream(of: CodexEvent.self)
+        self.events = events
+        eventContinuation = continuation
+        continuation.onTermination = { _ in
+            Task { await recorder.recordTermination() }
+        }
+    }
+
+    func connect() async throws -> ConnectionInfo {
+        throw TestConnectionError.failed
+    }
+
+    func startOrResumeThread(cwd: String, savedThreadId: String?) async throws -> ThreadInfo {
+        fatalError("Connection must fail first")
+    }
+
+    func startTurn(threadId: String, text: String) async throws -> TurnInfo {
+        fatalError("Connection must fail first")
+    }
+
+    func interrupt(threadId: String, turnId: String) async throws {}
+    func respond(requestId: RPCID, result: JSONValue) async throws {}
+
+    func disconnect() async {}
+}
+
+private enum TestConnectionError: Error, LocalizedError {
+    case failed
+
+    var errorDescription: String? { "connection failed" }
 }
 
 private final class InMemoryPetPreferencesStore: PetPreferencesStoring, @unchecked Sendable {

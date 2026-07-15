@@ -2,15 +2,15 @@ import XCTest
 @testable import DesktopPet
 
 final class JSONRPCMessageTests: XCTestCase {
-    func testLineFramerRetainsPartialLineAndEmitsCompleteMessages() {
+    func testLineFramerRetainsPartialLineAndEmitsCompleteMessages() throws {
         var framer = JSONLineFramer()
 
-        XCTAssertEqual(framer.append(Data("{\"id\":1".utf8)), [])
+        XCTAssertEqual(try framer.append(Data("{\"id\":1".utf8)), [])
         XCTAssertEqual(
-            framer.append(Data("}\n\n{\"method\":\"ready\"}\npartial".utf8)),
+            try framer.append(Data("}\n\n{\"method\":\"ready\"}\npartial".utf8)),
             ["{\"id\":1}", "{\"method\":\"ready\"}"]
         )
-        XCTAssertEqual(framer.append(Data(" line\n".utf8)), ["partial line"])
+        XCTAssertEqual(try framer.append(Data(" line\n".utf8)), ["partial line"])
     }
 
     func testClassifierDistinguishesResponseNotificationAndServerRequest() throws {
@@ -32,5 +32,22 @@ final class JSONRPCMessageTests: XCTestCase {
         XCTAssertEqual(PendingServerRequest(id: .integer(4), method: "item/tool/requestUserInput", params: params).kind, .userInput)
         XCTAssertEqual(PendingServerRequest(id: .integer(5), method: "mcpServer/elicitation/request", params: params).kind, .mcpElicitation)
         XCTAssertEqual(PendingServerRequest(id: .integer(6), method: "future/request", params: params).kind, .unsupported)
+    }
+
+    func testLineFramerRejectsOversizedPartialFrame() {
+        var framer = JSONLineFramer(maxFrameBytes: 8)
+
+        XCTAssertThrowsError(try framer.append(Data(repeating: 0x61, count: 9))) { error in
+            XCTAssertEqual(error as? JSONLineFramerError, .frameTooLarge(limit: 8))
+        }
+    }
+
+    func testLineFramerRejectsIncompleteFrameAtEOF() throws {
+        var framer = JSONLineFramer()
+        XCTAssertEqual(try framer.append(Data("{\"id\":".utf8)), [])
+
+        XCTAssertThrowsError(try framer.finish()) { error in
+            XCTAssertEqual(error as? JSONLineFramerError, .incompleteFrame(bytes: 6))
+        }
     }
 }

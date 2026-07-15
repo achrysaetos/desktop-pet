@@ -55,12 +55,22 @@ enum TurnStatus: Equatable, Sendable {
 enum CodexEvent: Equatable, Sendable {
     case connected(ConnectionInfo)
     case threadReady(ThreadInfo)
-    case turnStarted(String)
-    case agentDelta(String)
-    case itemStarted(JSONValue)
-    case itemCompleted(JSONValue)
-    case turnCompleted(id: String, status: TurnStatus, message: String?)
-    case retryingError(message: String, willRetry: Bool)
+    case turnStarted(threadID: String, turnID: String)
+    case agentDelta(threadID: String, turnID: String, delta: String)
+    case itemStarted(threadID: String, turnID: String, item: JSONValue)
+    case itemCompleted(threadID: String, turnID: String, item: JSONValue)
+    case turnCompleted(
+        threadID: String,
+        turnID: String,
+        status: TurnStatus,
+        message: String?
+    )
+    case retryingError(
+        threadID: String,
+        turnID: String,
+        message: String,
+        willRetry: Bool
+    )
     case pendingRequest(PendingServerRequest)
     case requestResolved(RPCID?)
     case compatibilityError(String)
@@ -71,38 +81,63 @@ enum CodexEventMapper {
     static func map(method: String, params: JSONValue) -> CodexEvent? {
         switch method {
         case "turn/started":
-            guard let id = params["turn"]?["id"]?.stringValue else { return nil }
-            return .turnStarted(id)
+            guard
+                let threadID = params["threadId"]?.stringValue,
+                let turnID = params["turn"]?["id"]?.stringValue
+            else { return nil }
+            return .turnStarted(threadID: threadID, turnID: turnID)
 
         case "item/agentMessage/delta":
-            guard let delta = params["delta"]?.stringValue else { return nil }
-            return .agentDelta(delta)
+            guard
+                let threadID = params["threadId"]?.stringValue,
+                let turnID = params["turnId"]?.stringValue,
+                let delta = params["delta"]?.stringValue
+            else { return nil }
+            return .agentDelta(threadID: threadID, turnID: turnID, delta: delta)
 
         case "item/started":
-            return params["item"].map(CodexEvent.itemStarted)
+            guard
+                let threadID = params["threadId"]?.stringValue,
+                let turnID = params["turnId"]?.stringValue,
+                let item = params["item"]
+            else { return nil }
+            return .itemStarted(threadID: threadID, turnID: turnID, item: item)
 
         case "item/completed":
-            return params["item"].map(CodexEvent.itemCompleted)
+            guard
+                let threadID = params["threadId"]?.stringValue,
+                let turnID = params["turnId"]?.stringValue,
+                let item = params["item"]
+            else { return nil }
+            return .itemCompleted(threadID: threadID, turnID: turnID, item: item)
 
         case "turn/completed":
             guard
+                let threadID = params["threadId"]?.stringValue,
                 let turn = params["turn"],
-                let id = turn["id"]?.stringValue,
+                let turnID = turn["id"]?.stringValue,
                 let rawStatus = turn["status"]?.stringValue
             else { return nil }
             let message = turn["error"]?["message"]?.stringValue
                 ?? params["error"]?["message"]?.stringValue
             return .turnCompleted(
-                id: id,
+                threadID: threadID,
+                turnID: turnID,
                 status: TurnStatus(rawStatus),
                 message: message
             )
 
         case "error":
+            guard
+                let threadID = params["threadId"]?.stringValue,
+                let turnID = params["turnId"]?.stringValue
+            else { return nil }
             let message = params["error"]?["message"]?.stringValue
                 ?? params["message"]?.stringValue
                 ?? "Unknown Codex error"
             return .retryingError(
+                threadID: threadID,
+                turnID: turnID,
                 message: message,
                 willRetry: params["willRetry"]?.boolValue ?? false
             )

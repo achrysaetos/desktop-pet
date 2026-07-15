@@ -83,15 +83,29 @@ private struct RPCEnvelope: Decodable {
     let error: RPCError?
 }
 
+enum JSONLineFramerError: Error, Equatable, Sendable {
+    case frameTooLarge(limit: Int)
+    case incompleteFrame(bytes: Int)
+}
+
 struct JSONLineFramer: Sendable {
+    let maxFrameBytes: Int
     private var buffer = Data()
 
-    mutating func append(_ data: Data) -> [String] {
+    init(maxFrameBytes: Int = 8 * 1024 * 1024) {
+        self.maxFrameBytes = max(1, maxFrameBytes)
+    }
+
+    mutating func append(_ data: Data) throws -> [String] {
         buffer.append(data)
         var lines: [String] = []
 
         while let newline = buffer.firstIndex(of: 0x0A) {
             let lineData = buffer[..<newline]
+            guard lineData.count <= maxFrameBytes else {
+                buffer.removeAll(keepingCapacity: false)
+                throw JSONLineFramerError.frameTooLarge(limit: maxFrameBytes)
+            }
             buffer.removeSubrange(...newline)
             guard let line = String(data: lineData, encoding: .utf8) else { continue }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -100,7 +114,19 @@ struct JSONLineFramer: Sendable {
             }
         }
 
+        guard buffer.count <= maxFrameBytes else {
+            buffer.removeAll(keepingCapacity: false)
+            throw JSONLineFramerError.frameTooLarge(limit: maxFrameBytes)
+        }
+
         return lines
+    }
+
+    mutating func finish() throws {
+        guard !buffer.isEmpty else { return }
+        let byteCount = buffer.count
+        buffer.removeAll(keepingCapacity: false)
+        throw JSONLineFramerError.incompleteFrame(bytes: byteCount)
     }
 }
 

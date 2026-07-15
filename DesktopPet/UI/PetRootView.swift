@@ -101,9 +101,7 @@ struct PetRootView: View {
                     .padding(12)
                 }
                 .onChange(of: session.responseText) {
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        proxy.scrollTo("response-bottom", anchor: .bottom)
-                    }
+                    proxy.scrollTo("response-bottom", anchor: .bottom)
                 }
             }
 

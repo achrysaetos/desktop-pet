@@ -44,6 +44,9 @@ struct ToolActivity: Identifiable, Equatable, Sendable {
 final class PetSession: ObservableObject {
     typealias ServiceFactory = @Sendable () -> any CodexServing
 
+    private static let maxResponseBytes = 512 * 1024
+    private static let responseTruncationMarker = "[Earlier output truncated]\n"
+
     @Published var composerText = ""
     @Published private(set) var connectionState: PetConnectionState = .disconnected
     @Published private(set) var connectionInfo: ConnectionInfo?
@@ -80,8 +83,19 @@ final class PetSession: ObservableObject {
     }
 
     convenience init() {
+        let executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/codex")
+        let workingDirectoryURL = URL(
+            fileURLWithPath: "/Users/lecktang/Documents/desktop-pet",
+            isDirectory: true
+        )
+        let runtimeContext = CodexRuntimeContext.live(
+            executableURL: executableURL,
+            workingDirectoryURL: workingDirectoryURL
+        )
         self.init(
-            serviceFactory: { CodexAppServer.live() },
+            serviceFactory: {
+                CodexAppServer.live(runtimeContext: runtimeContext)
+            },
             preferencesStore: UserDefaultsPetPreferencesStore(),
             cwd: "/Users/lecktang/Documents/desktop-pet"
         )
@@ -119,7 +133,10 @@ final class PetSession: ObservableObject {
         } catch {
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
+            eventTask?.cancel()
+            eventTask = nil
             await newService.disconnect()
+            service = nil
         }
     }
 
@@ -224,14 +241,21 @@ final class PetSession: ObservableObject {
         case let .threadReady(info):
             threadInfo = info
 
-        case let .turnStarted(id):
-            activeTurnID = id
+        case let .turnStarted(threadID, turnID):
+            guard
+                threadID == threadInfo?.id,
+                isTurnActive,
+                activeTurnID == nil || activeTurnID == turnID
+            else { return }
+            activeTurnID = turnID
             isTurnActive = true
 
-        case let .agentDelta(delta):
-            responseText.append(delta)
+        case let .agentDelta(threadID, turnID, delta):
+            guard matchesActiveTurn(threadID: threadID, turnID: turnID) else { return }
+            appendResponse(delta)
 
-        case let .itemStarted(item):
+        case let .itemStarted(threadID, turnID, item):
+            guard matchesActiveTurn(threadID: threadID, turnID: turnID) else { return }
             cache(item)
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
@@ -240,7 +264,8 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .itemCompleted(item):
+        case let .itemCompleted(threadID, turnID, item):
+            guard matchesActiveTurn(threadID: threadID, turnID: turnID) else { return }
             cache(item)
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
@@ -249,14 +274,16 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .turnCompleted(_, status, message):
+        case let .turnCompleted(threadID, turnID, status, message):
+            guard matchesActiveTurn(threadID: threadID, turnID: turnID) else { return }
             isTurnActive = false
             activeTurnID = nil
             turnStatus = status
             if let message { lastError = message }
             clearPendingRequests()
 
-        case let .retryingError(message, willRetry):
+        case let .retryingError(threadID, turnID, message, willRetry):
+            guard matchesActiveTurn(threadID: threadID, turnID: turnID) else { return }
             lastError = willRetry ? "Retrying: \(message)" : message
 
         case let .pendingRequest(request):
@@ -335,6 +362,25 @@ final class PetSession: ObservableObject {
         for task in autoResolutionTasks.values { task.cancel() }
         autoResolutionTasks.removeAll()
         pendingRequests.removeAll()
+    }
+
+    private func matchesActiveTurn(threadID: String, turnID: String) -> Bool {
+        isTurnActive
+            && threadID == threadInfo?.id
+            && turnID == activeTurnID
+    }
+
+    private func appendResponse(_ delta: String) {
+        responseText.append(delta)
+        guard responseText.utf8.count > Self.maxResponseBytes else { return }
+
+        let marker = Self.responseTruncationMarker
+        let contentLimit = Self.maxResponseBytes - marker.utf8.count
+        var suffix = responseText.utf8.suffix(contentLimit)[...]
+        while let first = suffix.first, first & 0xC0 == 0x80 {
+            suffix = suffix.dropFirst()
+        }
+        responseText = marker + String(decoding: suffix, as: UTF8.self)
     }
 
     private func cache(_ item: JSONValue) {
