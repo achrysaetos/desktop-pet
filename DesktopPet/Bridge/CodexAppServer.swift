@@ -4,6 +4,7 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
     case notConnected
     case alreadyConnected
     case malformedResponse(String)
+    case requestTimedOut(String)
     case transportClosed(String)
 
     var errorDescription: String? {
@@ -14,6 +15,8 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
             "Codex is already connected."
         case let .malformedResponse(message):
             "Codex returned an incompatible response: \(message)"
+        case let .requestTimedOut(method):
+            "Codex request '\(method)' timed out."
         case let .transportClosed(message):
             message
         }
@@ -21,28 +24,26 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
 }
 
 actor CodexAppServer {
-    typealias VersionProvider = @Sendable () async throws -> String
-
     nonisolated let events: AsyncStream<CodexEvent>
 
     private static let verifiedVersion = "0.144.4"
 
     private let transport: any RPCTransport
-    private let versionProvider: VersionProvider
+    private let requestTimeout: Duration
     private let eventContinuation: AsyncStream<CodexEvent>.Continuation
 
     private var readerTask: Task<Void, Never>?
-    private var pending: [RPCID: CheckedContinuation<JSONValue, any Error>] = [:]
+    private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
     private var connected = false
     private var detectedVersion = "unknown"
 
     init(
         transport: any RPCTransport,
-        versionProvider: @escaping VersionProvider
+        requestTimeout: Duration = .seconds(30)
     ) {
         self.transport = transport
-        self.versionProvider = versionProvider
+        self.requestTimeout = requestTimeout
 
         var continuation: AsyncStream<CodexEvent>.Continuation!
         events = AsyncStream {
@@ -53,14 +54,6 @@ actor CodexAppServer {
 
     func connect() async throws -> ConnectionInfo {
         guard !connected else { throw CodexBridgeError.alreadyConnected }
-
-        let rawVersion: String
-        do {
-            rawVersion = try await versionProvider()
-        } catch {
-            rawVersion = "unknown"
-        }
-        detectedVersion = Self.extractVersion(from: rawVersion) ?? "unknown"
 
         try await transport.start()
         startReader()
@@ -74,13 +67,15 @@ actor CodexAppServer {
                 RPCWireEncoder.notification(method: "initialized")
             )
 
+            let userAgent = result["userAgent"]?.stringValue
+            detectedVersion = Self.extractVersion(from: userAgent ?? "") ?? "unknown"
             let warning = detectedVersion == Self.verifiedVersion
                 ? nil
                 : "Verified with Codex \(Self.verifiedVersion); detected \(detectedVersion)."
             let info = ConnectionInfo(
                 codexVersion: detectedVersion,
                 codexHome: result["codexHome"]?.stringValue,
-                userAgent: result["userAgent"]?.stringValue,
+                userAgent: userAgent,
                 warning: warning
             )
             connected = true
@@ -169,16 +164,38 @@ actor CodexAppServer {
         let id = RPCID.integer(nextRequestID)
         nextRequestID += 1
         let data = try RPCWireEncoder.request(id: id, method: method, params: params)
+        let timeout = requestTimeout
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    try await self.transport.send(data)
-                } catch {
-                    await self.failRequest(id: id, error: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let timeoutTask = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: timeout)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    await self?.timeOutRequest(id: id, method: method)
                 }
+                pending[id] = PendingRequest(
+                    continuation: continuation,
+                    timeoutTask: timeoutTask
+                )
+                Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await self.transport.send(data)
+                    } catch {
+                        await self.finishRequest(id: id, with: .failure(error))
+                    }
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.finishRequest(
+                    id: id,
+                    with: .failure(CancellationError())
+                )
             }
         }
     }
@@ -189,10 +206,9 @@ actor CodexAppServer {
             do {
                 try await handle(RPCMessageCodec.decode(data))
             } catch {
-                eventContinuation.yield(
-                    .compatibilityError(
-                        "Malformed app-server message from Codex \(detectedVersion): \(error.localizedDescription)"
-                    )
+                await shutDown(
+                    message: "Malformed app-server message from Codex \(detectedVersion): \(error.localizedDescription)",
+                    publish: true
                 )
             }
 
@@ -208,10 +224,10 @@ actor CodexAppServer {
     private func handle(_ message: RPCMessage) async throws {
         switch message {
         case let .response(id, result):
-            pending.removeValue(forKey: id)?.resume(returning: result)
+            finishRequest(id: id, with: .success(result))
 
         case let .failure(id, error):
-            pending.removeValue(forKey: id)?.resume(throwing: error)
+            finishRequest(id: id, with: .failure(error))
 
         case let .notification(method, params):
             if let event = CodexEventMapper.map(method: method, params: params) {
@@ -242,8 +258,22 @@ actor CodexAppServer {
         }
     }
 
-    private func failRequest(id: RPCID, error: any Error) {
-        pending.removeValue(forKey: id)?.resume(throwing: error)
+    private func finishRequest(id: RPCID, with completion: RequestCompletion) {
+        guard let request = pending.removeValue(forKey: id) else { return }
+        request.timeoutTask.cancel()
+        switch completion {
+        case let .success(result):
+            request.continuation.resume(returning: result)
+        case let .failure(error):
+            request.continuation.resume(throwing: error)
+        }
+    }
+
+    private func timeOutRequest(id: RPCID, method: String) async {
+        guard pending[id] != nil else { return }
+        let error = CodexBridgeError.requestTimedOut(method)
+        finishRequest(id: id, with: .failure(error))
+        await shutDown(message: error.localizedDescription, publish: true)
     }
 
     private func shutDown(message: String, publish: Bool) async {
@@ -252,10 +282,11 @@ actor CodexAppServer {
         connected = false
 
         let error = CodexBridgeError.transportClosed(message)
-        let continuations = pending.values
+        let requests = Array(pending.values)
         pending.removeAll()
-        for continuation in continuations {
-            continuation.resume(throwing: error)
+        for request in requests {
+            request.timeoutTask.cancel()
+            request.continuation.resume(throwing: error)
         }
         await transport.stop()
         if publish {
@@ -282,15 +313,22 @@ actor CodexAppServer {
     }
 
     private static func extractVersion(from text: String) -> String? {
-        text.split(whereSeparator: { $0.isWhitespace })
-            .map(String.init)
-            .first { token in
-                let pieces = token.split(separator: ".")
-                return pieces.count >= 3 && pieces.allSatisfy { piece in
-                    !piece.isEmpty && piece.allSatisfy(\.isNumber)
-                }
-            }
+        guard let range = text.range(
+            of: #"\d+\.\d+\.\d+"#,
+            options: .regularExpression
+        ) else { return nil }
+        return String(text[range])
     }
+}
+
+private struct PendingRequest {
+    let continuation: CheckedContinuation<JSONValue, any Error>
+    let timeoutTask: Task<Void, Never>
+}
+
+private enum RequestCompletion {
+    case success(JSONValue)
+    case failure(any Error)
 }
 
 extension JSONValue {

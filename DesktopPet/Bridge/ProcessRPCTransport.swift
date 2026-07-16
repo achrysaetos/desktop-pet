@@ -6,7 +6,6 @@ enum ProcessTransportError: Error, LocalizedError, Sendable {
     case missingExecutable(String)
     case invalidWorkingDirectory(String)
     case loginShellFailed(Int32)
-    case versionCheckFailed(Int32, String)
 
     var errorDescription: String? {
         switch self {
@@ -20,8 +19,6 @@ enum ProcessTransportError: Error, LocalizedError, Sendable {
             "The Codex working directory is unavailable: \(path)."
         case let .loginShellFailed(status):
             "The login shell exited with status \(status)."
-        case let .versionCheckFailed(status, message):
-            "codex --version exited with status \(status): \(message)"
         }
     }
 }
@@ -268,41 +265,6 @@ actor ProcessRPCTransport: RPCTransport {
     }
 }
 
-enum CodexCLI {
-    static func version(
-        executableURL: URL,
-        workingDirectoryURL: URL
-    ) async throws -> String {
-        let process = Process()
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.executableURL = executableURL
-        process.arguments = ["--version"]
-        process.currentDirectoryURL = workingDirectoryURL
-        process.environment = try await LoginShellEnvironment.resolve()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-
-        let output = String(
-            decoding: stdout.fileHandleForReading.readDataToEndOfFile(),
-            as: UTF8.self
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationStatus == 0 else {
-            let error = String(
-                decoding: stderr.fileHandleForReading.readDataToEndOfFile(),
-                as: UTF8.self
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ProcessTransportError.versionCheckFailed(
-                process.terminationStatus,
-                error
-            )
-        }
-        return output
-    }
-}
-
 extension CodexAppServer {
     nonisolated static func live(
         executablePath: String = "/opt/homebrew/bin/codex",
@@ -314,13 +276,7 @@ extension CodexAppServer {
             transport: ProcessRPCTransport(
                 executableURL: executableURL,
                 workingDirectoryURL: workingDirectoryURL
-            ),
-            versionProvider: {
-                try await CodexCLI.version(
-                    executableURL: executableURL,
-                    workingDirectoryURL: workingDirectoryURL
-                )
-            }
+            )
         )
     }
 }

@@ -5,10 +5,7 @@ final class CodexAppServerTests: XCTestCase {
     func testConnectWaitsForInitializeResponseBeforeInitializedNotification() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(
-            transport: transport,
-            versionProvider: { "codex-cli 0.144.4" }
-        )
+        let server = CodexAppServer(transport: transport)
 
         let connect = Task { try await server.connect() }
         let initializeValue = await outgoing.next()
@@ -47,10 +44,7 @@ final class CodexAppServerTests: XCTestCase {
     func testResumeFailureFallsBackToStartAndReturnsEffectiveConfiguration() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(
-            transport: transport,
-            versionProvider: { "codex-cli 0.144.4" }
-        )
+        let server = CodexAppServer(transport: transport)
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         let start = Task {
@@ -105,10 +99,7 @@ final class CodexAppServerTests: XCTestCase {
     func testResponsesAreCorrelatedWhenTheyArriveOutOfOrder() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(
-            transport: transport,
-            versionProvider: { "codex-cli 0.144.4" }
-        )
+        let server = CodexAppServer(transport: transport)
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         let first = Task { try await server.startTurn(threadId: "thread-a", text: "A") }
@@ -145,10 +136,7 @@ final class CodexAppServerTests: XCTestCase {
     func testUnknownServerRequestGetsMethodNotSupportedAndCompatibilityEvent() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(
-            transport: transport,
-            versionProvider: { "codex-cli 0.144.4" }
-        )
+        let server = CodexAppServer(transport: transport)
         var events = server.events.makeAsyncIterator()
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
         _ = await events.next()
@@ -181,10 +169,7 @@ final class CodexAppServerTests: XCTestCase {
     func testChildExitFailsPendingRequestAndPublishesDisconnected() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(
-            transport: transport,
-            versionProvider: { "codex-cli 0.144.4" }
-        )
+        let server = CodexAppServer(transport: transport)
         var events = server.events.makeAsyncIterator()
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
         _ = await events.next()
@@ -206,13 +191,115 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertTrue(message.contains("bounded diagnostic"))
     }
 
-    func testEventStreamPreservesLargeOrderedBurst() async throws {
+    func testRequestTimeoutFailsAndDisconnects() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(
             transport: transport,
-            versionProvider: { "codex-cli 0.144.4" }
+            requestTimeout: .milliseconds(50)
         )
+        var events = server.events.makeAsyncIterator()
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        _ = await events.next()
+
+        let turn = Task { try await server.startTurn(threadId: "thread", text: "hello") }
+        _ = await outgoing.next()
+
+        do {
+            _ = try await turn.value
+            XCTFail("Expected timeout")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(error, .requestTimedOut("turn/start"))
+        }
+        guard case .disconnected = await events.next() else {
+            return XCTFail("Expected timeout to disconnect the uncertain session")
+        }
+    }
+
+    func testCancelledRequestRemovesContinuationAndConnectionRemainsUsable() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .seconds(1)
+        )
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let cancelledTurn = Task {
+            try await server.startTurn(threadId: "thread", text: "cancel me")
+        }
+        let cancelledValue = await outgoing.next()
+        let cancelledData = try XCTUnwrap(cancelledValue)
+        guard case let .request(cancelledID, _, _) = try RPCMessageCodec.decode(cancelledData) else {
+            return XCTFail("Expected turn/start")
+        }
+        cancelledTurn.cancel()
+        do {
+            _ = try await cancelledTurn.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        }
+
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: cancelledID,
+                result: .object(["turn": .object(["id": .string("late")])])
+            )
+        )
+
+        let nextTurn = Task {
+            try await server.startTurn(threadId: "thread", text: "next")
+        }
+        let nextValue = await outgoing.next()
+        let nextData = try XCTUnwrap(nextValue)
+        guard case let .request(nextID, _, _) = try RPCMessageCodec.decode(nextData) else {
+            return XCTFail("Expected second turn/start")
+        }
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: nextID,
+                result: .object(["turn": .object(["id": .string("next-turn")])])
+            )
+        )
+        let nextTurnInfo = try await nextTurn.value
+        XCTAssertEqual(nextTurnInfo.id, "next-turn")
+        await server.disconnect()
+    }
+
+    func testMalformedMessageFailsPendingRequestAndDisconnects() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .seconds(1)
+        )
+        var events = server.events.makeAsyncIterator()
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        _ = await events.next()
+
+        let turn = Task { try await server.startTurn(threadId: "thread", text: "hello") }
+        _ = await outgoing.next()
+        await transport.receive(Data("not-json".utf8))
+
+        do {
+            _ = try await turn.value
+            XCTFail("Expected malformed transport to fail pending work")
+        } catch let error as CodexBridgeError {
+            guard case let .transportClosed(message) = error else {
+                return XCTFail("Expected transport-closed error")
+            }
+            XCTAssertTrue(message.contains("Malformed app-server message"))
+        }
+        guard case let .disconnected(message) = await events.next() else {
+            return XCTFail("Expected malformed transport to disconnect")
+        }
+        XCTAssertTrue(message.contains("Malformed app-server message"))
+    }
+
+    func testEventStreamPreservesLargeOrderedBurst() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         for index in 0..<750 {
@@ -276,7 +363,7 @@ final class CodexAppServerTests: XCTestCase {
                     "codexHome": .string("/Users/test/.codex"),
                     "platformFamily": .string("unix"),
                     "platformOs": .string("macos"),
-                    "userAgent": .string("test"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
                 ])
             )
         )
