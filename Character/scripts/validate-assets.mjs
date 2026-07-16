@@ -1,0 +1,286 @@
+import { createHash } from "node:crypto";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const REQUIRED_AVATAR_IDS = ["female", "male"];
+const REQUIRED_MOTION_IDS = [
+  "standing_idle",
+  "talking",
+  "arms_hip_hop_dance",
+  "snake_hip_hop_dance",
+  "thoughtful_head_nod",
+  "thoughtful_head_shake",
+];
+const REQUIRED_AVATAR_EXTENSIONS = [
+  "VRMC_vrm",
+  "VRMC_springBone",
+  "VRMC_materials_mtoon",
+];
+
+export class AssetValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "AssetValidationError";
+  }
+}
+
+export async function validateProductionAssets({
+  manifestPath,
+  assetsRoot,
+  maximumBytes = 25_000_000,
+}) {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0) {
+    throw new AssetValidationError("maximumBytes must be a positive safe integer");
+  }
+
+  const manifest = await readManifest(manifestPath);
+  assertExactIDs(manifest.avatars, REQUIRED_AVATAR_IDS, "avatar");
+  assertExactIDs(manifest.motions, REQUIRED_MOTION_IDS, "motion");
+
+  const canonicalRoot = await realpath(assetsRoot);
+  let totalBytes = 0;
+
+  for (const [index, entry] of manifest.avatars.entries()) {
+    totalBytes += await validateEntry({
+      entry,
+      index,
+      collection: "avatars",
+      canonicalRoot,
+      assetType: "avatar",
+    });
+  }
+
+  for (const [index, entry] of manifest.motions.entries()) {
+    totalBytes += await validateEntry({
+      entry,
+      index,
+      collection: "motions",
+      canonicalRoot,
+      assetType: "motion",
+    });
+  }
+
+  if (totalBytes >= maximumBytes) {
+    throw new AssetValidationError(
+      `Production character assets must be less than ${maximumBytes} bytes; found ${totalBytes}`,
+    );
+  }
+
+  return {
+    avatarIDs: manifest.avatars.map(({ id }) => id),
+    motionIDs: manifest.motions.map(({ id }) => id),
+    totalBytes,
+  };
+}
+
+async function readManifest(manifestPath) {
+  let value;
+  try {
+    value = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (error) {
+    throw new AssetValidationError(
+      `Unable to read production asset manifest: ${errorMessage(error)}`,
+    );
+  }
+
+  if (!isRecord(value) || value.schemaVersion !== 1) {
+    throw new AssetValidationError("Production asset manifest must use schemaVersion 1");
+  }
+  if (!Array.isArray(value.avatars) || !Array.isArray(value.motions)) {
+    throw new AssetValidationError("Production asset manifest must contain avatar and motion arrays");
+  }
+  return value;
+}
+
+function assertExactIDs(entries, required, singularName) {
+  const actual = entries.map((entry) => (isRecord(entry) ? entry.id : undefined));
+  if (actual.length !== required.length || actual.some((id, index) => id !== required[index])) {
+    throw new AssetValidationError(
+      `Production manifest must contain the exact ${singularName} IDs in order: ${required.join(", ")}`,
+    );
+  }
+}
+
+async function validateEntry({
+  entry,
+  index,
+  collection,
+  canonicalRoot,
+  assetType,
+}) {
+  const label = `${collection}[${index}]`;
+  if (!isRecord(entry)) {
+    throw new AssetValidationError(`${label} must be an object`);
+  }
+
+  for (const key of ["id", "file", "sha256", "attribution", "provenance", "license"]) {
+    if (typeof entry[key] !== "string" || entry[key].trim() === "") {
+      throw new AssetValidationError(`${label}.${key} must be a non-empty string`);
+    }
+  }
+  if (!/^[a-f0-9]{64}$/.test(entry.sha256)) {
+    throw new AssetValidationError(`${label}.sha256 must be a lowercase SHA-256 digest`);
+  }
+  if (
+    !isRecord(entry.rights) ||
+    entry.rights.allowRedistribution !== true ||
+    entry.rights.allowModification !== true
+  ) {
+    throw new AssetValidationError(
+      `${label}.rights must allow redistribution and modification`,
+    );
+  }
+
+  const expectedExtension = assetType === "avatar" ? ".vrm" : ".vrma";
+  if (!entry.file.endsWith(expectedExtension)) {
+    throw new AssetValidationError(`${label}.file must end in ${expectedExtension}`);
+  }
+
+  const filePath = await resolveAssetPath(canonicalRoot, entry.file, label);
+  const body = await readFile(filePath);
+  const digest = createHash("sha256").update(body).digest("hex");
+  if (digest !== entry.sha256) {
+    throw new AssetValidationError(`${label} SHA-256 mismatch for ${entry.file}`);
+  }
+
+  const glb = parseGlb(body, label);
+  rejectExternalResources(glb, label);
+  if (assetType === "avatar") {
+    validateAvatar(glb, label);
+  } else {
+    validateMotion(glb, label);
+  }
+  return body.byteLength;
+}
+
+async function resolveAssetPath(canonicalRoot, file, label) {
+  if (isAbsolute(file)) {
+    throw new AssetValidationError(`${label}.file must remain inside the production asset root`);
+  }
+  const candidate = resolve(canonicalRoot, file);
+  const candidateRelative = relative(canonicalRoot, candidate);
+  if (candidateRelative.startsWith("..") || isAbsolute(candidateRelative)) {
+    throw new AssetValidationError(`${label}.file must remain inside the production asset root`);
+  }
+
+  const information = await lstat(candidate);
+  if (information.isSymbolicLink() || !information.isFile()) {
+    throw new AssetValidationError(`${label}.file must be a regular, non-symbolic file`);
+  }
+  const canonicalCandidate = await realpath(candidate);
+  const canonicalRelative = relative(canonicalRoot, canonicalCandidate);
+  if (canonicalRelative.startsWith("..") || isAbsolute(canonicalRelative)) {
+    throw new AssetValidationError(`${label}.file must remain inside the production asset root`);
+  }
+  return canonicalCandidate;
+}
+
+function parseGlb(body, label) {
+  if (
+    body.byteLength < 20 ||
+    body.readUInt32LE(0) !== 0x46546c67 ||
+    body.readUInt32LE(4) !== 2 ||
+    body.readUInt32LE(8) !== body.byteLength ||
+    body.readUInt32LE(16) !== 0x4e4f534a
+  ) {
+    throw new AssetValidationError(`${label}.file must be a valid GLB 2.0 container`);
+  }
+  const jsonLength = body.readUInt32LE(12);
+  if (jsonLength <= 0 || 20 + jsonLength > body.byteLength) {
+    throw new AssetValidationError(`${label}.file contains an invalid JSON chunk`);
+  }
+  try {
+    return JSON.parse(body.subarray(20, 20 + jsonLength).toString("utf8").trim());
+  } catch (error) {
+    throw new AssetValidationError(`${label}.file contains invalid glTF JSON: ${errorMessage(error)}`);
+  }
+}
+
+function rejectExternalResources(glb, label) {
+  for (const resource of [...(glb.buffers ?? []), ...(glb.images ?? [])]) {
+    if (isRecord(resource) && typeof resource.uri === "string") {
+      throw new AssetValidationError(`${label}.file contains an external resource URI`);
+    }
+  }
+}
+
+function validateAvatar(glb, label) {
+  const extensionsUsed = Array.isArray(glb.extensionsUsed) ? glb.extensionsUsed : [];
+  for (const name of REQUIRED_AVATAR_EXTENSIONS) {
+    if (!extensionsUsed.includes(name)) {
+      throw new AssetValidationError(`${label}.file is missing required extension ${name}`);
+    }
+  }
+
+  const vrm = glb.extensions?.VRMC_vrm;
+  if (
+    !isRecord(vrm) ||
+    vrm.specVersion !== "1.0" ||
+    !isRecord(vrm.humanoid) ||
+    !isRecord(vrm.expressions) ||
+    !isRecord(vrm.lookAt)
+  ) {
+    throw new AssetValidationError(
+      `${label}.file must contain VRM 1.0 humanoid, expressions, and look-at metadata`,
+    );
+  }
+  if (!isRecord(glb.extensions?.VRMC_springBone)) {
+    throw new AssetValidationError(`${label}.file must contain VRM spring-bone metadata`);
+  }
+
+  const meta = vrm.meta;
+  if (isRecord(meta) && meta.allowRedistribution === false) {
+    throw new AssetValidationError(`${label}.file embedded metadata forbids redistribution`);
+  }
+  if (isRecord(meta) && meta.modification === "prohibited") {
+    throw new AssetValidationError(`${label}.file embedded metadata forbids modification`);
+  }
+}
+
+function validateMotion(glb, label) {
+  const animation = glb.extensions?.VRMC_vrm_animation;
+  if (
+    !Array.isArray(glb.extensionsUsed) ||
+    !glb.extensionsUsed.includes("VRMC_vrm_animation") ||
+    !isRecord(animation) ||
+    animation.specVersion !== "1.0" ||
+    !isRecord(animation.humanoid)
+  ) {
+    throw new AssetValidationError(`${label}.file must contain VRM Animation 1.0 humanoid metadata`);
+  }
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function runCommandLine() {
+  const argumentsByName = new Map();
+  for (let index = 2; index < process.argv.length; index += 2) {
+    argumentsByName.set(process.argv[index], process.argv[index + 1]);
+  }
+  const manifestPath = argumentsByName.get("--manifest");
+  const assetsRoot = argumentsByName.get("--root");
+  const maximumBytes = Number(argumentsByName.get("--max-bytes") ?? 25_000_000);
+  if (!manifestPath || !assetsRoot) {
+    throw new AssetValidationError(
+      "Usage: node validate-assets.mjs --manifest <path> --root <path> [--max-bytes <bytes>]",
+    );
+  }
+  const result = await validateProductionAssets({ manifestPath, assetsRoot, maximumBytes });
+  process.stdout.write(
+    `Validated ${result.avatarIDs.length} avatars and ${result.motionIDs.length} motions (${result.totalBytes} bytes)\n`,
+  );
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runCommandLine().catch((error) => {
+    process.stderr.write(`${errorMessage(error)}\n`);
+    process.exitCode = 1;
+  });
+}
