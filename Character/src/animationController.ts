@@ -26,6 +26,7 @@ export interface AnimationAssets {
 }
 
 export interface PlaybackAdapters {
+  prepareVrm(vrm: VRM): void;
   createMixer(root: Object3D): AnimationMixer;
   createClip(
     id: MotionId,
@@ -49,11 +50,13 @@ export interface AnimationControllerOptions {
   adapters: PlaybackAdapters;
   onStateChange?: (snapshot: ControllerSnapshot) => void;
   onAvatarCommitted?: (vrm: VRM) => void;
+  applyBehavior?: (vrm: VRM, delta: number) => void;
 }
 
 interface PlaybackBundle {
   vrm: VRM;
   mixer: AnimationMixer;
+  clips: ReadonlyMap<MotionId, AnimationClip>;
   actions: ReadonlyMap<MotionId, AnimationAction>;
   finishedListener: (event: { action: AnimationAction }) => void;
 }
@@ -74,11 +77,18 @@ interface ActiveOneShot {
   action: AnimationAction;
   generation: number;
   returnTo: MotionId;
+  onFinished?: () => void;
 }
 
 interface QueuedReturn {
   generation: number;
   motion: MotionId;
+  onFinished?: () => void;
+}
+
+interface MotionRequest {
+  id: MotionId;
+  onFinished?: () => void;
 }
 
 const FADE_DURATION = 0.25;
@@ -96,7 +106,7 @@ export class AnimationController {
   private avatarGeneration = 0;
   private avatarRequest: AvatarRequest | null = null;
   private fade: ActiveFade | null = null;
-  private pendingMotion: MotionId | null = null;
+  private pendingRequest: MotionRequest | null = null;
   private playbackGeneration = 0;
   private persistentMotion: MotionId = PERSISTENT_MOTION_ID;
   private oneShot: ActiveOneShot | null = null;
@@ -173,16 +183,16 @@ export class AnimationController {
     return promise;
   }
 
-  public requestMotion(id: MotionId): void {
+  public requestMotion(id: MotionId, onFinished?: () => void): void {
     if (this.bundle === null || this.state.motion === null) {
       return;
     }
 
     if (this.fade !== null) {
       if (id === this.fade.targetId) {
-        this.pendingMotion = null;
-      } else if (id !== this.pendingMotion) {
-        this.pendingMotion = id;
+        this.pendingRequest = null;
+      } else if (id !== this.pendingRequest?.id) {
+        this.pendingRequest = { id, onFinished };
       }
       return;
     }
@@ -192,7 +202,7 @@ export class AnimationController {
     }
 
     this.playbackGeneration += 1;
-    this.startTransition(id);
+    this.startTransition(id, onFinished);
   }
 
   public update(delta: number): void {
@@ -201,6 +211,7 @@ export class AnimationController {
     }
 
     this.bundle.mixer.update(delta);
+    this.options.applyBehavior?.(this.bundle.vrm, delta);
     this.bundle.vrm.update(delta);
 
     if (this.fade !== null) {
@@ -208,11 +219,11 @@ export class AnimationController {
       if (this.fade.remaining <= 0) {
         this.fade.source.stop();
         this.fade = null;
-        const pending = this.pendingMotion;
-        this.pendingMotion = null;
-        if (pending !== null && pending !== this.state.motion) {
+        const pending = this.pendingRequest;
+        this.pendingRequest = null;
+        if (pending !== null && pending.id !== this.state.motion) {
           this.playbackGeneration += 1;
-          this.startTransition(pending);
+          this.startTransition(pending.id, pending.onFinished);
         }
       }
     }
@@ -225,6 +236,7 @@ export class AnimationController {
       this.oneShot?.generation === queuedReturn.generation
     ) {
       this.requestMotion(queuedReturn.motion);
+      queuedReturn.onFinished?.();
     }
   }
 
@@ -238,7 +250,7 @@ export class AnimationController {
     this.avatarRequest = null;
     this.playbackGeneration += 1;
     this.fade = null;
-    this.pendingMotion = null;
+    this.pendingRequest = null;
     this.oneShot = null;
     this.queuedReturn = null;
 
@@ -277,7 +289,7 @@ export class AnimationController {
       this.bundle = replacement;
       this.playbackGeneration += 1;
       this.fade = null;
-      this.pendingMotion = null;
+      this.pendingRequest = null;
       this.persistentMotion = PERSISTENT_MOTION_ID;
       this.oneShot = null;
       this.queuedReturn = null;
@@ -316,31 +328,39 @@ export class AnimationController {
       throw new Error("Cached motions are unavailable");
     }
 
+    this.options.adapters.prepareVrm(vrm);
     const mixer = this.options.adapters.createMixer(vrm.scene);
+    const clips = new Map<MotionId, AnimationClip>();
     const actions = new Map<MotionId, AnimationAction>();
 
-    for (const { id } of MOTIONS) {
-      const animation = this.motions.get(id);
-      if (animation === undefined) {
-        throw new Error(`Missing cached motion: ${id}`);
-      }
+    try {
+      for (const { id } of MOTIONS) {
+        const animation = this.motions.get(id);
+        if (animation === undefined) {
+          throw new Error(`Missing cached motion: ${id}`);
+        }
 
-      const clip = this.options.adapters.createClip(id, animation, vrm);
-      if (
-        !Number.isFinite(clip.duration) ||
-        clip.duration <= 0 ||
-        clip.tracks.length === 0
-      ) {
-        throw new Error(`Motion ${id} produced an empty animation clip`);
-      }
+        const clip = this.options.adapters.createClip(id, animation, vrm);
+        if (
+          !Number.isFinite(clip.duration) ||
+          clip.duration <= 0 ||
+          clip.tracks.length === 0
+        ) {
+          throw new Error(`Motion ${id} produced an empty animation clip`);
+        }
 
-      clip.name = id;
-      actions.set(id, mixer.clipAction(clip));
+        clip.name = id;
+        clips.set(id, clip);
+        actions.set(id, mixer.clipAction(clip));
+      }
+    } catch (error) {
+      mixer.stopAllAction();
+      for (const clip of clips.values()) {
+        mixer.uncacheClip(clip);
+      }
+      mixer.uncacheRoot(vrm.scene);
+      throw error;
     }
-
-    vrm.scene.traverse((object) => {
-      object.frustumCulled = false;
-    });
     const finishedListener = (event: { action: AnimationAction }): void => {
       const oneShot = this.oneShot;
       if (
@@ -352,11 +372,12 @@ export class AnimationController {
         this.queuedReturn = {
           generation: oneShot.generation,
           motion: oneShot.returnTo,
+          onFinished: oneShot.onFinished,
         };
       }
     };
     mixer.addEventListener("finished", finishedListener);
-    return { vrm, mixer, actions, finishedListener };
+    return { vrm, mixer, clips, actions, finishedListener };
   }
 
   private startPersistentPose(bundle: PlaybackBundle): void {
@@ -374,7 +395,7 @@ export class AnimationController {
     pose.play();
   }
 
-  private startTransition(id: MotionId): void {
+  private startTransition(id: MotionId, onFinished?: () => void): void {
     if (this.bundle === null || this.state.motion === null) {
       return;
     }
@@ -406,6 +427,7 @@ export class AnimationController {
         action: target,
         generation: this.playbackGeneration,
         returnTo: this.persistentMotion,
+        onFinished,
       };
     }
     this.fade = {
@@ -420,6 +442,9 @@ export class AnimationController {
   private disposeBundle(bundle: PlaybackBundle): void {
     bundle.mixer.removeEventListener("finished", bundle.finishedListener);
     bundle.mixer.stopAllAction();
+    for (const clip of bundle.clips.values()) {
+      bundle.mixer.uncacheClip(clip);
+    }
     bundle.mixer.uncacheRoot(bundle.vrm.scene);
     this.options.scene.remove(bundle.vrm.scene);
     this.options.adapters.disposeVrm(bundle.vrm);

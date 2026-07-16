@@ -63,6 +63,11 @@ function createHarness() {
   }> = [];
   const disposed: VRM[] = [];
   const adapters: PlaybackAdapters = {
+    prepareVrm(vrm) {
+      vrm.scene.traverse((object) => {
+        object.frustumCulled = false;
+      });
+    },
     createMixer(root) {
       const mixer = new AnimationMixer(root);
       mixers.push(mixer);
@@ -241,23 +246,23 @@ describe("AnimationController", () => {
     const mixer = harness.mixers[0]!;
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
-    const arms_hip_hop_dance = mixer.existingAction(harness.clips.get("arms_hip_hop_dance")!)!;
+    harness.controller.requestMotion("arms_dance");
+    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
     harness.controller.update(0.125);
 
-    expect(harness.controller.snapshot.motion).toBe("arms_hip_hop_dance");
+    expect(harness.controller.snapshot.motion).toBe("arms_dance");
     expect(pose.isRunning()).toBe(true);
-    expect(arms_hip_hop_dance.isRunning()).toBe(true);
+    expect(arms_dance.isRunning()).toBe(true);
     expect(pose.getEffectiveWeight()).toBeCloseTo(0.5, 5);
-    expect(arms_hip_hop_dance.getEffectiveWeight()).toBeCloseTo(0.5, 5);
-    expect(arms_hip_hop_dance.clampWhenFinished).toBe(true);
+    expect(arms_dance.getEffectiveWeight()).toBeCloseTo(0.5, 5);
+    expect(arms_dance.clampWhenFinished).toBe(true);
     expect(harness.avatars.female.update).toHaveBeenCalledWith(0.125);
 
     harness.controller.update(0.125);
 
     expect(pose.isRunning()).toBe(false);
-    expect(arms_hip_hop_dance.isRunning()).toBe(true);
-    expect(arms_hip_hop_dance.getEffectiveWeight()).toBeCloseTo(1, 5);
+    expect(arms_dance.isRunning()).toBe(true);
+    expect(arms_dance.getEffectiveWeight()).toBeCloseTo(1, 5);
   });
 
   it("serializes rapid requests and keeps only the latest pending motion", async () => {
@@ -265,27 +270,27 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.125);
     harness.controller.requestMotion("talking");
-    harness.controller.requestMotion("snake_hip_hop_dance");
+    harness.controller.requestMotion("snake_dance");
     harness.controller.update(0.125);
 
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
-    const arms_hip_hop_dance = mixer.existingAction(harness.clips.get("arms_hip_hop_dance")!)!;
+    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
     const talking = mixer.existingAction(harness.clips.get("talking")!)!;
-    const snake_hip_hop_dance = mixer.existingAction(harness.clips.get("snake_hip_hop_dance")!)!;
-    expect(harness.controller.snapshot.motion).toBe("snake_hip_hop_dance");
+    const snake_dance = mixer.existingAction(harness.clips.get("snake_dance")!)!;
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
     expect(pose.isRunning()).toBe(false);
-    expect(arms_hip_hop_dance.isRunning()).toBe(true);
+    expect(arms_dance.isRunning()).toBe(true);
     expect(talking.isRunning()).toBe(false);
-    expect(snake_hip_hop_dance.isRunning()).toBe(true);
+    expect(snake_dance.isRunning()).toBe(true);
 
     harness.controller.update(0.25);
 
-    expect(arms_hip_hop_dance.isRunning()).toBe(false);
+    expect(arms_dance.isRunning()).toBe(false);
     expect(talking.isRunning()).toBe(false);
-    expect(snake_hip_hop_dance.isRunning()).toBe(true);
+    expect(snake_dance.isRunning()).toBe(true);
   });
 
   it("coalesces a duplicate request for the active one-shot", async () => {
@@ -293,38 +298,38 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.25);
     harness.controller.update(1);
-    const arms_hip_hop_dance = mixer.existingAction(harness.clips.get("arms_hip_hop_dance")!)!;
-    const timeBeforeDuplicate = arms_hip_hop_dance.time;
+    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+    const timeBeforeDuplicate = arms_dance.time;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
 
-    expect(arms_hip_hop_dance.time).toBe(timeBeforeDuplicate);
-    expect(harness.controller.snapshot.motion).toBe("arms_hip_hop_dance");
+    expect(arms_dance.time).toBe(timeBeforeDuplicate);
+    expect(harness.controller.snapshot.motion).toBe("arms_dance");
   });
 
   it("returns a completed one-shot to the previous persistent motion", async () => {
     const harness = createHarness();
-    harness.durations.set("arms_hip_hop_dance", 0.5);
+    harness.durations.set("arms_dance", 0.5);
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
-    const arms_hip_hop_dance = mixer.existingAction(harness.clips.get("arms_hip_hop_dance")!)!;
+    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.25);
     harness.controller.update(0.3);
 
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
-    expect(arms_hip_hop_dance.paused).toBe(true);
-    expect(arms_hip_hop_dance.isScheduled()).toBe(true);
+    expect(arms_dance.paused).toBe(true);
+    expect(arms_dance.isScheduled()).toBe(true);
     expect(pose.isRunning()).toBe(true);
 
     harness.controller.update(0.25);
 
-    expect(arms_hip_hop_dance.isRunning()).toBe(false);
+    expect(arms_dance.isRunning()).toBe(false);
     expect(pose.isRunning()).toBe(true);
   });
 
@@ -333,14 +338,14 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.25);
-    const arms_hip_hop_dance = mixer.existingAction(harness.clips.get("arms_hip_hop_dance")!)!;
-    harness.controller.requestMotion("snake_hip_hop_dance");
-    mixer.dispatchEvent({ type: "finished", action: arms_hip_hop_dance, direction: 1 });
+    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+    harness.controller.requestMotion("snake_dance");
+    mixer.dispatchEvent({ type: "finished", action: arms_dance, direction: 1 });
     harness.controller.update(0.25);
 
-    expect(harness.controller.snapshot.motion).toBe("snake_hip_hop_dance");
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
   });
 
   it("resets a replacement avatar and ignores finished events from its old mixer", async () => {
@@ -348,10 +353,10 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const oldMixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.25);
     const oldGreeting = oldMixer.existingAction(
-      harness.clips.get("arms_hip_hop_dance")!,
+      harness.clips.get("arms_dance")!,
     )!;
 
     await harness.controller.switchAvatar("male");
@@ -371,13 +376,13 @@ describe("AnimationController", () => {
 
   it("preserves one-shot return when a pending motion is cancelled back to the fade target", async () => {
     const harness = createHarness();
-    harness.durations.set("arms_hip_hop_dance", 0.5);
+    harness.durations.set("arms_dance", 0.5);
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.125);
-    harness.controller.requestMotion("snake_hip_hop_dance");
-    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.requestMotion("snake_dance");
+    harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.125);
     harness.controller.update(0.3);
 
