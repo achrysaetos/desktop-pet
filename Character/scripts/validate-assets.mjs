@@ -17,6 +17,17 @@ const REQUIRED_AVATAR_EXTENSIONS = [
   "VRMC_springBone",
   "VRMC_materials_mtoon",
 ];
+const REQUIRED_EXPRESSION_PRESETS = [
+  "happy",
+  "sad",
+  "surprised",
+  "blink",
+  "aa",
+  "ih",
+  "ou",
+  "ee",
+  "oh",
+];
 
 export class AssetValidationError extends Error {
   constructor(message) {
@@ -37,6 +48,7 @@ export async function validateProductionAssets({
   const manifest = await readManifest(manifestPath);
   assertExactIDs(manifest.avatars, REQUIRED_AVATAR_IDS, "avatar");
   assertExactIDs(manifest.motions, REQUIRED_MOTION_IDS, "motion");
+  assertUniqueAssets([...manifest.avatars, ...manifest.motions]);
 
   const canonicalRoot = await realpath(assetsRoot);
   let totalBytes = 0;
@@ -99,6 +111,23 @@ function assertExactIDs(entries, required, singularName) {
     throw new AssetValidationError(
       `Production manifest must contain the exact ${singularName} IDs in order: ${required.join(", ")}`,
     );
+  }
+}
+
+function assertUniqueAssets(entries) {
+  const files = new Set();
+  const digests = new Set();
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.file !== "string" || typeof entry.sha256 !== "string") {
+      continue;
+    }
+    if (files.has(entry.file) || digests.has(entry.sha256)) {
+      throw new AssetValidationError(
+        "Production assets must reference unique files and binary content",
+      );
+    }
+    files.add(entry.file);
+    digests.add(entry.sha256);
   }
 }
 
@@ -217,7 +246,6 @@ function validateAvatar(glb, label) {
   if (
     !isRecord(vrm) ||
     vrm.specVersion !== "1.0" ||
-    !isRecord(vrm.humanoid) ||
     !isRecord(vrm.expressions) ||
     !isRecord(vrm.lookAt)
   ) {
@@ -225,15 +253,65 @@ function validateAvatar(glb, label) {
       `${label}.file must contain VRM 1.0 humanoid, expressions, and look-at metadata`,
     );
   }
-  if (!isRecord(glb.extensions?.VRMC_springBone)) {
-    throw new AssetValidationError(`${label}.file must contain VRM spring-bone metadata`);
+  validateHumanoid(vrm.humanoid, glb.nodes, label);
+
+  const presets = vrm.expressions.preset;
+  if (
+    !isRecord(presets) ||
+    REQUIRED_EXPRESSION_PRESETS.some((preset) => !isRecord(presets[preset]))
+  ) {
+    throw new AssetValidationError(
+      `${label}.file is missing required facial expression presets: ${REQUIRED_EXPRESSION_PRESETS.join(", ")}`,
+    );
+  }
+  if (
+    !["bone", "expression"].includes(vrm.lookAt.type) ||
+    !isFiniteVector(vrm.lookAt.offsetFromHeadBone, 3)
+  ) {
+    throw new AssetValidationError(`${label}.file contains invalid VRM look-at metadata`);
+  }
+
+  const springBone = glb.extensions?.VRMC_springBone;
+  if (
+    !isRecord(springBone) ||
+    springBone.specVersion !== "1.0" ||
+    !Array.isArray(springBone.springs) ||
+    springBone.springs.length === 0 ||
+    springBone.springs.some(
+      (spring) => !isRecord(spring) || !Array.isArray(spring.joints) || spring.joints.length === 0,
+    )
+  ) {
+    throw new AssetValidationError(`${label}.file must contain VRM 1.0 spring-bone joints`);
+  }
+
+  if (
+    !Array.isArray(glb.materials) ||
+    !glb.materials.some((material) => isRecord(material?.extensions?.VRMC_materials_mtoon))
+  ) {
+    throw new AssetValidationError(`${label}.file must contain a compatible MToon material`);
   }
 
   const meta = vrm.meta;
-  if (isRecord(meta) && meta.allowRedistribution === false) {
-    throw new AssetValidationError(`${label}.file embedded metadata forbids redistribution`);
+  if (
+    !isRecord(meta) ||
+    typeof meta.name !== "string" ||
+    meta.name.trim() === "" ||
+    !Array.isArray(meta.authors) ||
+    meta.authors.length === 0 ||
+    meta.authors.some((author) => typeof author !== "string" || author.trim() === "") ||
+    typeof meta.licenseUrl !== "string" ||
+    meta.licenseUrl.trim() === ""
+  ) {
+    throw new AssetValidationError(`${label}.file must contain attribution and license metadata`);
   }
-  if (isRecord(meta) && meta.modification === "prohibited") {
+  if (meta.allowRedistribution !== true) {
+    throw new AssetValidationError(
+      meta.allowRedistribution === false
+        ? `${label}.file embedded metadata forbids redistribution`
+        : `${label}.file embedded metadata must explicitly allow redistribution`,
+    );
+  }
+  if (meta.modification === "prohibited" || typeof meta.modification !== "string") {
     throw new AssetValidationError(`${label}.file embedded metadata forbids modification`);
   }
 }
@@ -244,11 +322,51 @@ function validateMotion(glb, label) {
     !Array.isArray(glb.extensionsUsed) ||
     !glb.extensionsUsed.includes("VRMC_vrm_animation") ||
     !isRecord(animation) ||
-    animation.specVersion !== "1.0" ||
-    !isRecord(animation.humanoid)
+    animation.specVersion !== "1.0"
   ) {
     throw new AssetValidationError(`${label}.file must contain VRM Animation 1.0 humanoid metadata`);
   }
+  validateHumanoid(animation.humanoid, glb.nodes, label);
+
+  if (
+    !Array.isArray(glb.animations) ||
+    glb.animations.length === 0 ||
+    glb.animations.some(
+      (clip) =>
+        !isRecord(clip) ||
+        !Array.isArray(clip.channels) ||
+        clip.channels.length === 0 ||
+        !Array.isArray(clip.samplers) ||
+        clip.samplers.length === 0,
+    )
+  ) {
+    throw new AssetValidationError(`${label}.file must contain at least one animation channel`);
+  }
+}
+
+function validateHumanoid(humanoid, nodes, label) {
+  const humanBones = isRecord(humanoid) ? humanoid.humanBones : undefined;
+  if (!isRecord(humanBones) || !isRecord(humanBones.hips) || !Array.isArray(nodes)) {
+    throw new AssetValidationError(`${label}.file must contain a humanoid hips mapping`);
+  }
+  for (const mapping of Object.values(humanBones)) {
+    if (
+      !isRecord(mapping) ||
+      !Number.isSafeInteger(mapping.node) ||
+      mapping.node < 0 ||
+      mapping.node >= nodes.length
+    ) {
+      throw new AssetValidationError(`${label}.file contains an invalid humanoid node mapping`);
+    }
+  }
+}
+
+function isFiniteVector(value, expectedLength) {
+  return (
+    Array.isArray(value) &&
+    value.length === expectedLength &&
+    value.every((component) => typeof component === "number" && Number.isFinite(component))
+  );
 }
 
 function isRecord(value) {

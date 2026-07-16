@@ -11,6 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
+    "build:release": "npm run validate:assets && npm run build -- --mode production",
     "validate:assets": "node scripts/validate-assets.mjs --manifest ProductionAssets/production-assets.json --root ProductionAssets --max-bytes 25000000",
     "check": "npm test && npm run build"
   },

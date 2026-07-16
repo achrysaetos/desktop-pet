@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +21,16 @@ const MOTIONS = [
 ];
 
 describe("production asset validation", () => {
+  it("wires validation into the explicit Release build", async () => {
+    const packageJSON = JSON.parse(
+      await readFile(new URL("../package.json", import.meta.url), "utf8"),
+    );
+
+    expect(packageJSON.scripts["build:release"]).toBe(
+      "npm run validate:assets && npm run build -- --mode production",
+    );
+  });
+
   it("accepts an exact, self-contained and redistributable asset set", async () => {
     const fixture = await makeFixture();
 
@@ -80,6 +90,70 @@ describe("production asset validation", () => {
         maximumBytes: 25_000_000,
       }),
     ).rejects.toThrow(/external resource URI/);
+  });
+
+  it("rejects metadata shells and duplicate binary content", async () => {
+    const missingExpressions = await makeFixture({
+      mutateAvatarGLTF: (gltf) => {
+        gltf.extensions.VRMC_vrm.expressions = { preset: {} };
+      },
+    });
+
+    await expect(
+      validateProductionAssets({
+        manifestPath: missingExpressions.manifestPath,
+        assetsRoot: missingExpressions.assetsRoot,
+      }),
+    ).rejects.toThrow(/required facial expression presets/);
+
+    const animationless = await makeFixture({
+      mutateMotionGLTF: (gltf) => {
+        gltf.animations = [];
+      },
+    });
+
+    await expect(
+      validateProductionAssets({
+        manifestPath: animationless.manifestPath,
+        assetsRoot: animationless.assetsRoot,
+      }),
+    ).rejects.toThrow(/at least one animation channel/);
+
+    const duplicated = await makeFixture({
+      mutateManifest: (manifest) => {
+        manifest.motions[1].file = manifest.motions[0].file;
+        manifest.motions[1].sha256 = manifest.motions[0].sha256;
+      },
+    });
+
+    await expect(
+      validateProductionAssets({
+        manifestPath: duplicated.manifestPath,
+        assetsRoot: duplicated.assetsRoot,
+      }),
+    ).rejects.toThrow(/must reference unique files and binary content/);
+  });
+
+  it("rejects absolute paths, symlinks, malformed containers, and missing embedded rights", async () => {
+    const absolute = await makeFixture({
+      mutateManifest: (manifest) => {
+        manifest.avatars[0].file = "/tmp/female.vrm";
+      },
+    });
+    await expectValidationFailure(absolute, /must remain inside/);
+
+    const linked = await makeFixture({ symlinkAvatar: true });
+    await expectValidationFailure(linked, /regular, non-symbolic file/);
+
+    const malformed = await makeFixture({ malformedAvatar: true });
+    await expectValidationFailure(malformed, /valid GLB 2.0 container/);
+
+    const missingRights = await makeFixture({
+      mutateAvatarGLTF: (gltf) => {
+        delete gltf.extensions.VRMC_vrm.meta.allowRedistribution;
+      },
+    });
+    await expectValidationFailure(missingRights, /must explicitly allow redistribution/);
   });
 
   it("rejects incomplete sets, digest mismatches, traversal, and the byte ceiling", async () => {
@@ -146,11 +220,16 @@ async function makeFixture(options = {}) {
   const avatars = [];
   for (const id of AVATARS) {
     const file = `models/${id}.vrm`;
-    const body = makeGlb({
-      assetType: "avatar",
-      metadata: options.avatarMetadata,
-      externalResource: options.externalResource,
-    });
+    const body =
+      options.malformedAvatar && id === "female"
+        ? Buffer.from("not-a-glb")
+        : makeGlb({
+            assetType: "avatar",
+            assetID: id,
+            metadata: options.avatarMetadata,
+            externalResource: options.externalResource,
+            mutateGLTF: options.mutateAvatarGLTF,
+          });
     await writeFile(join(assetsRoot, file), body);
     avatars.push(manifestEntry(id, file, body));
   }
@@ -158,7 +237,11 @@ async function makeFixture(options = {}) {
   const motions = [];
   for (const id of MOTIONS) {
     const file = `motions/${id}.vrma`;
-    const body = makeGlb({ assetType: "motion" });
+    const body = makeGlb({
+      assetType: "motion",
+      assetID: id,
+      mutateGLTF: options.mutateMotionGLTF,
+    });
     await writeFile(join(assetsRoot, file), body);
     motions.push(manifestEntry(id, file, body));
   }
@@ -167,6 +250,14 @@ async function makeFixture(options = {}) {
   options.mutateManifest?.(manifest);
   const manifestPath = join(assetsRoot, "production-assets.json");
   await writeFile(manifestPath, JSON.stringify(manifest));
+
+  if (options.symlinkAvatar) {
+    const target = join(modelsDirectory, "female-real.vrm");
+    const link = join(modelsDirectory, "female.vrm");
+    await writeFile(target, await readFile(link));
+    await unlink(link);
+    await symlink(target, link);
+  }
 
   return { assetsRoot, manifestPath };
 }
@@ -183,11 +274,11 @@ function manifestEntry(id, file, body) {
   };
 }
 
-function makeGlb({ assetType, metadata, externalResource = false }) {
+function makeGlb({ assetType, assetID, metadata, externalResource = false, mutateGLTF }) {
   const json =
     assetType === "avatar"
       ? {
-          asset: { version: "2.0" },
+          asset: { version: "2.0", generator: `test-${assetID}` },
           extensionsUsed: [
             "VRMC_vrm",
             "VRMC_springBone",
@@ -200,18 +291,27 @@ function makeGlb({ assetType, metadata, externalResource = false }) {
               expressions: { preset: {} },
               lookAt: { type: "bone" },
               meta: {
+                name: "Test avatar",
+                authors: ["Test author"],
+                licenseUrl: "https://example.invalid/license",
                 allowRedistribution: true,
                 modification: "allowModification",
                 ...metadata,
               },
             },
-            VRMC_springBone: { specVersion: "1.0" },
+            VRMC_springBone: {
+              specVersion: "1.0",
+              springs: [{ name: "hair", joints: [{ node: 0 }] }],
+            },
           },
+          materials: [{ extensions: { VRMC_materials_mtoon: {} } }],
           nodes: [{}],
+          meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+          accessors: [{}],
           buffers: externalResource ? [{ uri: "avatar.bin", byteLength: 0 }] : [],
         }
       : {
-          asset: { version: "2.0" },
+          asset: { version: "2.0", generator: `test-${assetID}` },
           extensionsUsed: ["VRMC_vrm_animation"],
           extensions: {
             VRMC_vrm_animation: {
@@ -221,7 +321,32 @@ function makeGlb({ assetType, metadata, externalResource = false }) {
           },
           nodes: [{}],
           buffers: [],
+          animations: [
+            {
+              channels: [{ sampler: 0, target: { node: 0, path: "rotation" } }],
+              samplers: [{ input: 0, output: 1, interpolation: "LINEAR" }],
+            },
+          ],
         };
+
+  if (assetType === "avatar") {
+    json.extensions.VRMC_vrm.expressions.preset = {
+      happy: { morphTargetBinds: [] },
+      sad: { morphTargetBinds: [] },
+      surprised: { morphTargetBinds: [] },
+      blink: { morphTargetBinds: [] },
+      aa: { morphTargetBinds: [] },
+      ih: { morphTargetBinds: [] },
+      ou: { morphTargetBinds: [] },
+      ee: { morphTargetBinds: [] },
+      oh: { morphTargetBinds: [] },
+    };
+    json.extensions.VRMC_vrm.lookAt = {
+      type: "bone",
+      offsetFromHeadBone: [0, 0.06, 0],
+    };
+  }
+  mutateGLTF?.(json);
 
   const jsonBytes = Buffer.from(JSON.stringify(json));
   const paddedLength = Math.ceil(jsonBytes.length / 4) * 4;
@@ -235,4 +360,13 @@ function makeGlb({ assetType, metadata, externalResource = false }) {
   glb.writeUInt32LE(0x4e4f534a, 16);
   jsonChunk.copy(glb, 20);
   return glb;
+}
+
+async function expectValidationFailure(fixture, expected) {
+  await expect(
+    validateProductionAssets({
+      manifestPath: fixture.manifestPath,
+      assetsRoot: fixture.assetsRoot,
+    }),
+  ).rejects.toThrow(expected);
 }

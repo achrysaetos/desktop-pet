@@ -39,5 +39,12 @@ Manual smoke test:
    files is fetched once during the page lifetime, including after avatar
    switches.
 
-The files under `public/models/` and `public/motions/` are immutable inputs.
-The build copies them to generated `dist/` output without modifying them.
+Production assets are licensed, validated inputs described in
+`ProductionAssets/production-assets.json`. The current proof-of-concept files
+are retained only in the ignored `LocalAssets/` directory and never enter a
+distributable Release. See [ASSETS.md](ASSETS.md) for the complete policy and
+layout.
+
+The production runtime uses the logical `models/` and `motions/` paths only
+after an approved asset set is packaged. Until then, `npm run build:release`
+fails at the asset-validation gate by design.
