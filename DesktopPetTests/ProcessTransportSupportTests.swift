@@ -141,6 +141,126 @@ final class ProcessTransportSupportTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
     }
+
+    func testStopInterruptsBlockedWriteWhenChildDoesNotReadStdin() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /bin/sleep 4
+            /bin/cat >/dev/null
+            """
+        )
+        defer { script.remove() }
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+        try await transport.start { _ in }
+
+        let write = Task {
+            try await transport.send(Data(repeating: 0x41, count: 8 * 1024 * 1024))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        await transport.stop()
+        _ = try? await write.value
+
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(3))
+    }
+
+    func testConcurrentLargeWritesRemainWholeAndOrdered() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /usr/bin/awk '
+            /^A+$/ { print "{\\"value\\":\\"A\\"}"; fflush(); next }
+            /^B+$/ { print "{\\"value\\":\\"B\\"}"; fflush(); next }
+            { print "{\\"value\\":\\"mixed\\"}"; fflush() }
+            NR == 2 { exit }
+            '
+            """
+        )
+        defer { script.remove() }
+        let recorder = StringEventRecorder()
+        let received = expectation(description: "two complete lines")
+        received.expectedFulfillmentCount = 2
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+        try await transport.start { event in
+            guard
+                case let .line(data) = event,
+                let object = try? JSONDecoder().decode([String: String].self, from: data),
+                let value = object["value"]
+            else { return }
+            await recorder.record(value)
+            received.fulfill()
+        }
+
+        let first = Data(repeating: 0x41, count: 256 * 1024) + Data([0x0A])
+        let second = Data(repeating: 0x42, count: 256 * 1024) + Data([0x0A])
+        async let firstWrite: Void = transport.send(first)
+        async let secondWrite: Void = transport.send(second)
+        _ = try await (firstWrite, secondWrite)
+
+        await fulfillment(of: [received], timeout: 2)
+        await transport.stop()
+        let values = await recorder.values
+        XCTAssertEqual(Set(values), Set(["A", "B"]))
+        XCTAssertEqual(values.count, 2)
+    }
+
+    func testNaturalTerminationWaitsForInFlightLineDelivery() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            printf '{"value":"line"}\\n'
+            """
+        )
+        defer { script.remove() }
+        let gate = AsyncGate()
+        let recorder = DeliveryOverlapRecorder()
+        let lineStarted = expectation(description: "line handler started")
+        let terminated = expectation(description: "termination delivered")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+
+        try await transport.start { event in
+            switch event {
+            case .line:
+                await recorder.beginLine()
+                lineStarted.fulfill()
+                await gate.wait()
+                await recorder.endLine()
+            case .terminated:
+                await recorder.recordTermination()
+                terminated.fulfill()
+            case .failed:
+                break
+            }
+        }
+
+        await fulfillment(of: [lineStarted], timeout: 1)
+        try await Task.sleep(for: .milliseconds(700))
+        let earlyTerminationCount = await recorder.terminationCount
+        let earlyOverlap = await recorder.didOverlap
+        XCTAssertEqual(earlyTerminationCount, 0)
+        XCTAssertFalse(earlyOverlap)
+
+        await gate.open()
+        await fulfillment(of: [terminated], timeout: 1)
+        let finalOverlap = await recorder.didOverlap
+        XCTAssertFalse(finalOverlap)
+        await transport.stop()
+    }
 }
 
 private struct TemporaryExecutable {
@@ -203,5 +323,32 @@ private actor EventCounter {
     func record(_ value: Int) -> Int {
         values.append(value)
         return values.count
+    }
+}
+
+private actor StringEventRecorder {
+    private(set) var values: [String] = []
+
+    func record(_ value: String) {
+        values.append(value)
+    }
+}
+
+private actor DeliveryOverlapRecorder {
+    private var lineIsActive = false
+    private(set) var terminationCount = 0
+    private(set) var didOverlap = false
+
+    func beginLine() {
+        lineIsActive = true
+    }
+
+    func endLine() {
+        lineIsActive = false
+    }
+
+    func recordTermination() {
+        terminationCount += 1
+        didOverlap = didOverlap || lineIsActive
     }
 }

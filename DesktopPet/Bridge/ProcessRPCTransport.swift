@@ -1,3 +1,5 @@
+import Darwin
+import Dispatch
 import Foundation
 
 enum ProcessTransportError: Error, LocalizedError, Sendable {
@@ -93,18 +95,109 @@ struct BoundedDataTail: Sendable {
     }
 }
 
+private actor ProcessInputWriter {
+    private let channel: DispatchIO
+    private let queue = DispatchQueue(label: "DesktopPet.ProcessInputWriter")
+    private var isClosed = false
+
+    init(duplicating handle: FileHandle) throws {
+        let descriptor = Darwin.fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        do {
+            try handle.close()
+        } catch {
+            _ = Darwin.close(descriptor)
+            throw error
+        }
+
+        channel = DispatchIO(
+            type: .stream,
+            fileDescriptor: descriptor,
+            queue: queue
+        ) { _ in
+            _ = Darwin.close(descriptor)
+        }
+    }
+
+    func write(_ data: Data) async throws {
+        guard !isClosed else { throw POSIXError(.ECANCELED) }
+        guard !data.isEmpty else { return }
+        let bytes = data.withUnsafeBytes { DispatchData(bytes: $0) }
+
+        try await withCheckedThrowingContinuation { continuation in
+            channel.write(offset: 0, data: bytes, queue: queue) { done, _, error in
+                guard done else { return }
+                if error == 0 {
+                    continuation.resume()
+                } else {
+                    continuation.resume(
+                        throwing: POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
+                    )
+                }
+            }
+        }
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        channel.close(flags: .stop)
+    }
+}
+
+private actor TransportEventDelivery {
+    private let handler: @Sendable (RPCTransportEvent) async -> Void
+    private var isCancelled = false
+    private var stdoutFinished = false
+    private var pendingTermination: RPCTransportEvent?
+
+    init(handler: @escaping @Sendable (RPCTransportEvent) async -> Void) {
+        self.handler = handler
+    }
+
+    func deliver(_ event: RPCTransportEvent) async {
+        guard !isCancelled else { return }
+        await handler(event)
+    }
+
+    func stdoutDidFinish() async {
+        guard !isCancelled else { return }
+        stdoutFinished = true
+        guard let event = pendingTermination else { return }
+        pendingTermination = nil
+        await handler(event)
+    }
+
+    func processDidTerminate(_ event: RPCTransportEvent) async {
+        guard !isCancelled else { return }
+        guard stdoutFinished else {
+            pendingTermination = event
+            return
+        }
+        await handler(event)
+    }
+
+    func cancel() {
+        isCancelled = true
+        pendingTermination = nil
+    }
+}
+
 actor ProcessRPCTransport: RPCTransport {
     private let executableURL: URL
     private let workingDirectoryURL: URL
     private let environmentProvider: @Sendable () async throws -> [String: String]
 
-    private var eventHandler: (@Sendable (RPCTransportEvent) async -> Void)?
+    private var eventDelivery: TransportEventDelivery?
     private var process: Process?
-    private var stdinHandle: FileHandle?
+    private var stdinWriter: ProcessInputWriter?
     private var stdoutHandle: FileHandle?
     private var stderrHandle: FileHandle?
-    private var stdoutReaderTask: Task<Void, Never>?
-    private var stderrReaderTask: Task<Void, Never>?
+    private var stdoutReader: Subprocess.Reader?
+    private var stderrReader: Subprocess.Reader?
     private var stdoutFramer = JSONLineFramer()
     private var stderrTail: BoundedDataTail
     private var generation = 0
@@ -156,7 +249,7 @@ actor ProcessRPCTransport: RPCTransport {
         let environment = try await environmentProvider()
         try Task.checkCancellation()
         guard activeGeneration == generation else { throw CancellationError() }
-        self.eventHandler = eventHandler
+        eventDelivery = TransportEventDelivery(handler: eventHandler)
         child.environment = environment
         child.standardInput = stdinPipe
         child.standardOutput = stdoutPipe
@@ -168,64 +261,75 @@ actor ProcessRPCTransport: RPCTransport {
         }
 
         process = child
-        stdinHandle = stdinPipe.fileHandleForWriting
         stdoutHandle = stdoutPipe.fileHandleForReading
         stderrHandle = stderrPipe.fileHandleForReading
 
         do {
             try child.run()
+            stdinWriter = try ProcessInputWriter(
+                duplicating: stdinPipe.fileHandleForWriting
+            )
         } catch {
-            clearProcessHandles()
+            let delivery = eventDelivery
+            try? stdinPipe.fileHandleForWriting.close()
+            await Subprocess.terminate(child)
+            try? stdoutPipe.fileHandleForReading.close()
+            try? stderrPipe.fileHandleForReading.close()
+            resetProcessState()
+            await delivery?.cancel()
             throw error
         }
 
-        stdoutReaderTask = Task.detached { [weak self] in
-            let handle = stdoutPipe.fileHandleForReading
-            while !Task.isCancelled {
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
+        let delivery = eventDelivery
+        stdoutReader = Subprocess.startReader(
+            handle: stdoutPipe.fileHandleForReading,
+            onData: { [weak self] data in
                 await self?.consumeStdout(data, generation: activeGeneration)
+            },
+            onFinish: {
+                await delivery?.stdoutDidFinish()
             }
-        }
-        stderrReaderTask = Task.detached { [weak self] in
-            let handle = stderrPipe.fileHandleForReading
-            while !Task.isCancelled {
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
-                await self?.consumeStderr(data, generation: activeGeneration)
-            }
+        )
+        stderrReader = Subprocess.startReader(
+            handle: stderrPipe.fileHandleForReading
+        ) { [weak self] data in
+            await self?.consumeStderr(data, generation: activeGeneration)
         }
     }
 
     func send(_ data: Data) async throws {
-        guard let stdinHandle, process?.isRunning == true else {
+        guard let stdinWriter, process?.isRunning == true else {
             throw ProcessTransportError.notRunning
         }
-        try stdinHandle.write(contentsOf: data)
+        try await stdinWriter.write(data)
     }
 
     func stop() async {
         generation += 1
-        guard let child = process else {
-            clearProcessHandles()
-            return
-        }
-        try? stdinHandle?.close()
-        stdinHandle = nil
-        await Subprocess.terminate(child, gracePeriod: .seconds(1))
+        let child = process
+        let writer = stdinWriter
+        let delivery = eventDelivery
+        let readers = [stdoutReader, stderrReader].compactMap { $0 }
+        let outputHandles = [stdoutHandle, stderrHandle].compactMap { $0 }
+        resetProcessState()
 
-        let stdoutTask = stdoutReaderTask
-        let stderrTask = stderrReaderTask
-        await stdoutTask?.value
-        await stderrTask?.value
-        clearProcessHandles()
+        await delivery?.cancel()
+        await writer?.close()
+        if let child {
+            await Subprocess.terminate(child, gracePeriod: .seconds(1))
+        }
+        await Subprocess.finishReaders(readers)
+        for handle in outputHandles { try? handle.close() }
     }
 
     private func consumeStdout(_ data: Data, generation: Int) async {
         guard generation == self.generation else { return }
         for line in stdoutFramer.append(data) {
-            guard generation == self.generation else { return }
-            await eventHandler?(.line(Data(line.utf8)))
+            guard
+                generation == self.generation,
+                let delivery = eventDelivery
+            else { return }
+            await delivery.deliver(.line(Data(line.utf8)))
         }
     }
 
@@ -236,30 +340,29 @@ actor ProcessRPCTransport: RPCTransport {
 
     private func processTerminated(status: Int32, generation: Int) async {
         guard generation == self.generation else { return }
-        let stdoutTask = stdoutReaderTask
-        let stderrTask = stderrReaderTask
-        await stdoutTask?.value
-        await stderrTask?.value
+        let writer = stdinWriter
+        let delivery = eventDelivery
+        let readers = [stdoutReader, stderrReader].compactMap { $0 }
+        let outputHandles = [stdoutHandle, stderrHandle].compactMap { $0 }
+        await writer?.close()
+        await Subprocess.finishReaders(readers)
         guard generation == self.generation else { return }
         let tail = stderrTail.string
-        let handler = eventHandler
-        clearProcessHandles()
-        await handler?(.terminated(exitCode: status, stderrTail: tail))
+        resetProcessState()
+        for handle in outputHandles { try? handle.close() }
+        await delivery?.processDidTerminate(
+            .terminated(exitCode: status, stderrTail: tail)
+        )
     }
 
-    private func clearProcessHandles() {
-        stdoutReaderTask?.cancel()
-        stderrReaderTask?.cancel()
-        try? stdinHandle?.close()
-        try? stdoutHandle?.close()
-        try? stderrHandle?.close()
-        stdinHandle = nil
+    private func resetProcessState() {
+        stdinWriter = nil
         stdoutHandle = nil
         stderrHandle = nil
-        stdoutReaderTask = nil
-        stderrReaderTask = nil
+        stdoutReader = nil
+        stderrReader = nil
         process = nil
-        eventHandler = nil
+        eventDelivery = nil
     }
 }
 

@@ -2,6 +2,10 @@ import Darwin
 import Foundation
 
 enum Subprocess {
+    static let outputLimit = 1024 * 1024
+    static let readerDrainPeriod: Duration = .milliseconds(250)
+    static let readerFinalPeriod: Duration = .milliseconds(250)
+
     struct Output: Equatable, Sendable {
         let status: Int32
         let stdout: Data
@@ -10,13 +14,87 @@ enum Subprocess {
 
     enum Error: Swift.Error, Equatable, LocalizedError, Sendable {
         case timedOut(String)
+        case outputLimitExceeded(String)
 
         var errorDescription: String? {
             switch self {
             case let .timedOut(command):
                 "\(command) timed out."
+            case let .outputLimitExceeded(stream):
+                "Subprocess \(stream) exceeded the 1 MiB capture limit."
             }
         }
+    }
+
+    struct Reader: Sendable {
+        fileprivate let handle: FileHandle
+        fileprivate let task: Task<Void, Never>
+        fileprivate let state: ReaderState
+
+        func cancelAndClose() {
+            task.cancel()
+            try? handle.close()
+        }
+    }
+
+    final class BoundedCapture: @unchecked Sendable {
+        private let limit: Int
+        private let lock = NSLock()
+        private var data = Data()
+        private var exceeded = false
+
+        init(limit: Int) {
+            self.limit = max(0, limit)
+        }
+
+        func append(_ chunk: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+
+            let remaining = max(0, limit - data.count)
+            if remaining > 0 {
+                data.append(chunk.prefix(remaining))
+            }
+            if chunk.count > remaining {
+                exceeded = true
+            }
+        }
+
+        func snapshot() -> (data: Data, exceeded: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (data, exceeded)
+        }
+    }
+
+    static func startReader(
+        handle: FileHandle,
+        onData: @escaping @Sendable (Data) async -> Void,
+        onFinish: @escaping @Sendable () async -> Void = {}
+    ) -> Reader {
+        let state = ReaderState()
+        let task = Task.detached {
+            while !Task.isCancelled {
+                let data = handle.availableData
+                guard !data.isEmpty else { break }
+                await onData(data)
+            }
+            state.finish()
+            await onFinish()
+        }
+        return Reader(handle: handle, task: task, state: state)
+    }
+
+    static func finishReaders(
+        _ readers: [Reader],
+        drainPeriod: Duration = readerDrainPeriod,
+        finalPeriod: Duration = readerFinalPeriod
+    ) async {
+        await observe(readers, for: drainPeriod)
+        for reader in readers {
+            reader.cancelAndClose()
+        }
+        await observe(readers, for: finalPeriod)
     }
 
     static func run(
@@ -38,54 +116,54 @@ enum Subprocess {
         process.standardError = stderrPipe
 
         try process.run()
-        let stdoutTask = Task.detached {
-            try stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
+        let stdoutCapture = BoundedCapture(limit: outputLimit)
+        let stderrCapture = BoundedCapture(limit: outputLimit)
+        let stdoutReader = startReader(handle: stdoutPipe.fileHandleForReading) {
+            stdoutCapture.append($0)
         }
-        let stderrTask = Task.detached {
-            try stderrPipe.fileHandleForReading.readToEnd() ?? Data()
+        let stderrReader = startReader(handle: stderrPipe.fileHandleForReading) {
+            stderrCapture.append($0)
         }
+        let readers = [stdoutReader, stderrReader]
 
         let completed: Bool
         do {
             completed = try await waitForExit(process, timeout: timeout)
         } catch {
             await terminate(process, gracePeriod: terminationGracePeriod)
-            _ = try? await stdoutTask.value
-            _ = try? await stderrTask.value
+            await finishReaders(readers)
             throw error
         }
 
         if !completed {
             await terminate(process, gracePeriod: terminationGracePeriod)
         }
-        let stdout = try await stdoutTask.value
-        let stderr = try await stderrTask.value
+        await finishReaders(readers)
         guard completed else { throw Error.timedOut(executableURL.path) }
+
+        let stdout = stdoutCapture.snapshot()
+        let stderr = stderrCapture.snapshot()
+        if stdout.exceeded { throw Error.outputLimitExceeded("stdout") }
+        if stderr.exceeded { throw Error.outputLimitExceeded("stderr") }
         return Output(
             status: process.terminationStatus,
-            stdout: stdout,
-            stderr: stderr
+            stdout: stdout.data,
+            stderr: stderr.data
         )
     }
 
     static func terminate(
         _ process: Process,
-        gracePeriod: Duration = .seconds(1)
+        gracePeriod: Duration = .seconds(1),
+        killWaitPeriod: Duration = .seconds(1)
     ) async {
         guard process.isRunning else { return }
         process.terminate()
-
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: gracePeriod)
-        while process.isRunning, clock.now < deadline {
-            await pause()
-        }
+        await waitUntilStopped(process, for: gracePeriod)
         guard process.isRunning else { return }
 
         _ = Darwin.kill(process.processIdentifier, SIGKILL)
-        while process.isRunning {
-            await pause()
-        }
+        await waitUntilStopped(process, for: killWaitPeriod)
     }
 
     private static func waitForExit(
@@ -100,9 +178,42 @@ enum Subprocess {
         return !process.isRunning
     }
 
+    private static func waitUntilStopped(_ process: Process, for duration: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: duration)
+        while process.isRunning, clock.now < deadline {
+            await pause()
+        }
+    }
+
+    private static func observe(_ readers: [Reader], for duration: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: duration)
+        while readers.contains(where: { !$0.state.isFinished }), clock.now < deadline {
+            await pause()
+        }
+    }
+
     private static func pause() async {
         await Task.detached {
             try? await Task.sleep(for: .milliseconds(10))
         }.value
+    }
+}
+
+private final class ReaderState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+
+    func finish() {
+        lock.lock()
+        finished = true
+        lock.unlock()
+    }
+
+    var isFinished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
     }
 }

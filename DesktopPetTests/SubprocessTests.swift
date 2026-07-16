@@ -16,6 +16,8 @@ final class SubprocessTests: XCTestCase {
     }
 
     func testRunTimesOutAndForceKillsTermIgnoringChild() async {
+        let clock = ContinuousClock()
+        let start = clock.now
         do {
             _ = try await Subprocess.run(
                 executableURL: URL(fileURLWithPath: "/bin/sh"),
@@ -29,5 +31,43 @@ final class SubprocessTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(3))
+    }
+
+    func testRunReturnsAfterDirectChildExitsWhenDescendantKeepsPipesOpen() async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        let output = try await Subprocess.run(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "(/bin/sleep 2) & exit 0"],
+            timeout: .seconds(1)
+        )
+
+        XCTAssertEqual(output.status, 0)
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(1))
+    }
+
+    func testRunRejectsOutputBeyondCaptureBudgetWithoutBlockingChild() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        do {
+            _ = try await Subprocess.run(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: [
+                    "-c",
+                    "/usr/bin/head -c 1048577 /dev/zero; /usr/bin/head -c 1048577 /dev/zero >&2",
+                ],
+                timeout: .seconds(3)
+            )
+            XCTFail("Expected output limit failure")
+        } catch let error as Subprocess.Error {
+            XCTAssertEqual(error, .outputLimitExceeded("stdout"))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(3))
     }
 }
