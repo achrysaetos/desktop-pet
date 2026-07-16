@@ -44,29 +44,68 @@ final class ProcessTransportSupportTests: XCTestCase {
             workingDirectoryURL: script.url.deletingLastPathComponent(),
             environmentProvider: { ProcessInfo.processInfo.environment }
         )
-        try await transport.start()
-        try await Task.sleep(for: .milliseconds(150))
-
         let received = expectation(description: "all ordered lines")
-        let reader = Task {
-            var indexes: [Int] = []
-            for await event in transport.events {
-                guard case let .line(data) = event else { continue }
-                let value = try? JSONDecoder().decode([String: Int].self, from: data)
-                if let index = value?["index"] { indexes.append(index) }
-                if indexes.count == 750 {
+        let recorder = EventCounter()
+        try await transport.start { event in
+            guard case let .line(data) = event else { return }
+            let value = try? JSONDecoder().decode([String: Int].self, from: data)
+            if let index = value?["index"] {
+                let count = await recorder.record(index)
+                if count == 750 {
                     received.fulfill()
-                    return indexes
                 }
             }
-            return indexes
         }
 
         await fulfillment(of: [received], timeout: 2)
         await transport.stop()
-        reader.cancel()
-        let indexes = await reader.value
+        let indexes = await recorder.values
         XCTAssertEqual(indexes, Array(0..<750))
+    }
+
+    func testProcessTransportWaitsForEventHandlerBeforeReadingNextLine() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            printf '{"index":0}\\n'
+            printf '{"index":1}\\n'
+            while :; do :; done
+            """
+        )
+        defer { script.remove() }
+        let gate = AsyncGate()
+        let received = EventCounter()
+        let firstDelivery = expectation(description: "first line entered handler")
+        let secondDelivery = expectation(description: "second line entered handler")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+
+        try await transport.start { event in
+            guard case let .line(data) = event else { return }
+            let value = try? JSONDecoder().decode([String: Int].self, from: data)
+            guard let index = value?["index"] else { return }
+            await received.record(index)
+            if index == 0 {
+                firstDelivery.fulfill()
+                await gate.wait()
+            } else if index == 1 {
+                secondDelivery.fulfill()
+            }
+        }
+
+        await fulfillment(of: [firstDelivery], timeout: 1)
+        try await Task.sleep(for: .milliseconds(100))
+        let blockedValues = await received.values
+        XCTAssertEqual(blockedValues, [0])
+
+        await gate.open()
+        await fulfillment(of: [secondDelivery], timeout: 1)
+        await transport.stop()
+        let finalValues = await received.values
+        XCTAssertEqual(finalValues, [0, 1])
     }
 
     func testStopWhileEnvironmentResolvesPreventsLateProcessLaunch() async throws {
@@ -87,7 +126,7 @@ final class ProcessTransportSupportTests: XCTestCase {
                 return await gate.wait()
             }
         )
-        let start = Task { try await transport.start() }
+        let start = Task { try await transport.start { _ in } }
         await fulfillment(of: [resolving], timeout: 1)
 
         await transport.stop()
@@ -138,5 +177,31 @@ private actor EnvironmentGate {
         } else {
             self.environment = environment
         }
+    }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func open() {
+        isOpen = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor EventCounter {
+    private(set) var values: [Int] = []
+
+    @discardableResult
+    func record(_ value: Int) -> Int {
+        values.append(value)
+        return values.count
     }
 }

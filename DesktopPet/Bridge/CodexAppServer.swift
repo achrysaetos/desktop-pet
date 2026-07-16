@@ -24,19 +24,17 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
 }
 
 actor CodexAppServer {
-    nonisolated let events: AsyncStream<CodexEvent>
-
     private static let verifiedVersion = "0.144.4"
 
     private let transport: any RPCTransport
     private let requestTimeout: Duration
-    private let eventContinuation: AsyncStream<CodexEvent>.Continuation
 
-    private var readerTask: Task<Void, Never>?
+    private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
     private var connected = false
     private var detectedVersion = "unknown"
+    private var shutdownTask: Task<Void, Never>?
 
     init(
         transport: any RPCTransport,
@@ -44,19 +42,19 @@ actor CodexAppServer {
     ) {
         self.transport = transport
         self.requestTimeout = requestTimeout
-
-        var continuation: AsyncStream<CodexEvent>.Continuation!
-        events = AsyncStream {
-            continuation = $0
-        }
-        eventContinuation = continuation
     }
 
-    func connect() async throws -> ConnectionInfo {
-        guard !connected else { throw CodexBridgeError.alreadyConnected }
+    func connect(
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void
+    ) async throws -> ConnectionInfo {
+        guard !connected, shutdownTask == nil else {
+            throw CodexBridgeError.alreadyConnected
+        }
 
-        try await transport.start()
-        startReader()
+        self.eventHandler = eventHandler
+        try await transport.start { [weak self] event in
+            await self?.handle(event)
+        }
 
         do {
             let result = try await request(
@@ -79,7 +77,7 @@ actor CodexAppServer {
                 warning: warning
             )
             connected = true
-            eventContinuation.yield(.connected(info))
+            await publish(.connected(info))
             return info
         } catch {
             await shutDown(message: error.localizedDescription, publish: false)
@@ -114,7 +112,7 @@ actor CodexAppServer {
         }
 
         let info = try Self.parseThread(result, fallbackCWD: cwd)
-        eventContinuation.yield(.threadReady(info))
+        await publish(.threadReady(info))
         return info
     }
 
@@ -148,16 +146,6 @@ actor CodexAppServer {
 
     func disconnect() async {
         await shutDown(message: "Disconnected", publish: false)
-    }
-
-    private func startReader() {
-        let stream = transport.events
-        readerTask = Task { [weak self] in
-            for await event in stream {
-                guard let self else { return }
-                await self.handle(event)
-            }
-        }
     }
 
     private func request(method: String, params: JSONValue) async throws -> JSONValue {
@@ -201,16 +189,20 @@ actor CodexAppServer {
     }
 
     private func handle(_ event: RPCTransportEvent) async {
+        guard shutdownTask == nil else { return }
         switch event {
         case let .line(data):
             do {
                 try await handle(RPCMessageCodec.decode(data))
             } catch {
-                await shutDown(
+                scheduleShutdown(
                     message: "Malformed app-server message from Codex \(detectedVersion): \(error.localizedDescription)",
                     publish: true
                 )
             }
+
+        case let .failed(message):
+            scheduleShutdown(message: message, publish: true)
 
         case let .terminated(exitCode, stderrTail):
             let suffix = stderrTail.isEmpty ? "" : "\n\(stderrTail)"
@@ -231,7 +223,7 @@ actor CodexAppServer {
 
         case let .notification(method, params):
             if let event = CodexEventMapper.map(method: method, params: params) {
-                eventContinuation.yield(event)
+                await publish(event)
             }
 
         case let .request(id, method, params):
@@ -247,13 +239,13 @@ actor CodexAppServer {
                         )
                     )
                 )
-                eventContinuation.yield(
+                await publish(
                     .compatibilityError(
                         "Unsupported app-server request '\(method)' from Codex \(detectedVersion)."
                     )
                 )
             } else {
-                eventContinuation.yield(.pendingRequest(request))
+                await publish(.pendingRequest(request))
             }
         }
     }
@@ -277,10 +269,26 @@ actor CodexAppServer {
     }
 
     private func shutDown(message: String, publish: Bool) async {
-        readerTask?.cancel()
-        readerTask = nil
-        connected = false
+        let task = beginShutdown(message: message, publish: publish)
+        await task.value
+    }
 
+    private func scheduleShutdown(message: String, publish: Bool) {
+        _ = beginShutdown(message: message, publish: publish)
+    }
+
+    private func beginShutdown(message: String, publish: Bool) -> Task<Void, Never> {
+        if let shutdownTask { return shutdownTask }
+        connected = false
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.completeShutdown(message: message, publish: publish)
+        }
+        shutdownTask = task
+        return task
+    }
+
+    private func completeShutdown(message: String, publish: Bool) async {
         let error = CodexBridgeError.transportClosed(message)
         let requests = Array(pending.values)
         pending.removeAll()
@@ -290,8 +298,14 @@ actor CodexAppServer {
         }
         await transport.stop()
         if publish {
-            eventContinuation.yield(.disconnected(message))
+            await self.publish(.disconnected(message))
         }
+        eventHandler = nil
+        shutdownTask = nil
+    }
+
+    private func publish(_ event: CodexEvent) async {
+        await eventHandler?(event)
     }
 
     private func requireConnection() throws {

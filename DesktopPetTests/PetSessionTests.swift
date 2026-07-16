@@ -35,9 +35,9 @@ final class PetSessionTests: XCTestCase {
         session.composerText = "Hello"
 
         await session.send()
-        session.receive(.agentDelta("Hello"))
-        session.receive(.agentDelta(" there"))
-        session.receive(
+        await service.emit(.agentDelta("Hello"))
+        await service.emit(.agentDelta(" there"))
+        await service.emit(
             .turnCompleted(id: "turn-1", status: .completed, message: nil)
         )
 
@@ -243,14 +243,16 @@ private actor FakeCodexService: CodexServing {
         let result: JSONValue
     }
 
-    nonisolated let events: AsyncStream<CodexEvent> = AsyncStream { _ in }
-
+    private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private(set) var lastThreadRequest: ThreadRequest?
     private(set) var turnRequests: [TurnRequest] = []
     private(set) var responses: [Response] = []
 
-    func connect() async throws -> ConnectionInfo {
-        ConnectionInfo(
+    func connect(
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void
+    ) async throws -> ConnectionInfo {
+        self.eventHandler = eventHandler
+        return ConnectionInfo(
             codexVersion: "0.144.4",
             codexHome: "/Users/test/.codex",
             userAgent: "test",
@@ -280,7 +282,13 @@ private actor FakeCodexService: CodexServing {
         responses.append(Response(id: requestId, result: result))
     }
 
-    func disconnect() async {}
+    func emit(_ event: CodexEvent) async {
+        await eventHandler?(event)
+    }
+
+    func disconnect() async {
+        eventHandler = nil
+    }
 }
 
 private final class InMemoryPetPreferencesStore: PetPreferencesStoring, @unchecked Sendable {

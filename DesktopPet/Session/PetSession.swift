@@ -2,9 +2,9 @@ import Combine
 import Foundation
 
 protocol CodexServing: Sendable {
-    var events: AsyncStream<CodexEvent> { get }
-
-    func connect() async throws -> ConnectionInfo
+    func connect(
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void
+    ) async throws -> ConnectionInfo
     func startOrResumeThread(cwd: String, savedThreadId: String?) async throws -> ThreadInfo
     func startTurn(threadId: String, text: String) async throws -> TurnInfo
     func interrupt(threadId: String, turnId: String) async throws
@@ -69,7 +69,6 @@ final class PetSession: ObservableObject {
     private let cwd: String
 
     private var service: (any CodexServing)?
-    private var eventTask: Task<Void, Never>?
     private var autoResolutionTasks: [RPCID: Task<Void, Never>] = [:]
     private var itemCache: [String: JSONValue] = [:]
     private var preferences: PetPreferences
@@ -98,23 +97,17 @@ final class PetSession: ObservableObject {
         guard connectionState != .connecting else { return }
         connectionState = .connecting
         lastError = nil
-        eventTask?.cancel()
         if let service {
             await service.disconnect()
         }
 
         let newService = serviceFactory()
         service = newService
-        let stream = newService.events
-        eventTask = Task { [weak self] in
-            for await event in stream {
-                guard !Task.isCancelled else { return }
-                self?.receive(event)
-            }
-        }
 
         do {
-            connectionInfo = try await newService.connect()
+            connectionInfo = try await newService.connect { [weak self] event in
+                await self?.receive(event)
+            }
             let thread = try await newService.startOrResumeThread(
                 cwd: cwd,
                 savedThreadId: preferences.threadID
@@ -138,8 +131,6 @@ final class PetSession: ObservableObject {
     }
 
     func shutdown() async {
-        eventTask?.cancel()
-        eventTask = nil
         clearPendingRequests()
         if let service {
             await service.disconnect()

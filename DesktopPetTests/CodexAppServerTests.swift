@@ -7,7 +7,7 @@ final class CodexAppServerTests: XCTestCase {
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
 
-        let connect = Task { try await server.connect() }
+        let connect = Task { try await server.connect { _ in } }
         let initializeValue = await outgoing.next()
         let initializeData = try XCTUnwrap(initializeValue)
         let initialize = try RPCMessageCodec.decode(initializeData)
@@ -137,8 +137,13 @@ final class CodexAppServerTests: XCTestCase {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
-        var events = server.events.makeAsyncIterator()
-        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
         _ = await events.next()
 
         await transport.receive(
@@ -170,8 +175,13 @@ final class CodexAppServerTests: XCTestCase {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
-        var events = server.events.makeAsyncIterator()
-        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
         _ = await events.next()
 
         let turn = Task { try await server.startTurn(threadId: "thread-1", text: "hello") }
@@ -198,8 +208,13 @@ final class CodexAppServerTests: XCTestCase {
             transport: transport,
             requestTimeout: .milliseconds(50)
         )
-        var events = server.events.makeAsyncIterator()
-        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
         _ = await events.next()
 
         let turn = Task { try await server.startTurn(threadId: "thread", text: "hello") }
@@ -273,8 +288,13 @@ final class CodexAppServerTests: XCTestCase {
             transport: transport,
             requestTimeout: .seconds(1)
         )
-        var events = server.events.makeAsyncIterator()
-        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
         _ = await events.next()
 
         let turn = Task { try await server.startTurn(threadId: "thread", text: "hello") }
@@ -296,11 +316,47 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertTrue(message.contains("Malformed app-server message"))
     }
 
+    func testEventsAreIgnoredOnceShutdownBegins() async throws {
+        let stopGate = AsyncStopGate()
+        let transport = TestRPCTransport(stopGate: stopGate)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
+
+        let disconnect = Task { await server.disconnect() }
+        await stopGate.waitUntilEntered()
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "item/agentMessage/delta",
+                params: .object(["delta": .string("late")])
+            )
+        )
+
+        let lateEvents = await events.values
+        XCTAssertFalse(lateEvents.contains(.agentDelta("late")))
+
+        await stopGate.open()
+        await disconnect.value
+    }
+
     func testEventStreamPreservesLargeOrderedBurst() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
-        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
 
         for index in 0..<750 {
             await transport.receive(
@@ -324,23 +380,11 @@ final class CodexAppServerTests: XCTestCase {
         }
         XCTAssertEqual(id, .string("barrier"))
 
-        let received = expectation(description: "all ordered bridge events")
-        let reader = Task {
-            var deltas: [String] = []
-            for await event in server.events {
-                guard case let .agentDelta(delta) = event else { continue }
-                deltas.append(delta)
-                if deltas.count == 750 {
-                    received.fulfill()
-                    return deltas
-                }
-            }
-            return deltas
+        let recordedEvents = await events.values
+        let deltas = recordedEvents.compactMap { event -> String? in
+            guard case let .agentDelta(delta) = event else { return nil }
+            return delta
         }
-
-        await fulfillment(of: [received], timeout: 2)
-        reader.cancel()
-        let deltas = await reader.value
         await server.disconnect()
         XCTAssertEqual(deltas, (0..<750).map(String.init))
     }
@@ -348,9 +392,10 @@ final class CodexAppServerTests: XCTestCase {
     private func completeHandshake(
         server: CodexAppServer,
         transport: TestRPCTransport,
-        outgoing: inout AsyncStream<Data>.Iterator
+        outgoing: inout AsyncStream<Data>.Iterator,
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void = { _ in }
     ) async throws {
-        let connect = Task { try await server.connect() }
+        let connect = Task { try await server.connect(eventHandler: eventHandler) }
         let initializeValue = await outgoing.next()
         let initializeData = try XCTUnwrap(initializeValue)
         guard case let .request(id, _, _) = try RPCMessageCodec.decode(initializeData) else {
@@ -385,38 +430,88 @@ final class CodexAppServerTests: XCTestCase {
 }
 
 private actor TestRPCTransport: RPCTransport {
-    nonisolated let events: AsyncStream<RPCTransportEvent>
     nonisolated let outgoing: AsyncStream<Data>
 
-    private let eventContinuation: AsyncStream<RPCTransportEvent>.Continuation
     private let outgoingContinuation: AsyncStream<Data>.Continuation
+    private let stopGate: AsyncStopGate?
+    private var eventHandler: (@Sendable (RPCTransportEvent) async -> Void)?
 
-    init() {
-        var eventContinuation: AsyncStream<RPCTransportEvent>.Continuation!
-        events = AsyncStream { eventContinuation = $0 }
-        self.eventContinuation = eventContinuation
-
+    init(stopGate: AsyncStopGate? = nil) {
+        self.stopGate = stopGate
         var outgoingContinuation: AsyncStream<Data>.Continuation!
         outgoing = AsyncStream { outgoingContinuation = $0 }
         self.outgoingContinuation = outgoingContinuation
     }
 
-    func start() async throws {}
+    func start(
+        eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
+    ) async throws {
+        self.eventHandler = eventHandler
+    }
 
     func send(_ data: Data) async throws {
         outgoingContinuation.yield(data)
     }
 
     func stop() async {
-        eventContinuation.finish()
+        await stopGate?.stop()
+        eventHandler = nil
         outgoingContinuation.finish()
     }
 
-    func receive(_ data: Data) {
-        eventContinuation.yield(.line(data))
+    func receive(_ data: Data) async {
+        await eventHandler?(.line(data))
     }
 
-    func terminate(exitCode: Int32, stderr: String) {
-        eventContinuation.yield(.terminated(exitCode: exitCode, stderrTail: stderr))
+    func terminate(exitCode: Int32, stderr: String) async {
+        await eventHandler?(.terminated(exitCode: exitCode, stderrTail: stderr))
+    }
+}
+
+private actor AsyncStopGate {
+    private var isEntered = false
+    private var isOpen = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var stopContinuation: CheckedContinuation<Void, Never>?
+
+    func stop() async {
+        isEntered = true
+        entryWaiters.forEach { $0.resume() }
+        entryWaiters.removeAll()
+        guard !isOpen else { return }
+        await withCheckedContinuation { stopContinuation = $0 }
+    }
+
+    func waitUntilEntered() async {
+        guard !isEntered else { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        stopContinuation?.resume()
+        stopContinuation = nil
+    }
+}
+
+private actor CodexEventRecorder {
+    private var buffered: [CodexEvent] = []
+    private var waiters: [CheckedContinuation<CodexEvent, Never>] = []
+
+    var values: [CodexEvent] { buffered }
+
+    func record(_ event: CodexEvent) {
+        if waiters.isEmpty {
+            buffered.append(event)
+        } else {
+            waiters.removeFirst().resume(returning: event)
+        }
+    }
+
+    func next() async -> CodexEvent {
+        if !buffered.isEmpty {
+            return buffered.removeFirst()
+        }
+        return await withCheckedContinuation { waiters.append($0) }
     }
 }

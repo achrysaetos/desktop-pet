@@ -94,13 +94,11 @@ struct BoundedDataTail: Sendable {
 }
 
 actor ProcessRPCTransport: RPCTransport {
-    nonisolated let events: AsyncStream<RPCTransportEvent>
-
     private let executableURL: URL
     private let workingDirectoryURL: URL
-    private let eventContinuation: AsyncStream<RPCTransportEvent>.Continuation
     private let environmentProvider: @Sendable () async throws -> [String: String]
 
+    private var eventHandler: (@Sendable (RPCTransportEvent) async -> Void)?
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
@@ -123,15 +121,11 @@ actor ProcessRPCTransport: RPCTransport {
         self.workingDirectoryURL = workingDirectoryURL
         self.environmentProvider = environmentProvider
         stderrTail = BoundedDataTail(limit: maxStderrBytes)
-
-        var continuation: AsyncStream<RPCTransportEvent>.Continuation!
-        events = AsyncStream {
-            continuation = $0
-        }
-        eventContinuation = continuation
     }
 
-    func start() async throws {
+    func start(
+        eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
+    ) async throws {
         guard process == nil else { throw ProcessTransportError.alreadyRunning }
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw ProcessTransportError.missingExecutable(executableURL.path)
@@ -162,6 +156,7 @@ actor ProcessRPCTransport: RPCTransport {
         let environment = try await environmentProvider()
         try Task.checkCancellation()
         guard activeGeneration == generation else { throw CancellationError() }
+        self.eventHandler = eventHandler
         child.environment = environment
         child.standardInput = stdinPipe
         child.standardOutput = stdoutPipe
@@ -226,10 +221,11 @@ actor ProcessRPCTransport: RPCTransport {
         clearProcessHandles()
     }
 
-    private func consumeStdout(_ data: Data, generation: Int) {
+    private func consumeStdout(_ data: Data, generation: Int) async {
         guard generation == self.generation else { return }
         for line in stdoutFramer.append(data) {
-            eventContinuation.yield(.line(Data(line.utf8)))
+            guard generation == self.generation else { return }
+            await eventHandler?(.line(Data(line.utf8)))
         }
     }
 
@@ -246,8 +242,9 @@ actor ProcessRPCTransport: RPCTransport {
         await stderrTask?.value
         guard generation == self.generation else { return }
         let tail = stderrTail.string
+        let handler = eventHandler
         clearProcessHandles()
-        eventContinuation.yield(.terminated(exitCode: status, stderrTail: tail))
+        await handler?(.terminated(exitCode: status, stderrTail: tail))
     }
 
     private func clearProcessHandles() {
@@ -262,6 +259,7 @@ actor ProcessRPCTransport: RPCTransport {
         stdoutReaderTask = nil
         stderrReaderTask = nil
         process = nil
+        eventHandler = nil
     }
 }
 
