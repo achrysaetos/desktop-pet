@@ -116,6 +116,7 @@ enum Subprocess {
         process.standardError = stderrPipe
 
         try process.run()
+        let ownedProcessGroupID = ownedProcessGroupID(for: process)
         let stdoutCapture = BoundedCapture(limit: outputLimit)
         let stderrCapture = BoundedCapture(limit: outputLimit)
         let stdoutReader = startReader(handle: stdoutPipe.fileHandleForReading) {
@@ -130,13 +131,21 @@ enum Subprocess {
         do {
             completed = try await waitForExit(process, timeout: timeout)
         } catch {
-            await terminate(process, gracePeriod: terminationGracePeriod)
+            await terminate(
+                process,
+                ownedProcessGroupID: ownedProcessGroupID,
+                gracePeriod: terminationGracePeriod
+            )
             await finishReaders(readers)
             throw error
         }
 
         if !completed {
-            await terminate(process, gracePeriod: terminationGracePeriod)
+            await terminate(
+                process,
+                ownedProcessGroupID: ownedProcessGroupID,
+                gracePeriod: terminationGracePeriod
+            )
         }
         await finishReaders(readers)
         guard completed else { throw Error.timedOut(executableURL.path) }
@@ -154,16 +163,44 @@ enum Subprocess {
 
     static func terminate(
         _ process: Process,
+        ownedProcessGroupID: pid_t? = nil,
         gracePeriod: Duration = .seconds(1),
         killWaitPeriod: Duration = .seconds(1)
     ) async {
+        if
+            let ownedProcessGroupID,
+            ownedProcessGroupID > 1,
+            ownedProcessGroupID == process.processIdentifier,
+            ownedProcessGroupID != Darwin.getpgrp()
+        {
+            await terminateProcessGroup(
+                ownedProcessGroupID,
+                gracePeriod: gracePeriod,
+                killWaitPeriod: killWaitPeriod
+            )
+            return
+        }
+
         guard process.isRunning else { return }
         process.terminate()
         await waitUntilStopped(process, for: gracePeriod)
         guard process.isRunning else { return }
 
-        _ = Darwin.kill(process.processIdentifier, SIGKILL)
+        let pid = process.processIdentifier
+        guard pid > 1, pid != Darwin.getpid() else { return }
+        _ = Darwin.kill(pid, SIGKILL)
         await waitUntilStopped(process, for: killWaitPeriod)
+    }
+
+    static func ownedProcessGroupID(for process: Process) -> pid_t? {
+        let pid = process.processIdentifier
+        guard pid > 1, pid != Darwin.getpid() else { return nil }
+        let processGroupID = Darwin.getpgid(pid)
+        guard
+            processGroupID == pid,
+            processGroupID != Darwin.getpgrp()
+        else { return nil }
+        return processGroupID
     }
 
     private static func waitForExit(
@@ -184,6 +221,64 @@ enum Subprocess {
         while process.isRunning, clock.now < deadline {
             await pause()
         }
+    }
+
+    private static func terminateProcessGroup(
+        _ processGroupID: pid_t,
+        gracePeriod: Duration,
+        killWaitPeriod: Duration
+    ) async {
+        await terminateProcessGroup(
+            processGroupID,
+            gracePeriod: gracePeriod,
+            killWaitPeriod: killWaitPeriod,
+            signalProcessGroup: { processGroupID, signal in
+                _ = Darwin.killpg(processGroupID, signal)
+            },
+            processGroupExists: { Self.processGroupExists($0) }
+        )
+    }
+
+    static func terminateProcessGroup(
+        _ processGroupID: pid_t,
+        gracePeriod: Duration,
+        killWaitPeriod: Duration,
+        signalProcessGroup: @escaping @Sendable (pid_t, Int32) -> Void,
+        processGroupExists: @escaping @Sendable (pid_t) -> Bool
+    ) async {
+        signalProcessGroup(processGroupID, SIGTERM)
+        let groupExited = await waitUntilGroupExited(
+            processGroupID,
+            for: gracePeriod,
+            processGroupExists: processGroupExists
+        )
+        guard !groupExited else { return }
+
+        signalProcessGroup(processGroupID, SIGKILL)
+        _ = await waitUntilGroupExited(
+            processGroupID,
+            for: killWaitPeriod,
+            processGroupExists: processGroupExists
+        )
+    }
+
+    private static func waitUntilGroupExited(
+        _ processGroupID: pid_t,
+        for duration: Duration,
+        processGroupExists: @escaping @Sendable (pid_t) -> Bool
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: duration)
+        while processGroupExists(processGroupID) {
+            guard clock.now < deadline else { return false }
+            await pause()
+        }
+        return true
+    }
+
+    private static func processGroupExists(_ processGroupID: pid_t) -> Bool {
+        if Darwin.killpg(processGroupID, 0) == 0 { return true }
+        return errno != ESRCH
     }
 
     private static func observe(_ readers: [Reader], for duration: Duration) async {

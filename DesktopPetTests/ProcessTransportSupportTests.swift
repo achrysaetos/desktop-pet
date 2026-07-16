@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import DesktopPet
 
@@ -142,6 +143,65 @@ final class ProcessTransportSupportTests: XCTestCase {
         }
     }
 
+    func testFailedStartCleanupDoesNotResetRestartedProcess() async throws {
+        let pidFileURL = temporaryTransportPIDFileURL()
+        let readyFileURL = temporaryTransportPIDFileURL()
+        let termFileURL = temporaryTransportPIDFileURL()
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            trap "/bin/echo term >> '\(termFileURL.path)'" TERM
+            /bin/echo $$ >> '\(pidFileURL.path)'
+            /bin/echo ready > '\(readyFileURL.path)'
+            while :; do :; done
+            """
+        )
+        let failpoint = OneShotStartFailure()
+        let failedInitialization = expectation(description: "post-run initialization failed")
+        defer {
+            for pid in readTransportPIDs(from: pidFileURL) {
+                _ = Darwin.killpg(pid, SIGKILL)
+                _ = Darwin.kill(pid, SIGKILL)
+            }
+            try? FileManager.default.removeItem(at: pidFileURL)
+            try? FileManager.default.removeItem(at: readyFileURL)
+            try? FileManager.default.removeItem(at: termFileURL)
+            script.remove()
+        }
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            postRunInitialization: {
+                guard failpoint.take() else { return }
+                guard waitForTransportFile(at: readyFileURL, for: .seconds(1)) else {
+                    throw TestStartFailure.childNotReady
+                }
+                failedInitialization.fulfill()
+                throw TestStartFailure.injected
+            }
+        )
+        let firstStart = Task { try await transport.start { _ in } }
+        await fulfillment(of: [failedInitialization], timeout: 2)
+        try await waitForTransportFile(at: termFileURL, for: .seconds(1))
+
+        let stopping = Task { await transport.stop() }
+        try await waitForTransportLineCount(2, in: termFileURL, for: .seconds(1))
+        try await transport.start { _ in }
+
+        do {
+            try await firstStart.value
+            XCTFail("Expected injected start failure")
+        } catch TestStartFailure.injected {
+        } catch {
+            XCTFail("Unexpected first start error: \(error)")
+        }
+        await stopping.value
+
+        try await transport.send(Data("still running\n".utf8))
+        await transport.stop()
+    }
+
     func testStopInterruptsBlockedWriteWhenChildDoesNotReadStdin() async throws {
         let script = try TemporaryExecutable(
             body: """
@@ -169,6 +229,39 @@ final class ProcessTransportSupportTests: XCTestCase {
         _ = try? await write.value
 
         XCTAssertLessThan(start.duration(to: clock.now), .seconds(3))
+    }
+
+    func testStopKillsDescendantAfterStdinEOFMakesLeaderExit() async throws {
+        let pidFileURL = temporaryTransportPIDFileURL()
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /bin/sh -c 'trap "" TERM; while :; do /bin/sleep 1; done' &
+            /bin/echo $! > '\(pidFileURL.path)'
+            /bin/cat >/dev/null
+            """
+        )
+        var descendantPID: pid_t?
+        defer {
+            if let cleanupPID = descendantPID ?? readTransportPID(from: pidFileURL) {
+                _ = Darwin.kill(cleanupPID, SIGKILL)
+            }
+            try? FileManager.default.removeItem(at: pidFileURL)
+            script.remove()
+        }
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+        try await transport.start { _ in }
+        let pid = try await waitForTransportPID(in: pidFileURL, for: .seconds(1))
+        descendantPID = pid
+
+        await transport.stop()
+
+        let exited = await waitForTransportPIDToExit(pid, for: .seconds(1))
+        XCTAssertTrue(exited, "Expected stop cleanup to kill the remaining descendant")
     }
 
     func testConcurrentLargeWritesRemainWholeAndOrdered() async throws {
@@ -262,6 +355,46 @@ final class ProcessTransportSupportTests: XCTestCase {
         await transport.stop()
     }
 
+    func testUnexpectedLeaderTerminationKillsRemainingDescendant() async throws {
+        let pidFileURL = temporaryTransportPIDFileURL()
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /bin/sh -c 'trap "" TERM; while :; do /bin/sleep 1; done' &
+            /bin/echo $! > '\(pidFileURL.path)'
+            IFS= read -r line
+            exit 7
+            """
+        )
+        var descendantPID: pid_t?
+        defer {
+            if let cleanupPID = descendantPID ?? readTransportPID(from: pidFileURL) {
+                _ = Darwin.kill(cleanupPID, SIGKILL)
+            }
+            try? FileManager.default.removeItem(at: pidFileURL)
+            script.remove()
+        }
+        let terminated = expectation(description: "unexpected termination delivered")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+        try await transport.start { event in
+            guard case let .terminated(exitCode, _) = event, exitCode == 7 else { return }
+            terminated.fulfill()
+        }
+        let pid = try await waitForTransportPID(in: pidFileURL, for: .seconds(1))
+        descendantPID = pid
+
+        try await transport.send(Data("exit\n".utf8))
+        await fulfillment(of: [terminated], timeout: 2)
+
+        let exited = await waitForTransportPIDToExit(pid, for: .seconds(1))
+        XCTAssertTrue(exited, "Expected termination cleanup to kill the remaining descendant")
+        await transport.stop()
+    }
+
     func testProcessTransportReportsUnterminatedFrameOnExit() async throws {
         let script = try TemporaryExecutable(
             body: """
@@ -309,6 +442,91 @@ private struct TemporaryExecutable {
     }
 }
 
+private enum TransportPIDPollingError: Error {
+    case pidFileNotReady(String)
+}
+
+private func temporaryTransportPIDFileURL() -> URL {
+    FileManager.default.temporaryDirectory
+        .appendingPathComponent("desktop-pet-transport-pid-\(UUID().uuidString)")
+}
+
+private func waitForTransportPID(in url: URL, for duration: Duration) async throws -> pid_t {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: duration)
+    while clock.now < deadline {
+        if let pid = readTransportPID(from: url) { return pid }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    throw TransportPIDPollingError.pidFileNotReady(url.path)
+}
+
+private func readTransportPID(from url: URL) -> pid_t? {
+    guard
+        let contents = try? String(contentsOf: url, encoding: .utf8),
+        let pid = pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines)),
+        pid > 1
+    else { return nil }
+    return pid
+}
+
+private func readTransportPIDs(from url: URL) -> [pid_t] {
+    guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    return contents
+        .split(whereSeparator: { $0.isWhitespace })
+        .compactMap { pid_t($0) }
+        .filter { $0 > 1 }
+}
+
+private func waitForTransportFile(at url: URL, for duration: Duration) -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: duration)
+    while clock.now < deadline {
+        if FileManager.default.fileExists(atPath: url.path) { return true }
+        Darwin.usleep(10_000)
+    }
+    return FileManager.default.fileExists(atPath: url.path)
+}
+
+private func waitForTransportFile(at url: URL, for duration: Duration) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: duration)
+    while clock.now < deadline {
+        if FileManager.default.fileExists(atPath: url.path) { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    throw TransportPIDPollingError.pidFileNotReady(url.path)
+}
+
+private func waitForTransportLineCount(
+    _ expectedCount: Int,
+    in url: URL,
+    for duration: Duration
+) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: duration)
+    while clock.now < deadline {
+        if
+            let contents = try? String(contentsOf: url, encoding: .utf8),
+            contents.split(whereSeparator: { $0.isNewline }).count >= expectedCount
+        {
+            return
+        }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    throw TransportPIDPollingError.pidFileNotReady(url.path)
+}
+
+private func waitForTransportPIDToExit(_ pid: pid_t, for duration: Duration) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: duration)
+    while clock.now < deadline {
+        if Darwin.kill(pid, 0) == -1, errno == ESRCH { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return Darwin.kill(pid, 0) == -1 && errno == ESRCH
+}
+
 private actor EnvironmentGate {
     private var environment: [String: String]?
     private var continuation: CheckedContinuation<[String: String], Never>?
@@ -325,6 +543,24 @@ private actor EnvironmentGate {
         } else {
             self.environment = environment
         }
+    }
+}
+
+private enum TestStartFailure: Error {
+    case childNotReady
+    case injected
+}
+
+private final class OneShotStartFailure: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isPending = true
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isPending else { return false }
+        isPending = false
+        return true
     }
 }
 

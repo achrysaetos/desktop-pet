@@ -190,9 +190,11 @@ actor ProcessRPCTransport: RPCTransport {
     private let executableURL: URL
     private let workingDirectoryURL: URL
     private let environmentProvider: @Sendable () async throws -> [String: String]
+    private let postRunInitialization: @Sendable () throws -> Void
 
     private var eventDelivery: TransportEventDelivery?
     private var process: Process?
+    private var ownedProcessGroupID: pid_t?
     private var stdinWriter: ProcessInputWriter?
     private var stdoutHandle: FileHandle?
     private var stderrHandle: FileHandle?
@@ -209,11 +211,13 @@ actor ProcessRPCTransport: RPCTransport {
         maxStderrBytes: Int = 64 * 1024,
         environmentProvider: @escaping @Sendable () async throws -> [String: String] = {
             try await LoginShellEnvironment.resolve()
-        }
+        },
+        postRunInitialization: @escaping @Sendable () throws -> Void = {}
     ) {
         self.executableURL = executableURL
         self.workingDirectoryURL = workingDirectoryURL
         self.environmentProvider = environmentProvider
+        self.postRunInitialization = postRunInitialization
         stderrTail = BoundedDataTail(limit: maxStderrBytes)
     }
 
@@ -266,20 +270,28 @@ actor ProcessRPCTransport: RPCTransport {
         process = child
         stdoutHandle = stdoutPipe.fileHandleForReading
         stderrHandle = stderrPipe.fileHandleForReading
+        var childProcessGroupID: pid_t?
 
         do {
             try child.run()
+            childProcessGroupID = Subprocess.ownedProcessGroupID(for: child)
+            ownedProcessGroupID = childProcessGroupID
+            try postRunInitialization()
             stdinWriter = try ProcessInputWriter(
                 duplicating: stdinPipe.fileHandleForWriting
             )
         } catch {
-            let delivery = eventDelivery
             try? stdinPipe.fileHandleForWriting.close()
-            await Subprocess.terminate(child)
+            await Subprocess.terminate(
+                child,
+                ownedProcessGroupID: childProcessGroupID
+            )
             try? stdoutPipe.fileHandleForReading.close()
             try? stderrPipe.fileHandleForReading.close()
-            resetProcessState()
-            await delivery?.cancel()
+            if activeGeneration == generation, process === child {
+                resetProcessState()
+            }
+            await delivery.cancel()
             throw error
         }
 
@@ -312,6 +324,7 @@ actor ProcessRPCTransport: RPCTransport {
     func stop() async {
         generation += 1
         let child = process
+        let processGroupID = ownedProcessGroupID
         let writer = stdinWriter
         let delivery = eventDelivery
         let readers = [stdoutReader, stderrReader].compactMap { $0 }
@@ -321,7 +334,11 @@ actor ProcessRPCTransport: RPCTransport {
         await delivery?.cancel()
         await writer?.close()
         if let child {
-            await Subprocess.terminate(child, gracePeriod: .seconds(1))
+            await Subprocess.terminate(
+                child,
+                ownedProcessGroupID: processGroupID,
+                gracePeriod: .seconds(1)
+            )
         }
         await Subprocess.finishReaders(readers)
         for handle in outputHandles { try? handle.close() }
@@ -369,11 +386,19 @@ actor ProcessRPCTransport: RPCTransport {
 
     private func processTerminated(status: Int32, generation: Int) async {
         guard generation == self.generation else { return }
+        let child = process
+        let processGroupID = ownedProcessGroupID
         let writer = stdinWriter
         let delivery = eventDelivery
         let readers = [stdoutReader, stderrReader].compactMap { $0 }
         let outputHandles = [stdoutHandle, stderrHandle].compactMap { $0 }
         await writer?.close()
+        if let child {
+            await Subprocess.terminate(
+                child,
+                ownedProcessGroupID: processGroupID
+            )
+        }
         await Subprocess.finishReaders(readers)
         guard generation == self.generation else { return }
         let tail = stderrTail.string
@@ -386,6 +411,7 @@ actor ProcessRPCTransport: RPCTransport {
 
     private func resetProcessState() {
         stdinWriter = nil
+        ownedProcessGroupID = nil
         stdoutHandle = nil
         stderrHandle = nil
         stdoutReader = nil
