@@ -45,7 +45,7 @@ actor CodexAppServer {
         self.versionProvider = versionProvider
 
         var continuation: AsyncStream<CodexEvent>.Continuation!
-        events = AsyncStream(bufferingPolicy: .bufferingNewest(500)) {
+        events = AsyncStream {
             continuation = $0
         }
         eventContinuation = continuation

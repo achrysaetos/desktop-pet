@@ -113,6 +113,8 @@ actor ProcessRPCTransport: RPCTransport {
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
     private var stderrHandle: FileHandle?
+    private var stdoutReaderTask: Task<Void, Never>?
+    private var stderrReaderTask: Task<Void, Never>?
     private var stdoutFramer = JSONLineFramer()
     private var stderrTail: BoundedDataTail
     private var generation = 0
@@ -131,7 +133,7 @@ actor ProcessRPCTransport: RPCTransport {
         stderrTail = BoundedDataTail(limit: maxStderrBytes)
 
         var continuation: AsyncStream<RPCTransportEvent>.Continuation!
-        events = AsyncStream(bufferingPolicy: .bufferingNewest(500)) {
+        events = AsyncStream {
             continuation = $0
         }
         eventContinuation = continuation
@@ -170,16 +172,6 @@ actor ProcessRPCTransport: RPCTransport {
         child.standardOutput = stdoutPipe
         child.standardError = stderrPipe
 
-        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            Task { await self?.consumeStdout(data, generation: activeGeneration) }
-        }
-        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            Task { await self?.consumeStderr(data, generation: activeGeneration) }
-        }
         child.terminationHandler = { [weak self] terminatedProcess in
             let status = terminatedProcess.terminationStatus
             Task { await self?.processTerminated(status: status, generation: activeGeneration) }
@@ -195,6 +187,23 @@ actor ProcessRPCTransport: RPCTransport {
         } catch {
             clearProcessHandles()
             throw error
+        }
+
+        stdoutReaderTask = Task.detached { [weak self] in
+            let handle = stdoutPipe.fileHandleForReading
+            while !Task.isCancelled {
+                let data = handle.availableData
+                guard !data.isEmpty else { return }
+                await self?.consumeStdout(data, generation: activeGeneration)
+            }
+        }
+        stderrReaderTask = Task.detached { [weak self] in
+            let handle = stderrPipe.fileHandleForReading
+            while !Task.isCancelled {
+                let data = handle.availableData
+                guard !data.isEmpty else { return }
+                await self?.consumeStderr(data, generation: activeGeneration)
+            }
         }
     }
 
@@ -226,7 +235,12 @@ actor ProcessRPCTransport: RPCTransport {
         stderrTail.append(data)
     }
 
-    private func processTerminated(status: Int32, generation: Int) {
+    private func processTerminated(status: Int32, generation: Int) async {
+        guard generation == self.generation else { return }
+        let stdoutTask = stdoutReaderTask
+        let stderrTask = stderrReaderTask
+        await stdoutTask?.value
+        await stderrTask?.value
         guard generation == self.generation else { return }
         let tail = stderrTail.string
         clearProcessHandles()
@@ -234,14 +248,16 @@ actor ProcessRPCTransport: RPCTransport {
     }
 
     private func clearProcessHandles() {
-        stdoutHandle?.readabilityHandler = nil
-        stderrHandle?.readabilityHandler = nil
+        stdoutReaderTask?.cancel()
+        stderrReaderTask?.cancel()
         try? stdinHandle?.close()
         try? stdoutHandle?.close()
         try? stderrHandle?.close()
         stdinHandle = nil
         stdoutHandle = nil
         stderrHandle = nil
+        stdoutReaderTask = nil
+        stderrReaderTask = nil
         process = nil
     }
 }

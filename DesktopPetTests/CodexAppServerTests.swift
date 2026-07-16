@@ -206,6 +206,58 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertTrue(message.contains("bounded diagnostic"))
     }
 
+    func testEventStreamPreservesLargeOrderedBurst() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            versionProvider: { "codex-cli 0.144.4" }
+        )
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        for index in 0..<750 {
+            await transport.receive(
+                try RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object(["delta": .string("\(index)")])
+                )
+            )
+        }
+        await transport.receive(
+            try RPCWireEncoder.request(
+                id: .string("barrier"),
+                method: "future/barrier",
+                params: .object([:])
+            )
+        )
+        let barrierValue = await outgoing.next()
+        let barrierData = try XCTUnwrap(barrierValue)
+        guard case let .failure(id, _) = try RPCMessageCodec.decode(barrierData) else {
+            return XCTFail("Expected barrier response")
+        }
+        XCTAssertEqual(id, .string("barrier"))
+
+        let received = expectation(description: "all ordered bridge events")
+        let reader = Task {
+            var deltas: [String] = []
+            for await event in server.events {
+                guard case let .agentDelta(delta) = event else { continue }
+                deltas.append(delta)
+                if deltas.count == 750 {
+                    received.fulfill()
+                    return deltas
+                }
+            }
+            return deltas
+        }
+
+        await fulfillment(of: [received], timeout: 2)
+        reader.cancel()
+        let deltas = await reader.value
+        await server.disconnect()
+        XCTAssertEqual(deltas, (0..<750).map(String.init))
+    }
+
     private func completeHandshake(
         server: CodexAppServer,
         transport: TestRPCTransport,
