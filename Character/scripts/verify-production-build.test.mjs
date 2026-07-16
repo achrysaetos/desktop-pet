@@ -1,0 +1,70 @@
+import { cp, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { verifyProductionBuild } from "./verify-production-build.mjs";
+
+const temporaryDirectories = [];
+
+afterEach(async () => {
+  await Promise.all(temporaryDirectories.splice(0).map((path) =>
+    rm(path, { force: true, recursive: true })
+  ));
+});
+
+describe("production bundle verifier", () => {
+  it("accepts exactly the hashed catalog assets and relative production URLs", async () => {
+    const fixture = await createFixture();
+
+    const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
+
+    expect(result.models).toBe(2);
+    expect(result.motions).toBe(6);
+    expect(result.files).toBeGreaterThan(8);
+  });
+
+  it.each([
+    ["source map", async (fixture) => writeFile(join(fixture.output, "assets/app.js.map"), "{}")],
+    ["development HTML", async (fixture) => writeFile(join(fixture.output, "index.html"), "<div id=controls></div>")],
+    ["TypeScript", async (fixture) => writeFile(join(fixture.output, "assets/source.ts"), "export {}")],
+    ["test", async (fixture) => writeFile(join(fixture.output, "assets/app.test.js"), "")],
+    ["absolute URL", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script src="/assets/app.js"></script>')],
+    ["remote URL", async (fixture) => writeFile(join(fixture.output, "assets/app.js"), 'fetch("https://example.com")')],
+  ])("rejects a %s", async (_label, mutate) => {
+    const fixture = await createFixture();
+    await mutate(fixture);
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow();
+  });
+
+  it("rejects a catalog asset whose hash differs from public", async () => {
+    const fixture = await createFixture();
+    await writeFile(join(fixture.output, "models/female.vrm"), "tampered");
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow("hash");
+  });
+});
+
+async function createFixture() {
+  const root = await mkdtemp(join(tmpdir(), "desktop-pet-character-verifier-"));
+  temporaryDirectories.push(root);
+  const output = join(root, "output");
+  const publicRoot = join(root, "public");
+  await mkdir(join(output, "assets"), { recursive: true });
+  await mkdir(publicRoot, { recursive: true });
+  const repositoryPublic = new URL("../public/", import.meta.url);
+  await cp(repositoryPublic, publicRoot, { recursive: true });
+  await cp(publicRoot, output, { recursive: true });
+  await writeFile(
+    join(output, "production.html"),
+    '<link rel="stylesheet" href="./assets/app.css"><script type="module" src="./assets/app.js"></script>',
+  );
+  await writeFile(join(output, "assets/app.css"), "body{background:url(../models/female.vrm)}");
+  await writeFile(join(output, "assets/app.js"), "export{};");
+  return { output, publicRoot };
+}

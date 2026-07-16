@@ -1,0 +1,61 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+
+const root = new URL("../", import.meta.url);
+
+describe("production character build contract", () => {
+  it("uses a production-only HTML entry with the exact CSP and no controls", async () => {
+    const html = await readFile(new URL("production.html", root), "utf8");
+    expect(html).toContain("default-src 'none'");
+    expect(html).toContain("script-src 'self'");
+    expect(html).toContain("style-src 'self'");
+    expect(html).toContain("connect-src 'self'");
+    expect(html).toContain("img-src 'self' blob: data:");
+    expect(html).toContain("font-src 'none'");
+    expect(html).toContain("media-src 'none'");
+    expect(html).toContain("object-src 'none'");
+    expect(html).toContain("frame-src 'none'");
+    expect(html).toContain("worker-src 'none'");
+    expect(html).toContain("base-uri 'none'");
+    expect(html).toContain("form-action 'none'");
+    expect(html).toContain('src="/src/production.ts"');
+    expect(html).toContain('id="fallback"');
+    expect(html).not.toContain('id="controls"');
+    expect(html).not.toContain("/src/main.ts");
+  });
+
+  it("exposes only the four-method desktopPetCharacter API and strict native envelopes", async () => {
+    const source = await readFile(new URL("src/production.ts", root), "utf8");
+    expect(source).toContain("globalThis.desktopPetCharacter =");
+    expect(source).toContain("setSnapshot:");
+    expect(source).toContain("dispatchEvent:");
+    expect(source).toContain("setPointer:");
+    expect(source).toContain("dispose:");
+    expect(source).toContain('messageHandlers?.desktopPetCharacter');
+    expect(source).toContain('kind: "ready"');
+    expect(source).toContain('kind: "loadFailed"');
+    expect(source).toContain('kind: "contextLost"');
+    expect(source).toContain('kind: "contextRestored"');
+    expect(source).toContain('kind: "reactionCompleted"');
+  });
+
+  it("provides native-loaded Vite scripts and the offline Xcode builder", async () => {
+    const packageJson = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+    expect(packageJson.scripts.test).toBe("vitest run");
+    expect(packageJson.scripts.build).toBe("npm run typecheck && vite build");
+    expect(packageJson.scripts["build:production"]).toContain("--configLoader native");
+    expect(packageJson.scripts["verify:production"]).toContain("verify-production-build.mjs");
+
+    const config = await readFile(new URL("vite.production.config.ts", root), "utf8");
+    expect(config).toContain('base: "./"');
+    expect(config).toContain('input: "production.html"');
+    expect(config).toContain("sourcemap: false");
+
+    const builder = await readFile(new URL("scripts/build-xcode-resources.sh", root), "utf8");
+    expect(builder).toContain("cd Character && npm ci");
+    expect(builder).toContain("VITE_");
+    expect(builder).toContain("--configLoader");
+    expect(builder).not.toContain("npm install");
+    expect(builder).not.toMatch(/curl|wget/);
+  });
+});
