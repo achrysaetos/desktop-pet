@@ -15,60 +15,53 @@ describe("asset catalog", () => {
     ]);
   });
 
-  it("contains all seven supplied motions with one persistent pose", () => {
+  it("contains all six supplied motions with Standing Idle persistent", () => {
     expect(MOTIONS).toEqual([
       {
-        id: "model_pose",
-        label: "Model pose",
-        path: "motions/model_pose.vrma",
+        id: "standing_idle",
+        label: "Standing Idle",
+        path: "motions/standing_idle.vrma",
         role: "persistent",
       },
       {
-        id: "full_body",
-        label: "Full body",
-        path: "motions/full_body.vrma",
+        id: "arms_hip_hop_dance",
+        label: "Arms Hip Hop Dance",
+        path: "motions/arms_hip_hop_dance.vrma",
         role: "oneShot",
       },
       {
-        id: "greeting",
-        label: "Greeting",
-        path: "motions/greeting.vrma",
+        id: "snake_hip_hop_dance",
+        label: "Snake Hip Hop Dance",
+        path: "motions/snake_hip_hop_dance.vrma",
         role: "oneShot",
       },
       {
-        id: "peace_sign",
-        label: "Peace sign",
-        path: "motions/peace_sign.vrma",
+        id: "talking",
+        label: "Talking",
+        path: "motions/talking.vrma",
         role: "oneShot",
       },
       {
-        id: "shoot",
-        label: "Shoot",
-        path: "motions/shoot.vrma",
+        id: "thoughtful_head_nod",
+        label: "Thoughtful Head Nod",
+        path: "motions/thoughtful_head_nod.vrma",
         role: "oneShot",
       },
       {
-        id: "spin",
-        label: "Spin",
-        path: "motions/spin.vrma",
-        role: "oneShot",
-      },
-      {
-        id: "squat",
-        label: "Squat",
-        path: "motions/squat.vrma",
+        id: "thoughtful_head_shake",
+        label: "Thoughtful Head Shake",
+        path: "motions/thoughtful_head_shake.vrma",
         role: "oneShot",
       },
     ]);
 
-    expect(PERSISTENT_MOTION_ID).toBe("model_pose");
+    expect(PERSISTENT_MOTION_ID).toBe("standing_idle");
     expect(ONE_SHOT_MOTION_IDS).toEqual([
-      "full_body",
-      "greeting",
-      "peace_sign",
-      "shoot",
-      "spin",
-      "squat",
+      "arms_hip_hop_dance",
+      "snake_hip_hop_dance",
+      "talking",
+      "thoughtful_head_nod",
+      "thoughtful_head_shake",
     ]);
   });
 });

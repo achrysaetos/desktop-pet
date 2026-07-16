@@ -45,7 +45,7 @@ describe("THREE_VRM_PLAYBACK", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     const clip = THREE_VRM_PLAYBACK.createClip(
-      "model_pose",
+      "standing_idle",
       animation,
       vrm,
     );
