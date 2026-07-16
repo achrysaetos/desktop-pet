@@ -28,6 +28,27 @@ const REQUIRED_EXPRESSION_PRESETS = [
   "ee",
   "oh",
 ];
+const REQUIRED_HUMAN_BONES = [
+  "hips",
+  "spine",
+  "head",
+  "leftUpperLeg",
+  "leftLowerLeg",
+  "leftFoot",
+  "rightUpperLeg",
+  "rightLowerLeg",
+  "rightFoot",
+  "leftUpperArm",
+  "leftLowerArm",
+  "leftHand",
+  "rightUpperArm",
+  "rightLowerArm",
+  "rightHand",
+];
+const PERMISSIVE_MODIFICATION_VALUES = new Set([
+  "allowModification",
+  "allowModificationRedistribution",
+]);
 
 export class AssetValidationError extends Error {
   constructor(message) {
@@ -174,11 +195,11 @@ async function validateEntry({
   }
 
   const glb = parseGlb(body, label);
-  rejectExternalResources(glb, label);
+  rejectExternalResources(glb.json, label);
   if (assetType === "avatar") {
-    validateAvatar(glb, label);
+    validateAvatar(glb.json, label);
   } else {
-    validateMotion(glb, label);
+    validateMotion(glb.json, glb.binaryByteLength, label);
   }
   return body.byteLength;
 }
@@ -220,7 +241,25 @@ function parseGlb(body, label) {
     throw new AssetValidationError(`${label}.file contains an invalid JSON chunk`);
   }
   try {
-    return JSON.parse(body.subarray(20, 20 + jsonLength).toString("utf8").trim());
+    const json = JSON.parse(body.subarray(20, 20 + jsonLength).toString("utf8").trim());
+    if (!isRecord(json)) {
+      throw new Error("root must be an object");
+    }
+    const binaryOffset = 20 + jsonLength;
+    if (binaryOffset === body.byteLength) {
+      return { json, binaryByteLength: 0 };
+    }
+    if (
+      binaryOffset + 8 > body.byteLength ||
+      body.readUInt32LE(binaryOffset + 4) !== 0x004e4942
+    ) {
+      throw new Error("invalid BIN chunk");
+    }
+    const binaryByteLength = body.readUInt32LE(binaryOffset);
+    if (binaryOffset + 8 + binaryByteLength !== body.byteLength) {
+      throw new Error("BIN chunk length does not match container");
+    }
+    return { json, binaryByteLength };
   } catch (error) {
     throw new AssetValidationError(`${label}.file contains invalid glTF JSON: ${errorMessage(error)}`);
   }
@@ -276,12 +315,12 @@ function validateAvatar(glb, label) {
     !isRecord(springBone) ||
     springBone.specVersion !== "1.0" ||
     !Array.isArray(springBone.springs) ||
-    springBone.springs.length === 0 ||
-    springBone.springs.some(
-      (spring) => !isRecord(spring) || !Array.isArray(spring.joints) || spring.joints.length === 0,
-    )
+    springBone.springs.length === 0
   ) {
     throw new AssetValidationError(`${label}.file must contain VRM 1.0 spring-bone joints`);
+  }
+  for (const spring of springBone.springs) {
+    validateSpring(spring, glb.nodes, label);
   }
 
   if (
@@ -311,12 +350,16 @@ function validateAvatar(glb, label) {
         : `${label}.file embedded metadata must explicitly allow redistribution`,
     );
   }
-  if (meta.modification === "prohibited" || typeof meta.modification !== "string") {
-    throw new AssetValidationError(`${label}.file embedded metadata forbids modification`);
+  if (!PERMISSIVE_MODIFICATION_VALUES.has(meta.modification)) {
+    throw new AssetValidationError(
+      meta.modification === "prohibited"
+        ? `${label}.file embedded metadata forbids modification`
+        : `${label}.file embedded metadata must explicitly allow modification`,
+    );
   }
 }
 
-function validateMotion(glb, label) {
+function validateMotion(glb, binaryByteLength, label) {
   const animation = glb.extensions?.VRMC_vrm_animation;
   if (
     !Array.isArray(glb.extensionsUsed) ||
@@ -342,12 +385,20 @@ function validateMotion(glb, label) {
   ) {
     throw new AssetValidationError(`${label}.file must contain at least one animation channel`);
   }
+  validateAnimationData(glb, binaryByteLength, label);
 }
 
 function validateHumanoid(humanoid, nodes, label) {
   const humanBones = isRecord(humanoid) ? humanoid.humanBones : undefined;
-  if (!isRecord(humanBones) || !isRecord(humanBones.hips) || !Array.isArray(nodes)) {
-    throw new AssetValidationError(`${label}.file must contain a humanoid hips mapping`);
+  if (!isRecord(humanBones) || !Array.isArray(nodes)) {
+    throw new AssetValidationError(`${label}.file must contain humanoid bone mappings`);
+  }
+  for (const requiredBone of REQUIRED_HUMAN_BONES) {
+    if (!isRecord(humanBones[requiredBone])) {
+      throw new AssetValidationError(
+        `${label}.file is missing required humanoid bone ${requiredBone}`,
+      );
+    }
   }
   for (const mapping of Object.values(humanBones)) {
     if (
@@ -359,6 +410,142 @@ function validateHumanoid(humanoid, nodes, label) {
       throw new AssetValidationError(`${label}.file contains an invalid humanoid node mapping`);
     }
   }
+}
+
+function validateSpring(spring, nodes, label) {
+  if (
+    !isRecord(spring) ||
+    !Array.isArray(spring.joints) ||
+    spring.joints.length < 2 ||
+    !Array.isArray(nodes)
+  ) {
+    throw new AssetValidationError(`${label}.file must contain VRM 1.0 spring-bone joints`);
+  }
+  for (const joint of spring.joints) {
+    if (
+      !isRecord(joint) ||
+      !Number.isSafeInteger(joint.node) ||
+      joint.node < 0 ||
+      joint.node >= nodes.length
+    ) {
+      throw new AssetValidationError(`${label}.file contains an invalid spring-bone joint node`);
+    }
+    for (const key of ["hitRadius", "stiffness", "gravityPower"]) {
+      if (key in joint && (!Number.isFinite(joint[key]) || joint[key] < 0)) {
+        throw new AssetValidationError(`${label}.file contains invalid spring-bone joint values`);
+      }
+    }
+    if (
+      "dragForce" in joint &&
+      (!Number.isFinite(joint.dragForce) || joint.dragForce < 0 || joint.dragForce > 1)
+    ) {
+      throw new AssetValidationError(`${label}.file contains invalid spring-bone joint values`);
+    }
+    if ("gravityDir" in joint && !isFiniteVector(joint.gravityDir, 3)) {
+      throw new AssetValidationError(`${label}.file contains invalid spring-bone joint values`);
+    }
+  }
+}
+
+function validateAnimationData(glb, binaryByteLength, label) {
+  if (
+    !Array.isArray(glb.buffers) ||
+    glb.buffers.length !== 1 ||
+    !isRecord(glb.buffers[0]) ||
+    !Number.isSafeInteger(glb.buffers[0].byteLength) ||
+    glb.buffers[0].byteLength <= 0 ||
+    glb.buffers[0].byteLength > binaryByteLength ||
+    !Array.isArray(glb.bufferViews) ||
+    !Array.isArray(glb.accessors)
+  ) {
+    throw new AssetValidationError(`${label}.file must contain embedded animation buffer data`);
+  }
+
+  const accessors = glb.accessors.map((accessor, index) =>
+    validateAccessor(accessor, index, glb.bufferViews, binaryByteLength, label),
+  );
+  for (const clip of glb.animations) {
+    for (const channel of clip.channels) {
+      if (
+        !isRecord(channel) ||
+        !Number.isSafeInteger(channel.sampler) ||
+        channel.sampler < 0 ||
+        channel.sampler >= clip.samplers.length ||
+        !isRecord(channel.target) ||
+        !Number.isSafeInteger(channel.target.node) ||
+        channel.target.node < 0 ||
+        channel.target.node >= glb.nodes.length ||
+        !["translation", "rotation"].includes(channel.target.path)
+      ) {
+        throw new AssetValidationError(`${label}.file contains an invalid animation channel`);
+      }
+      const sampler = clip.samplers[channel.sampler];
+      if (
+        !isRecord(sampler) ||
+        !Number.isSafeInteger(sampler.input) ||
+        !Number.isSafeInteger(sampler.output) ||
+        sampler.input < 0 ||
+        sampler.output < 0 ||
+        sampler.input >= accessors.length ||
+        sampler.output >= accessors.length
+      ) {
+        throw new AssetValidationError(`${label}.file contains an invalid animation accessor index`);
+      }
+      const input = accessors[sampler.input];
+      const output = accessors[sampler.output];
+      const expectedOutputType = channel.target.path === "rotation" ? "VEC4" : "VEC3";
+      if (
+        input.type !== "SCALAR" ||
+        output.type !== expectedOutputType ||
+        input.count !== output.count
+      ) {
+        throw new AssetValidationError(`${label}.file contains incompatible animation accessors`);
+      }
+    }
+  }
+}
+
+function validateAccessor(accessor, index, bufferViews, binaryByteLength, label) {
+  if (
+    !isRecord(accessor) ||
+    accessor.componentType !== 5126 ||
+    !Number.isSafeInteger(accessor.count) ||
+    accessor.count < 2 ||
+    !["SCALAR", "VEC3", "VEC4"].includes(accessor.type) ||
+    !Number.isSafeInteger(accessor.bufferView) ||
+    accessor.bufferView < 0 ||
+    accessor.bufferView >= bufferViews.length
+  ) {
+    throw new AssetValidationError(`${label}.file contains invalid animation accessor ${index}`);
+  }
+  const view = bufferViews[accessor.bufferView];
+  if (
+    !isRecord(view) ||
+    view.buffer !== 0 ||
+    !Number.isSafeInteger(view.byteLength) ||
+    view.byteLength <= 0
+  ) {
+    throw new AssetValidationError(`${label}.file contains invalid animation buffer view`);
+  }
+  const viewOffset = view.byteOffset ?? 0;
+  const accessorOffset = accessor.byteOffset ?? 0;
+  const components = { SCALAR: 1, VEC3: 3, VEC4: 4 }[accessor.type];
+  const elementBytes = components * 4;
+  const stride = view.byteStride ?? elementBytes;
+  const accessorEnd = accessorOffset + (accessor.count - 1) * stride + elementBytes;
+  if (
+    !Number.isSafeInteger(viewOffset) ||
+    viewOffset < 0 ||
+    !Number.isSafeInteger(accessorOffset) ||
+    accessorOffset < 0 ||
+    !Number.isSafeInteger(stride) ||
+    stride < elementBytes ||
+    viewOffset + view.byteLength > binaryByteLength ||
+    accessorEnd > view.byteLength
+  ) {
+    throw new AssetValidationError(`${label}.file contains out-of-bounds animation data`);
+  }
+  return { count: accessor.count, type: accessor.type };
 }
 
 function isFiniteVector(value, expectedLength) {

@@ -19,6 +19,23 @@ const MOTIONS = [
   "thoughtful_head_nod",
   "thoughtful_head_shake",
 ];
+const REQUIRED_HUMAN_BONES = [
+  "hips",
+  "spine",
+  "head",
+  "leftUpperLeg",
+  "leftLowerLeg",
+  "leftFoot",
+  "rightUpperLeg",
+  "rightLowerLeg",
+  "rightFoot",
+  "leftUpperArm",
+  "leftLowerArm",
+  "leftHand",
+  "rightUpperArm",
+  "rightLowerArm",
+  "rightHand",
+];
 
 describe("production asset validation", () => {
   it("wires validation into the explicit Release build", async () => {
@@ -132,6 +149,34 @@ describe("production asset validation", () => {
         assetsRoot: duplicated.assetsRoot,
       }),
     ).rejects.toThrow(/must reference unique files and binary content/);
+  });
+
+  it("rejects incomplete humanoids, invalid spring joints, broken animation accessors, and unknown rights", async () => {
+    const missingBone = await makeFixture({
+      mutateAvatarGLTF: (gltf) => {
+        delete gltf.extensions.VRMC_vrm.humanoid.humanBones.head;
+      },
+    });
+    await expectValidationFailure(missingBone, /missing required humanoid bone head/);
+
+    const invalidSpring = await makeFixture({
+      mutateAvatarGLTF: (gltf) => {
+        gltf.extensions.VRMC_springBone.springs[0].joints[0].node = 9_999;
+      },
+    });
+    await expectValidationFailure(invalidSpring, /invalid spring-bone joint node/);
+
+    const invalidSampler = await makeFixture({
+      mutateMotionGLTF: (gltf) => {
+        gltf.animations[0].samplers[0].output = 99;
+      },
+    });
+    await expectValidationFailure(invalidSampler, /invalid animation accessor index/);
+
+    const invalidRights = await makeFixture({
+      avatarMetadata: { modification: "denyModification" },
+    });
+    await expectValidationFailure(invalidRights, /must explicitly allow modification/);
   });
 
   it("rejects absolute paths, symlinks, malformed containers, and missing embedded rights", async () => {
@@ -275,6 +320,14 @@ function manifestEntry(id, file, body) {
 }
 
 function makeGlb({ assetType, assetID, metadata, externalResource = false, mutateGLTF }) {
+  const humanBones = Object.fromEntries(
+    REQUIRED_HUMAN_BONES.map((bone, index) => [bone, { node: index }]),
+  );
+  const nodes = REQUIRED_HUMAN_BONES.map((name) => ({ name }));
+  const motionBinary = Buffer.alloc(40);
+  motionBinary.writeFloatLE(0, 0);
+  motionBinary.writeFloatLE(1, 4);
+  motionBinary.writeFloatLE(1, 20);
   const json =
     assetType === "avatar"
       ? {
@@ -287,7 +340,7 @@ function makeGlb({ assetType, assetID, metadata, externalResource = false, mutat
           extensions: {
             VRMC_vrm: {
               specVersion: "1.0",
-              humanoid: { humanBones: { hips: { node: 0 } } },
+              humanoid: { humanBones },
               expressions: { preset: {} },
               lookAt: { type: "bone" },
               meta: {
@@ -301,11 +354,11 @@ function makeGlb({ assetType, assetID, metadata, externalResource = false, mutat
             },
             VRMC_springBone: {
               specVersion: "1.0",
-              springs: [{ name: "hair", joints: [{ node: 0 }] }],
+              springs: [{ name: "hair", joints: [{ node: 0 }, { node: 1 }] }],
             },
           },
           materials: [{ extensions: { VRMC_materials_mtoon: {} } }],
-          nodes: [{}],
+          nodes,
           meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
           accessors: [{}],
           buffers: externalResource ? [{ uri: "avatar.bin", byteLength: 0 }] : [],
@@ -316,11 +369,26 @@ function makeGlb({ assetType, assetID, metadata, externalResource = false, mutat
           extensions: {
             VRMC_vrm_animation: {
               specVersion: "1.0",
-              humanoid: { humanBones: { hips: { node: 0 } } },
+              humanoid: { humanBones },
             },
           },
-          nodes: [{}],
-          buffers: [],
+          nodes,
+          buffers: [{ byteLength: motionBinary.byteLength }],
+          bufferViews: [
+            { buffer: 0, byteOffset: 0, byteLength: 8 },
+            { buffer: 0, byteOffset: 8, byteLength: 32 },
+          ],
+          accessors: [
+            {
+              bufferView: 0,
+              componentType: 5126,
+              count: 2,
+              type: "SCALAR",
+              min: [0],
+              max: [1],
+            },
+            { bufferView: 1, componentType: 5126, count: 2, type: "VEC4" },
+          ],
           animations: [
             {
               channels: [{ sampler: 0, target: { node: 0, path: "rotation" } }],
@@ -352,13 +420,21 @@ function makeGlb({ assetType, assetID, metadata, externalResource = false, mutat
   const paddedLength = Math.ceil(jsonBytes.length / 4) * 4;
   const jsonChunk = Buffer.alloc(paddedLength, 0x20);
   jsonBytes.copy(jsonChunk);
-  const glb = Buffer.alloc(20 + paddedLength);
+  const binary = assetType === "motion" ? motionBinary : undefined;
+  const binaryChunkLength = binary === undefined ? 0 : 8 + binary.byteLength;
+  const glb = Buffer.alloc(20 + paddedLength + binaryChunkLength);
   glb.writeUInt32LE(0x46546c67, 0);
   glb.writeUInt32LE(2, 4);
   glb.writeUInt32LE(glb.length, 8);
   glb.writeUInt32LE(paddedLength, 12);
   glb.writeUInt32LE(0x4e4f534a, 16);
   jsonChunk.copy(glb, 20);
+  if (binary !== undefined) {
+    const binaryHeaderOffset = 20 + paddedLength;
+    glb.writeUInt32LE(binary.byteLength, binaryHeaderOffset);
+    glb.writeUInt32LE(0x004e4942, binaryHeaderOffset + 4);
+    binary.copy(glb, binaryHeaderOffset + 8);
+  }
   return glb;
 }
 
