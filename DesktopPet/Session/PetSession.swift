@@ -5,7 +5,11 @@ protocol CodexServing: Sendable {
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo
-    func startOrResumeThread(cwd: String, savedThreadId: String?) async throws -> ThreadInfo
+    func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary]
+    func listModels() async throws -> [ModelOption]
+    func startThread(cwd: String) async throws -> ThreadInfo
+    func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo
+    func unsubscribeThread(threadId: String) async throws
     func startTurn(threadId: String, text: String) async throws -> TurnInfo
     func interrupt(threadId: String, turnId: String) async throws
     func respond(requestId: RPCID, result: JSONValue) async throws
@@ -65,6 +69,12 @@ final class PetSession: ObservableObject {
     @Published private(set) var connectionState: PetConnectionState = .disconnected
     @Published private(set) var connectionInfo: ConnectionInfo?
     @Published private(set) var threadInfo: ThreadInfo?
+    @Published private(set) var selectedFolderPath: String?
+    @Published private(set) var recentThreads: [ThreadSummary] = []
+    @Published private(set) var modelOptions: [ModelOption] = []
+    @Published private(set) var resumedThreadInfo: ThreadInfo?
+    @Published private(set) var discoveryWarning: String?
+    @Published private(set) var isSwitchingThread = false
     @Published private(set) var activeTurnID: String?
     @Published private(set) var isTurnActive = false
     @Published private(set) var responseText = ""
@@ -76,7 +86,6 @@ final class PetSession: ObservableObject {
 
     private let serviceFactory: ServiceFactory
     private let preferencesStore: any PetPreferencesStoring
-    private let cwd: String
 
     private var service: (any CodexServing)?
     private var autoResolutionTasks: [RPCID: Task<Void, Never>] = [:]
@@ -90,20 +99,22 @@ final class PetSession: ObservableObject {
     init(
         serviceFactory: @escaping ServiceFactory,
         preferencesStore: any PetPreferencesStoring,
-        cwd: String
+        cwd: String? = nil
     ) {
         self.serviceFactory = serviceFactory
         self.preferencesStore = preferencesStore
-        self.cwd = cwd
         preferences = preferencesStore.load()
+        if preferences.selectedFolderPath == nil, let cwd, !cwd.isEmpty {
+            preferences.selectedFolderPath = cwd
+        }
+        selectedFolderPath = preferences.selectedFolderPath
         isCollapsed = preferences.isCollapsed
     }
 
     convenience init() {
         self.init(
             serviceFactory: { CodexAppServer.live() },
-            preferencesStore: UserDefaultsPetPreferencesStore(),
-            cwd: "/Users/lecktang/Documents/desktop-pet"
+            preferencesStore: UserDefaultsPetPreferencesStore()
         )
     }
 
@@ -111,6 +122,12 @@ final class PetSession: ObservableObject {
         guard connectionState != .connecting else { return }
         connectionState = .connecting
         lastError = nil
+        discoveryWarning = nil
+        recentThreads = []
+        modelOptions = []
+        resumedThreadInfo = nil
+        threadInfo = nil
+        selectedFolderPath = nil
         clearPendingRequests()
         clearFileChangeContexts()
         if let service {
@@ -124,18 +141,41 @@ final class PetSession: ObservableObject {
             connectionInfo = try await newService.connect { [weak self] event in
                 await self?.receive(event)
             }
-            let thread = try await newService.startOrResumeThread(
-                cwd: cwd,
-                savedThreadId: preferences.threadID
-            )
-            threadInfo = thread
-            preferences.threadID = thread.id
-            preferencesStore.save(preferences)
+
+            guard let folder = Self.normalizedDirectory(preferences.selectedFolderPath) else {
+                if preferences.selectedFolderPath != nil || preferences.threadID != nil {
+                    preferences.selectedFolderPath = nil
+                    preferences.threadID = nil
+                    preferencesStore.save(preferences)
+                }
+                connectionState = .connected
+                await refreshModels(using: newService)
+                return
+            }
+
+            selectedFolderPath = folder
+            let loaded: (thread: ThreadInfo, resumed: Bool)
+            if let savedThreadID = preferences.threadID, !savedThreadID.isEmpty {
+                do {
+                    loaded = (
+                        try await newService.resumeThread(threadId: savedThreadID, cwd: folder),
+                        true
+                    )
+                } catch {
+                    guard Self.isUnavailableResume(error) else { throw error }
+                    loaded = (try await newService.startThread(cwd: folder), false)
+                }
+            } else {
+                loaded = (try await newService.startThread(cwd: folder), false)
+            }
+            commitSelection(folder: folder, thread: loaded.thread, resumed: loaded.resumed)
             connectionState = .connected
+            await refreshDiscovery(using: newService, cwd: folder)
         } catch {
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
             await newService.disconnect()
+            service = nil
         }
     }
 
@@ -201,23 +241,42 @@ final class PetSession: ObservableObject {
     }
 
     func newTask() async {
-        guard connectionState == .connected, !isTurnActive, let service else { return }
-        lastError = nil
-        preferences.threadID = nil
-        preferencesStore.save(preferences)
-        clearPendingRequests()
-        clearFileChangeContexts()
+        guard
+            connectionState == .connected,
+            !isTurnActive,
+            let service,
+            let folder = selectedFolderPath
+        else { return }
+        await replaceSelection(folder: folder, resumed: false) {
+            try await service.startThread(cwd: folder)
+        }
+    }
 
-        do {
-            let thread = try await service.startOrResumeThread(cwd: cwd, savedThreadId: nil)
-            threadInfo = thread
-            preferences.threadID = thread.id
-            preferencesStore.save(preferences)
-            resetResponseText()
-            toolActivity = []
-            turnStatus = nil
-        } catch {
-            lastError = error.localizedDescription
+    func selectFolder(_ url: URL) async {
+        guard
+            connectionState == .connected,
+            !isTurnActive,
+            let service
+        else { return }
+        guard let folder = Self.normalizedDirectory(url.path) else {
+            lastError = "The selected folder is unavailable."
+            return
+        }
+        await replaceSelection(folder: folder, resumed: false) {
+            try await service.startThread(cwd: folder)
+        }
+    }
+
+    func resumeRecentThread(_ summary: ThreadSummary) async {
+        guard
+            connectionState == .connected,
+            !isTurnActive,
+            let service,
+            let folder = selectedFolderPath,
+            summary.cwd == folder
+        else { return }
+        await replaceSelection(folder: folder, resumed: true) {
+            try await service.resumeThread(threadId: summary.id, cwd: folder)
         }
     }
 
@@ -244,23 +303,119 @@ final class PetSession: ObservableObject {
         }
     }
 
+    private func replaceSelection(
+        folder: String,
+        resumed: Bool,
+        operation: () async throws -> ThreadInfo
+    ) async {
+        guard let service else { return }
+        isSwitchingThread = true
+        lastError = nil
+        defer { isSwitchingThread = false }
+
+        do {
+            let candidate = try await operation()
+            let previous = threadInfo
+            commitSelection(folder: folder, thread: candidate, resumed: resumed)
+            if
+                let previous,
+                previous.id != candidate.id,
+                previous.runtimeStatus == .idle
+            {
+                try? await service.unsubscribeThread(threadId: previous.id)
+            }
+            await refreshDiscovery(using: service, cwd: folder)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func commitSelection(folder: String, thread: ThreadInfo, resumed: Bool) {
+        clearPendingRequests()
+        clearFileChangeContexts()
+        resetResponseText()
+        toolActivity = []
+        turnStatus = nil
+        activeTurnID = nil
+        isTurnActive = false
+        selectedFolderPath = folder
+        threadInfo = thread
+        resumedThreadInfo = resumed ? thread : nil
+        preferences.selectedFolderPath = folder
+        preferences.threadID = thread.id
+        preferencesStore.save(preferences)
+    }
+
+    private func refreshDiscovery(using service: any CodexServing, cwd: String) async {
+        discoveryWarning = nil
+        do {
+            recentThreads = try await service.listRecentThreads(cwd: cwd, limit: 10)
+                .filter { $0.cwd == cwd }
+                .sorted { $0.recencyDate > $1.recencyDate }
+                .prefix(10)
+                .map { $0 }
+        } catch {
+            recentThreads = []
+            appendDiscoveryWarning("Recent tasks unavailable: \(error.localizedDescription)")
+        }
+        await refreshModels(using: service)
+    }
+
+    private func refreshModels(using service: any CodexServing) async {
+        do {
+            modelOptions = try await service.listModels()
+        } catch {
+            modelOptions = []
+            appendDiscoveryWarning("Models unavailable: \(error.localizedDescription)")
+        }
+    }
+
+    private func appendDiscoveryWarning(_ warning: String) {
+        if let discoveryWarning {
+            self.discoveryWarning = discoveryWarning + "\n" + warning
+        } else {
+            discoveryWarning = warning
+        }
+    }
+
+    private static func normalizedDirectory(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        var isDirectory = ObjCBool(false)
+        guard
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+            isDirectory.boolValue
+        else { return nil }
+        return url.path
+    }
+
+    private static func isUnavailableResume(_ error: any Error) -> Bool {
+        guard let rpcError = error as? RPCError else { return false }
+        return rpcError.code == -32600
+    }
+
     func receive(_ event: CodexEvent) {
         switch event {
         case let .connected(info):
             connectionInfo = info
 
-        case let .threadReady(info):
-            threadInfo = info
+        case .threadReady:
+            break
 
-        case let .turnStarted(_, id):
+        case let .turnStarted(threadID, id):
+            guard threadID == threadInfo?.id else { return }
             clearFileChangeContexts()
             activeTurnID = id
             isTurnActive = true
 
-        case let .agentDelta(_, _, _, delta):
+        case let .agentDelta(threadID, _, _, delta):
+            guard threadID == threadInfo?.id else { return }
             appendResponse(delta)
 
-        case let .itemStarted(_, _, item):
+        case let .itemStarted(threadID, _, item):
+            guard threadID == threadInfo?.id else { return }
             cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
@@ -269,7 +424,8 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .itemCompleted(_, _, item):
+        case let .itemCompleted(threadID, _, item):
+            guard threadID == threadInfo?.id else { return }
             cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
@@ -278,7 +434,8 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .turnCompleted(_, _, status, message):
+        case let .turnCompleted(threadID, _, status, message):
+            guard threadID == threadInfo?.id else { return }
             isTurnActive = false
             activeTurnID = nil
             turnStatus = status
@@ -286,11 +443,13 @@ final class PetSession: ObservableObject {
             clearPendingRequests()
             clearFileChangeContexts()
 
-        case let .retryingError(_, _, message, willRetry):
+        case let .retryingError(threadID, _, message, willRetry):
+            guard threadID == threadInfo?.id else { return }
             lastError = willRetry ? "Retrying: \(message)" : message
 
-        case .threadStatusChanged:
-            break
+        case let .threadStatusChanged(threadID, status):
+            guard threadID == threadInfo?.id, let threadInfo else { return }
+            self.threadInfo = threadInfo.updating(runtimeStatus: status)
 
         case let .pendingRequest(request):
             guard !respondingRequestIDs.contains(request.id) else { return }
@@ -299,7 +458,8 @@ final class PetSession: ObservableObject {
             pendingRequests.append(request)
             scheduleAutoResolutionIfNeeded(for: request)
 
-        case let .requestResolved(_, id):
+        case let .requestResolved(threadID, id):
+            guard threadID == threadInfo?.id else { return }
             respondingRequestIDs.remove(id)
             autoResolutionTasks.removeValue(forKey: id)?.cancel()
             pendingRequests.removeAll { $0.id == id }

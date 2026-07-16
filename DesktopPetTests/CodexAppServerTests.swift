@@ -41,16 +41,16 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertNil(info.warning)
     }
 
-    func testInvalidResumeRequestFallsBackToStartAndReturnsEffectiveConfiguration() async throws {
+    func testExplicitResumeLeavesUnavailableFallbackToTheCaller() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
-        let start = Task {
-            try await server.startOrResumeThread(
-                cwd: "/tmp/project",
-                savedThreadId: "stale-thread"
+        let resume = Task {
+            try await server.resumeThread(
+                threadId: "stale-thread",
+                cwd: "/tmp/project"
             )
         }
 
@@ -74,6 +74,14 @@ final class CodexAppServerTests: XCTestCase {
             )
         )
 
+        do {
+            _ = try await resume.value
+            XCTFail("Expected unavailable resume error")
+        } catch let error as RPCError {
+            XCTAssertEqual(error.code, -32600)
+        }
+
+        let start = Task { try await server.startThread(cwd: "/tmp/project") }
         let startValue = await outgoing.next()
         let startData = try XCTUnwrap(startValue)
         guard case let .request(startID, startMethod, startParams) = try RPCMessageCodec.decode(startData) else {
@@ -332,9 +340,9 @@ final class CodexAppServerTests: XCTestCase {
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         let resume = Task {
-            try await server.startOrResumeThread(
-                cwd: "/tmp/project",
-                savedThreadId: "unavailable-thread"
+            try await server.resumeThread(
+                threadId: "unavailable-thread",
+                cwd: "/tmp/project"
             )
         }
         let resumeValue = await outgoing.next()
@@ -371,9 +379,9 @@ final class CodexAppServerTests: XCTestCase {
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         let resume = Task {
-            try await server.startOrResumeThread(
-                cwd: "/tmp/project",
-                savedThreadId: "slow-thread"
+            try await server.resumeThread(
+                threadId: "slow-thread",
+                cwd: "/tmp/project"
             )
         }
         _ = await outgoing.next()

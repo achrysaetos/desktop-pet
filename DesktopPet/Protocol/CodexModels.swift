@@ -109,6 +109,21 @@ struct ThreadInfo: Equatable, Sendable {
         self.approvalPolicy = approvalPolicy
         effectiveReviewer = approvalsReviewer.flatMap(ApprovalsReviewer.init(rawValue:))
     }
+
+    func updating(runtimeStatus: ThreadRuntimeStatus) -> ThreadInfo {
+        ThreadInfo(
+            id: id,
+            name: name,
+            preview: preview,
+            cwd: cwd,
+            recencyDate: recencyDate,
+            runtimeStatus: runtimeStatus,
+            model: effectiveModel,
+            sandbox: sandbox,
+            approvalPolicy: approvalPolicy,
+            approvalsReviewer: effectiveReviewer?.rawValue
+        )
+    }
 }
 
 struct TurnInfo: Equatable, Sendable {

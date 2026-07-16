@@ -402,10 +402,12 @@ actor ProcessRPCTransport: RPCTransport {
 extension CodexAppServer {
     nonisolated static func live(
         executablePath: String = "/opt/homebrew/bin/codex",
-        cwd: String = "/Users/lecktang/Documents/desktop-pet"
+        cwd: String? = nil
     ) -> CodexAppServer {
         let executableURL = URL(fileURLWithPath: executablePath)
-        let workingDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
+        let workingDirectoryURL = cwd.map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? FileManager.default.homeDirectoryForCurrentUser
         return CodexAppServer(
             transport: ProcessRPCTransport(
                 executableURL: executableURL,

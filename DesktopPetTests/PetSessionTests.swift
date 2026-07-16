@@ -3,25 +3,224 @@ import XCTest
 
 @MainActor
 final class PetSessionTests: XCTestCase {
-    func testConnectResumesSavedThreadAndPersistsReturnedThreadID() async {
-        let service = FakeCodexService()
+    func testConnectNormalizesSavedFolderResumesThreadAndRefreshesDiscovery() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let link = directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+        defer { try? FileManager.default.removeItem(at: link) }
+        let exact = ThreadSummary(
+            id: "saved-thread",
+            name: "Saved task",
+            preview: "Continue the saved work",
+            cwd: directory.path,
+            recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let foreign = ThreadSummary(
+            id: "foreign-thread",
+            name: nil,
+            preview: "Wrong folder",
+            cwd: directory.deletingLastPathComponent().path,
+            recencyDate: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        let service = FakeCodexService(recentThreads: [foreign, exact])
         let store = InMemoryPetPreferencesStore(
-            preferences: PetPreferences(threadID: "saved-thread")
+            preferences: PetPreferences(
+                selectedFolderPath: link.path,
+                threadID: "saved-thread"
+            )
         )
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: store,
-            cwd: "/tmp/project"
+            cwd: "/tmp/fallback"
         )
 
         await session.connect()
 
         XCTAssertEqual(session.connectionState, .connected)
+        XCTAssertEqual(session.threadInfo?.id, "saved-thread")
+        XCTAssertEqual(session.selectedFolderPath, directory.path)
+        XCTAssertEqual(session.recentThreads, [exact])
+        XCTAssertEqual(session.modelOptions.map(\.model), ["gpt-5-codex"])
+        XCTAssertEqual(session.resumedThreadInfo?.preview, "Continue the saved work")
+        XCTAssertEqual(store.load().selectedFolderPath, directory.path)
+        XCTAssertEqual(store.load().threadID, "saved-thread")
+        let resume = await service.resumeRequests.last
+        XCTAssertEqual(resume?.cwd, directory.path)
+        XCTAssertEqual(resume?.threadID, "saved-thread")
+        let list = await service.listRequests.last
+        XCTAssertEqual(list?.cwd, directory.path)
+        XCTAssertEqual(list?.limit, 10)
+    }
+
+    func testConnectWithoutSavedFolderStopsAfterConnection() async {
+        let service = FakeCodexService()
+        let store = InMemoryPetPreferencesStore(preferences: PetPreferences())
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store,
+            cwd: ""
+        )
+
+        await session.connect()
+
+        XCTAssertEqual(session.connectionState, .connected)
+        XCTAssertNil(session.selectedFolderPath)
+        XCTAssertNil(session.threadInfo)
+        let starts = await service.startRequests
+        let resumes = await service.resumeRequests
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertTrue(resumes.isEmpty)
+    }
+
+    func testUnavailableSavedThreadFallsBackButOtherResumeErrorsDoNot() async {
+        let unavailable = FakeCodexService(resumeBehavior: .unavailable)
+        let unavailableStore = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp", threadID: "stale")
+        )
+        let unavailableSession = PetSession(
+            serviceFactory: { unavailable },
+            preferencesStore: unavailableStore,
+            cwd: ""
+        )
+
+        await unavailableSession.connect()
+
+        XCTAssertEqual(unavailableSession.connectionState, .connected)
+        XCTAssertEqual(unavailableSession.threadInfo?.id, "live-thread")
+        let fallbackStarts = await unavailable.startRequests
+        XCTAssertEqual(fallbackStarts.count, 1)
+
+        let failed = FakeCodexService(resumeBehavior: .failed)
+        let failedStore = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp", threadID: "saved")
+        )
+        let failedSession = PetSession(
+            serviceFactory: { failed },
+            preferencesStore: failedStore,
+            cwd: ""
+        )
+
+        await failedSession.connect()
+
+        guard case .failed = failedSession.connectionState else {
+            return XCTFail("Expected non-stale resume failure to fail startup")
+        }
+        let unexpectedStarts = await failed.startRequests
+        XCTAssertTrue(unexpectedStarts.isEmpty)
+        XCTAssertEqual(failedStore.load().threadID, "saved")
+    }
+
+    func testFolderChangeCommitsOnlyAfterStartAndBestEffortUnsubscribesOldThread() async throws {
+        let firstFolder = try makeTemporaryDirectory()
+        let secondFolder = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: firstFolder)
+            try? FileManager.default.removeItem(at: secondFolder)
+        }
+        let service = FakeCodexService(
+            startedThreadIDs: ["live-thread", "folder-thread"],
+            unsubscribeFails: true
+        )
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: firstFolder.path)
+        )
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store,
+            cwd: ""
+        )
+        await session.connect()
+
+        await session.selectFolder(secondFolder)
+
+        XCTAssertEqual(session.threadInfo?.id, "folder-thread")
+        XCTAssertEqual(session.selectedFolderPath, secondFolder.path)
+        XCTAssertEqual(store.load().selectedFolderPath, secondFolder.path)
+        XCTAssertEqual(store.load().threadID, "folder-thread")
+        let unsubscribeRequests = await service.unsubscribeRequests
+        XCTAssertEqual(unsubscribeRequests, ["live-thread"])
+        XCTAssertEqual(session.connectionState, .connected)
+    }
+
+    func testFailedFolderChangeRetainsPreviousFolderAndThread() async throws {
+        let firstFolder = try makeTemporaryDirectory()
+        let secondFolder = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: firstFolder)
+            try? FileManager.default.removeItem(at: secondFolder)
+        }
+        let service = FakeCodexService(failingStartRequestNumbers: [2])
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: firstFolder.path)
+        )
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store,
+            cwd: ""
+        )
+        await session.connect()
+
+        await session.selectFolder(secondFolder)
+
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
+        XCTAssertEqual(session.selectedFolderPath, firstFolder.path)
+        XCTAssertEqual(store.load().selectedFolderPath, firstFolder.path)
         XCTAssertEqual(store.load().threadID, "live-thread")
-        let resume = await service.lastThreadRequest
-        XCTAssertEqual(resume?.cwd, "/tmp/project")
-        XCTAssertEqual(resume?.savedThreadID, "saved-thread")
+        XCTAssertNotNil(session.lastError)
+        let unsubscribeRequests = await service.unsubscribeRequests
+        XCTAssertTrue(unsubscribeRequests.isEmpty)
+    }
+
+    func testNewAndRecentThreadReplacementPersistImmediatelyAndIgnoreForeignEvents() async {
+        let recent = ThreadSummary(
+            id: "recent-thread",
+            name: "Recent task",
+            preview: "Resume this",
+            cwd: URL(fileURLWithPath: "/tmp").standardizedFileURL.resolvingSymlinksInPath().path,
+            recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let service = FakeCodexService(
+            startedThreadIDs: ["live-thread", "new-thread"],
+            recentThreads: [recent]
+        )
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp")
+        )
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store,
+            cwd: ""
+        )
+        await session.connect()
+
+        await session.newTask()
+        XCTAssertEqual(store.load().threadID, "new-thread")
+
+        await session.resumeRecentThread(recent)
+        XCTAssertEqual(session.threadInfo?.id, "recent-thread")
+        XCTAssertEqual(store.load().threadID, "recent-thread")
+        XCTAssertEqual(session.resumedThreadInfo?.name, "Recent task")
+
+        await service.emit(
+            .agentDelta(
+                threadId: "new-thread",
+                turnId: "foreign-turn",
+                itemId: "foreign-item",
+                delta: "foreign"
+            )
+        )
+        XCTAssertTrue(session.responseText.isEmpty)
+        await service.emit(
+            .agentDelta(
+                threadId: "recent-thread",
+                turnId: "selected-turn",
+                itemId: "selected-item",
+                delta: "selected"
+            )
+        )
+        XCTAssertEqual(session.responseText, "selected")
     }
 
     func testStreamingTurnIsAssembledAndTerminalStatusStopsTurn() async {
@@ -29,7 +228,7 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
         await session.connect()
         session.composerText = "Hello"
@@ -72,7 +271,7 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
         await session.connect()
         session.composerText = "Do this once"
@@ -91,7 +290,7 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
         await session.connect()
         let approval = PendingServerRequest(
@@ -302,12 +501,13 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(session.pendingRequests.isEmpty)
     }
 
-    func testResponseTextCapPreservesUTF8BoundaryAndMarksOnce() {
+    func testResponseTextCapPreservesUTF8BoundaryAndMarksOnce() async {
         let session = PetSession(
             serviceFactory: { FakeCodexService() },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+        await session.connect()
         let contentBudget = PetSession.responseTextByteLimit
             - PetSession.responseTruncationMarker.utf8.count
         let prefix = String(repeating: "a", count: contentBudget - 1)
@@ -354,7 +554,7 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
-    func testConcurrentRequestsForceOpenAndResolvedNotificationRemovesOnlyMatchingCard() {
+    func testConcurrentRequestsForceOpenAndResolvedNotificationRemovesOnlyMatchingCard() async {
         let service = FakeCodexService()
         let store = InMemoryPetPreferencesStore(
             preferences: PetPreferences(isCollapsed: true)
@@ -362,8 +562,9 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: store,
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+        await session.connect()
         let command = PendingServerRequest(
             id: .integer(1),
             method: "item/commandExecution/requestApproval",
@@ -384,13 +585,14 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.pendingRequests, [file])
     }
 
-    func testApprovalDetailsIncludeReasonAndCachedFileChanges() {
+    func testApprovalDetailsIncludeReasonAndCachedFileChanges() async {
         let service = FakeCodexService()
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+        await session.connect()
         session.receive(
             .itemStarted(
                 threadId: "live-thread",
@@ -428,7 +630,7 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { FakeCodexService() },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
         let request = fileApproval(id: 50, itemID: "missing")
 
@@ -443,12 +645,13 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(detail?.value.contains("Allowing this request is disabled") == true)
     }
 
-    func testFileChangeContextCountAndAggregateByteLimitsRejectExcess() {
+    func testFileChangeContextCountAndAggregateByteLimitsRejectExcess() async {
         let countSession = PetSession(
             serviceFactory: { FakeCodexService() },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+        await countSession.connect()
         for index in 0..<33 {
             countSession.receive(
                 .itemStarted(
@@ -470,8 +673,9 @@ final class PetSessionTests: XCTestCase {
         let byteSession = PetSession(
             serviceFactory: { FakeCodexService() },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+        await byteSession.connect()
         let largeText = String(repeating: "x", count: 4 * 1024 * 1024)
         byteSession.receive(
             .itemStarted(
@@ -497,12 +701,13 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
-    func testTurnBoundaryClearsFileChangeContexts() {
+    func testTurnBoundaryClearsFileChangeContexts() async {
         let session = PetSession(
             serviceFactory: { FakeCodexService() },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+        await session.connect()
         let request = fileApproval(id: 55, itemID: "change")
         session.receive(
             .itemStarted(
@@ -530,7 +735,7 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { service },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
         let request = PendingServerRequest(
             id: .integer(2),
@@ -572,7 +777,7 @@ final class PetSessionTests: XCTestCase {
         let session = PetSession(
             serviceFactory: { FakeCodexService() },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
         let request = PendingServerRequest(
             id: .integer(3),
@@ -596,8 +801,15 @@ final class PetSessionTests: XCTestCase {
         PetSession(
             serviceFactory: { service },
             preferencesStore: InMemoryPetPreferencesStore(),
-            cwd: "/tmp/project"
+            cwd: "/tmp"
         )
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url.standardizedFileURL.resolvingSymlinksInPath()
     }
 
     private func fileApproval(id: Int64, itemID: String) -> PendingServerRequest {
@@ -619,8 +831,18 @@ final class PetSessionTests: XCTestCase {
 
 private enum FakeCodexServiceError: Error, LocalizedError {
     case responseFailed
+    case resumeFailed
+    case startFailed
+    case unsubscribeFailed
 
-    var errorDescription: String? { "Response failed." }
+    var errorDescription: String? {
+        switch self {
+        case .responseFailed: "Response failed."
+        case .resumeFailed: "Resume failed."
+        case .startFailed: "Start failed."
+        case .unsubscribeFailed: "Unsubscribe failed."
+        }
+    }
 }
 
 private actor ResponseGate {
@@ -652,9 +874,20 @@ private actor ResponseGate {
 }
 
 private actor FakeCodexService: CodexServing {
-    struct ThreadRequest: Sendable {
+    enum ResumeBehavior: Sendable {
+        case succeed
+        case unavailable
+        case failed
+    }
+
+    struct ResumeRequest: Sendable {
         let cwd: String
-        let savedThreadID: String?
+        let threadID: String
+    }
+
+    struct ListRequest: Sendable {
+        let cwd: String
+        let limit: Int
     }
 
     struct TurnRequest: Sendable {
@@ -668,18 +901,36 @@ private actor FakeCodexService: CodexServing {
     }
 
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
-    private(set) var lastThreadRequest: ThreadRequest?
+    private(set) var startRequests: [String] = []
+    private(set) var resumeRequests: [ResumeRequest] = []
+    private(set) var listRequests: [ListRequest] = []
+    private(set) var unsubscribeRequests: [String] = []
     private(set) var turnRequests: [TurnRequest] = []
     private(set) var responses: [Response] = []
     private let firstResponseGate: ResponseGate?
     private let failFirstResponse: Bool
+    private let resumeBehavior: ResumeBehavior
+    private var startedThreadIDs: [String]
+    private let recentThreads: [ThreadSummary]
+    private let failingStartRequestNumbers: Set<Int>
+    private let unsubscribeFails: Bool
 
     init(
         firstResponseGate: ResponseGate? = nil,
-        failFirstResponse: Bool = false
+        failFirstResponse: Bool = false,
+        resumeBehavior: ResumeBehavior = .succeed,
+        startedThreadIDs: [String] = ["live-thread"],
+        recentThreads: [ThreadSummary] = [],
+        failingStartRequestNumbers: Set<Int> = [],
+        unsubscribeFails: Bool = false
     ) {
         self.firstResponseGate = firstResponseGate
         self.failFirstResponse = failFirstResponse
+        self.resumeBehavior = resumeBehavior
+        self.startedThreadIDs = startedThreadIDs
+        self.recentThreads = recentThreads
+        self.failingStartRequestNumbers = failingStartRequestNumbers
+        self.unsubscribeFails = unsubscribeFails
     }
 
     func connect(
@@ -694,15 +945,61 @@ private actor FakeCodexService: CodexServing {
         )
     }
 
-    func startOrResumeThread(cwd: String, savedThreadId: String?) async throws -> ThreadInfo {
-        lastThreadRequest = ThreadRequest(cwd: cwd, savedThreadID: savedThreadId)
-        return ThreadInfo(
-            id: "live-thread",
-            cwd: cwd,
-            model: "gpt-5-codex",
-            sandbox: "workspace-write",
-            approvalPolicy: "on-request"
-        )
+    func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] {
+        listRequests.append(ListRequest(cwd: cwd, limit: limit))
+        return recentThreads
+    }
+
+    func listModels() async throws -> [ModelOption] {
+        [
+            ModelOption(
+                id: "gpt-5-codex",
+                model: "gpt-5-codex",
+                displayName: "GPT-5 Codex",
+                description: "Test model",
+                isDefault: true
+            ),
+        ]
+    }
+
+    func startThread(cwd: String) async throws -> ThreadInfo {
+        startRequests.append(cwd)
+        if failingStartRequestNumbers.contains(startRequests.count) {
+            throw FakeCodexServiceError.startFailed
+        }
+        let id = startedThreadIDs.isEmpty ? "live-thread" : startedThreadIDs.removeFirst()
+        return threadInfo(id: id, cwd: cwd)
+    }
+
+    func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo {
+        resumeRequests.append(ResumeRequest(cwd: cwd, threadID: threadId))
+        switch resumeBehavior {
+        case .succeed:
+            if let summary = recentThreads.first(where: { $0.id == threadId }) {
+                return ThreadInfo(
+                    id: threadId,
+                    name: summary.name,
+                    preview: summary.preview,
+                    cwd: cwd,
+                    recencyDate: summary.recencyDate,
+                    runtimeStatus: .idle,
+                    model: "gpt-5-codex",
+                    sandbox: "workspace-write",
+                    approvalPolicy: "on-request",
+                    approvalsReviewer: "user"
+                )
+            }
+            return threadInfo(id: threadId, cwd: cwd)
+        case .unavailable:
+            throw RPCError(code: -32600, message: "thread unavailable", data: nil)
+        case .failed:
+            throw FakeCodexServiceError.resumeFailed
+        }
+    }
+
+    func unsubscribeThread(threadId: String) async throws {
+        unsubscribeRequests.append(threadId)
+        if unsubscribeFails { throw FakeCodexServiceError.unsubscribeFailed }
     }
 
     func startTurn(threadId: String, text: String) async throws -> TurnInfo {
@@ -725,6 +1022,21 @@ private actor FakeCodexService: CodexServing {
 
     func disconnect() async {
         eventHandler = nil
+    }
+
+    private func threadInfo(id: String, cwd: String) -> ThreadInfo {
+        ThreadInfo(
+            id: id,
+            name: id == "recent-thread" ? "Recent task" : "Task \(id)",
+            preview: id == "recent-thread" ? "Resume this" : "Preview \(id)",
+            cwd: cwd,
+            recencyDate: Date(timeIntervalSince1970: 1_700_000_000),
+            runtimeStatus: .idle,
+            model: "gpt-5-codex",
+            sandbox: "workspace-write",
+            approvalPolicy: "on-request",
+            approvalsReviewer: "user"
+        )
     }
 }
 

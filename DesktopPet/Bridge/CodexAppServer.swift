@@ -88,19 +88,6 @@ actor CodexAppServer {
         }
     }
 
-    func startOrResumeThread(cwd: String, savedThreadId: String?) async throws -> ThreadInfo {
-        try requireConnection()
-
-        if let savedThreadId, !savedThreadId.isEmpty {
-            do {
-                return try await resumeThread(threadId: savedThreadId, cwd: cwd)
-            } catch let error as RPCError where error.code == -32600 {
-                return try await startThread(cwd: cwd)
-            }
-        }
-        return try await startThread(cwd: cwd)
-    }
-
     func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] {
         try requireConnection()
         let result = try await request(

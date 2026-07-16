@@ -55,15 +55,43 @@ struct PetRootView: View {
             Divider().opacity(0.5)
             statusPanel
             Divider().opacity(0.5)
+            folderControls
+            Divider().opacity(0.5)
 
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        if session.responseText.isEmpty && session.toolActivity.isEmpty {
+                        if let resumed = session.resumedThreadInfo {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Resumed: \(resumeTitle(resumed))")
+                                    .font(.caption.weight(.semibold))
+                                Text("Previous conversation is retained by Codex.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 3) {
+                                    Text("Last active")
+                                    Text(resumed.recencyDate, style: .relative)
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        if session.selectedFolderPath == nil {
+                            ContentUnavailableView(
+                                "Choose a folder",
+                                systemImage: "folder",
+                                description: Text("Desktop Pet keeps one Codex folder and task selected.")
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 130)
+                        } else if session.responseText.isEmpty && session.toolActivity.isEmpty {
                             ContentUnavailableView(
                                 "Ready for Codex",
                                 systemImage: "sparkles",
-                                description: Text("Messages run in the pinned project with your existing Codex configuration.")
+                                description: Text("Messages run in the selected folder with your existing Codex configuration.")
                             )
                             .frame(maxWidth: .infinity, minHeight: 130)
                         }
@@ -164,7 +192,7 @@ struct PetRootView: View {
             if let reviewer = session.threadInfo?.approvalsReviewer {
                 statusRow("Reviewer", reviewer)
             }
-            statusRow("cwd", session.threadInfo?.cwd ?? "/Users/lecktang/Documents/desktop-pet")
+            statusRow("cwd", session.threadInfo?.cwd ?? session.selectedFolderPath ?? "—")
             if let home = session.connectionInfo?.codexHome {
                 statusRow("CODEX_HOME", home)
             }
@@ -181,8 +209,54 @@ struct PetRootView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .lineLimit(3)
             }
+            if let warning = session.discoveryWarning {
+                Text(warning)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(3)
+            }
         }
         .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private var folderControls: some View {
+        HStack(spacing: 8) {
+            Button {
+                chooseFolder()
+            } label: {
+                Label("Folder", systemImage: "folder")
+            }
+            .disabled(
+                session.connectionState != .connected
+                    || session.isTurnActive
+                    || session.isSwitchingThread
+            )
+
+            Menu("Recent") {
+                ForEach(session.recentThreads) { thread in
+                    Button(thread.name ?? thread.preview) {
+                        Task { await session.resumeRecentThread(thread) }
+                    }
+                }
+            }
+            .disabled(session.recentThreads.isEmpty || session.isSwitchingThread)
+
+            Spacer()
+
+            Button("New Thread") {
+                Task { await session.newTask() }
+            }
+            .disabled(
+                session.connectionState != .connected
+                    || session.threadInfo == nil
+                    || session.isTurnActive
+                    || session.isSwitchingThread
+            )
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
 
@@ -203,13 +277,15 @@ struct PetRootView: View {
                 .frame(height: 58)
                 .padding(6)
                 .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                .disabled(session.connectionState != .connected || session.isTurnActive)
+                .disabled(
+                    session.connectionState != .connected
+                        || session.threadInfo == nil
+                        || session.isTurnActive
+                )
 
             HStack {
                 Button("Reconnect") { Task { await session.reconnect() } }
                     .disabled(session.connectionState == .connecting || session.isTurnActive)
-                Button("New Task") { Task { await session.newTask() } }
-                    .disabled(session.connectionState != .connected || session.isTurnActive)
                 Spacer()
                 if session.isTurnActive {
                     Button("Stop", role: .destructive) { Task { await session.stop() } }
@@ -219,6 +295,7 @@ struct PetRootView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(
                             session.connectionState != .connected
+                                || session.threadInfo == nil
                                 || session.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
                 }
@@ -226,6 +303,22 @@ struct PetRootView: View {
             .controlSize(.small)
         }
         .padding(12)
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Select Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await session.selectFolder(url) }
+    }
+
+    private func resumeTitle(_ info: ThreadInfo) -> String {
+        if let name = info.name, !name.isEmpty { return name }
+        return info.preview.isEmpty ? info.id : info.preview
     }
 
     private var statusColor: Color {
