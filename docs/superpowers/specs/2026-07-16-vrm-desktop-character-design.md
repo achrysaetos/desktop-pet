@@ -144,6 +144,7 @@ Because the app is an accessory application with no Dock icon, click-through mod
 - Open Panel.
 - Click Through.
 - Pause Animations.
+- Reduce Motion.
 - Character and Size submenus.
 - Reset Position.
 - Quit.
@@ -194,7 +195,7 @@ Conceptual payloads:
 ```text
 CharacterSnapshot
   protocolVersion: 1
-  revision: UInt64
+  revision: canonical UInt64 decimal string
   mode: offline | connecting | needsFolder | ready | working |
         needsApproval | needsInput | needsAttention | unknown | error
   isStreaming: Bool
@@ -203,10 +204,11 @@ CharacterSnapshot
   renderPolicy: active | idle | suspended
   avatar: female | male
   scale: small | medium | large
+  panelSide: left | right | null
 
 CharacterEvent
   protocolVersion: 1
-  sequence: UInt64
+  sequence: canonical UInt64 decimal string
   kind: turnCompleted | turnInterrupted | turnFailed | requestArrived |
         explicitCelebration
   importance: ambient | normal | attention | critical
@@ -270,7 +272,7 @@ The production catalog stays intentionally small:
 - Functional one-shots: nod, head shake, and attention.
 - Optional celebration: the two existing dances.
 
-The existing idle, nod, head-shake, talking, and dance files remain candidates. A persistent catalog entry must pass an automated structural check and a manual seamless-loop review. The current talking motion is not reclassified as persistent unless it passes that review. If it does not, streaming initially uses the focused loop with bounded speech-expression pulses until a loopable talking asset replaces it. A focused loop is required before the integration is considered complete. A dedicated attention asset is optional because the thoughtful nod plus directed gaze satisfies the initial attention behavior cleanly.
+The existing idle, nod, head-shake, talking, and dance files remain candidates. A persistent catalog entry must pass an automated structural check and a manual seamless-loop review. No dedicated focused/thinking VRMA is currently available, so `standing_idle.vrma` is the explicit temporary focused presentation and is recorded as a placeholder in the catalog. Replacing it later changes only the catalog mapping. The current talking motion is used only if it passes the manual seamless-loop review; otherwise streaming uses standing idle with bounded speech-expression pulses until a loopable talking asset replaces it. A dedicated attention asset is optional because the thoughtful nod plus directed gaze satisfies the initial attention behavior cleanly.
 
 No controller logic is added for a single malformed asset. Invalid assets fail catalog validation and are replaced or excluded.
 
@@ -348,7 +350,7 @@ Failures remain inside the presentation layer:
 1. An avatar switch is transactional. A failed candidate is disposed and the previous valid avatar continues.
 2. A missing or invalid required initial asset produces a bounded error and activates the native fallback.
 3. WebGL context loss stops updates and notifies Swift. A successful restoration rebuilds renderer-owned GPU state and resends the current snapshot.
-4. Web content process termination permits one controlled WebView recreation. A `ready` handshake resets this recovery budget.
+4. Web content process termination permits one controlled WebView recreation. The recovery budget resets only after the replacement remains ready for 30 seconds, or after explicit Retry.
 5. Failure before a successful handshake, or another termination during the same recovery epoch, leaves the native fallback active until explicit Retry or app restart.
 6. JavaScript bridge rejection records a bounded diagnostic and resynchronizes with the latest snapshot; it never mutates `PetSession`.
 7. The SwiftUI panel, status item, Codex subprocess, and pending approval cards continue working in every renderer failure mode.
@@ -427,7 +429,7 @@ The integration is complete when all of the following are true:
 1. The real VRM character replaces the collapsed paw and remains visible while the control panel is open.
 2. The character and control panel are separate coordinated windows with robust multi-display positioning.
 3. Codex states produce the approved persistent behaviors and each semantic event produces at most one reaction.
-4. The required neutral, focused, and streaming presentations pass animation validation.
+4. The required neutral and streaming presentations pass animation validation, and the focused presentation is explicitly recorded as a standing-idle placeholder until its dedicated VRMA is supplied.
 5. Click, drag, hover, native menus, three sizes, status-item recovery, and click-through work as specified.
 6. Pending approvals and inputs remain exclusively actionable in the native panel.
 7. The renderer operates entirely offline and receives no task content or security-sensitive data.

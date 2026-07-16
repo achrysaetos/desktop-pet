@@ -41,3 +41,16 @@ Manual smoke test:
 
 The files under `public/models/` and `public/motions/` are immutable inputs.
 The build copies them to generated `dist/` output without modifying them.
+
+## Production motion policy
+
+The desktop integration keeps motion selection declarative. `standing_idle.vrma`
+is the temporary focused/thinking presentation because no dedicated focused
+VRMA is available yet. Replacing that placeholder must require only a catalog
+change. `talking.vrma` is used as a persistent speech loop only after a manual
+seam review; if it does not loop cleanly, production uses standing idle with
+bounded procedural vowel expressions.
+
+Production resources are built from these tracked sources. Generated `dist/`,
+`node_modules`, TypeScript sources, tests, source maps, development controls,
+and remote URLs are not shipped in the macOS application bundle.
