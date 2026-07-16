@@ -64,15 +64,19 @@ private struct ApprovalRequestCard: View {
 
     @ViewBuilder
     private var decisionButtons: some View {
-        if request.availableApprovalDecisions.isEmpty {
+        if availableDecisions.isEmpty {
             Text("This approval requires a decision this client cannot represent.")
                 .font(.caption2)
                 .foregroundStyle(.red)
         } else {
-            ForEach(request.availableApprovalDecisions) { decision in
+            ForEach(availableDecisions) { decision in
                 decisionButton(decision)
             }
         }
+    }
+
+    private var availableDecisions: [ApprovalDecision] {
+        session.approvalDecisions(for: request)
     }
 
     @ViewBuilder
@@ -103,6 +107,18 @@ private struct PermissionRequestCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Permission request", systemImage: "lock.open.trianglebadge.exclamationmark")
                 .font(.subheadline.weight(.semibold))
+            if let cwd = request.params["cwd"]?.stringValue {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Working directory")
+                        .font(.caption.weight(.semibold))
+                    Text(cwd)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
             if let reason = request.params["reason"]?.stringValue {
                 Text(reason).font(.caption)
             }

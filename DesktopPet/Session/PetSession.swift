@@ -47,9 +47,19 @@ struct ApprovalDetail: Identifiable, Equatable, Sendable {
     var id: String { label }
 }
 
+private struct FileChangeDisplayContext {
+    let text: String
+    let byteCount: Int
+}
+
 @MainActor
 final class PetSession: ObservableObject {
     typealias ServiceFactory = @Sendable () -> any CodexServing
+
+    static let responseTextByteLimit = 2 * 1024 * 1024
+    static let responseTruncationMarker = "\n\n[Response truncated.]"
+    private static let fileChangeContextCountLimit = 32
+    private static let fileChangeContextByteLimit = 8 * 1024 * 1024
 
     @Published var composerText = ""
     @Published private(set) var connectionState: PetConnectionState = .disconnected
@@ -70,7 +80,11 @@ final class PetSession: ObservableObject {
 
     private var service: (any CodexServing)?
     private var autoResolutionTasks: [RPCID: Task<Void, Never>] = [:]
-    private var itemCache: [String: JSONValue] = [:]
+    private var respondingRequestIDs: Set<RPCID> = []
+    private var responseTextByteCount = 0
+    private var responseWasTruncated = false
+    private var fileChangeContexts: [String: FileChangeDisplayContext] = [:]
+    private var fileChangeContextByteCount = 0
     private var preferences: PetPreferences
 
     init(
@@ -97,6 +111,8 @@ final class PetSession: ObservableObject {
         guard connectionState != .connecting else { return }
         connectionState = .connecting
         lastError = nil
+        clearPendingRequests()
+        clearFileChangeContexts()
         if let service {
             await service.disconnect()
         }
@@ -132,6 +148,7 @@ final class PetSession: ObservableObject {
 
     func shutdown() async {
         clearPendingRequests()
+        clearFileChangeContexts()
         if let service {
             await service.disconnect()
         }
@@ -151,7 +168,8 @@ final class PetSession: ObservableObject {
         guard !text.isEmpty else { return }
 
         composerText = ""
-        responseText = ""
+        resetResponseText()
+        clearFileChangeContexts()
         toolActivity = []
         turnStatus = nil
         lastError = nil
@@ -187,30 +205,42 @@ final class PetSession: ObservableObject {
         lastError = nil
         preferences.threadID = nil
         preferencesStore.save(preferences)
+        clearPendingRequests()
+        clearFileChangeContexts()
 
         do {
             let thread = try await service.startOrResumeThread(cwd: cwd, savedThreadId: nil)
             threadInfo = thread
             preferences.threadID = thread.id
             preferencesStore.save(preferences)
-            responseText = ""
+            resetResponseText()
             toolActivity = []
             turnStatus = nil
-            clearPendingRequests()
         } catch {
             lastError = error.localizedDescription
         }
     }
 
     func answer(_ request: PendingServerRequest, with answer: ServerRequestAnswer) async {
+        guard
+            connectionState == .connected,
+            let service,
+            !respondingRequestIDs.contains(request.id),
+            let index = pendingRequests.firstIndex(of: request)
+        else { return }
+
+        respondingRequestIDs.insert(request.id)
         autoResolutionTasks.removeValue(forKey: request.id)?.cancel()
-        guard let service else { return }
+        pendingRequests.remove(at: index)
 
         do {
             try await service.respond(requestId: request.id, result: answer.result)
-            pendingRequests.removeAll { $0.id == request.id }
         } catch {
+            guard respondingRequestIDs.remove(request.id) != nil else { return }
+            guard connectionState == .connected, self.service != nil else { return }
             lastError = error.localizedDescription
+            guard !pendingRequests.contains(where: { $0.id == request.id }) else { return }
+            pendingRequests.insert(request, at: min(index, pendingRequests.count))
         }
     }
 
@@ -223,14 +253,15 @@ final class PetSession: ObservableObject {
             threadInfo = info
 
         case let .turnStarted(id):
+            clearFileChangeContexts()
             activeTurnID = id
             isTurnActive = true
 
         case let .agentDelta(delta):
-            responseText.append(delta)
+            appendResponse(delta)
 
         case let .itemStarted(item):
-            cache(item)
+            cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
@@ -239,7 +270,7 @@ final class PetSession: ObservableObject {
             }
 
         case let .itemCompleted(item):
-            cache(item)
+            cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
@@ -253,17 +284,20 @@ final class PetSession: ObservableObject {
             turnStatus = status
             if let message { lastError = message }
             clearPendingRequests()
+            clearFileChangeContexts()
 
         case let .retryingError(message, willRetry):
             lastError = willRetry ? "Retrying: \(message)" : message
 
         case let .pendingRequest(request):
+            guard !respondingRequestIDs.contains(request.id) else { return }
             if isCollapsed { setCollapsed(false) }
             pendingRequests.removeAll { $0.id == request.id }
             pendingRequests.append(request)
             scheduleAutoResolutionIfNeeded(for: request)
 
         case let .requestResolved(id):
+            respondingRequestIDs.remove(id)
             autoResolutionTasks.removeValue(forKey: id)?.cancel()
             pendingRequests.removeAll { $0.id == id }
 
@@ -276,6 +310,7 @@ final class PetSession: ObservableObject {
             activeTurnID = nil
             lastError = message
             clearPendingRequests()
+            clearFileChangeContexts()
         }
     }
 
@@ -314,11 +349,17 @@ final class PetSession: ObservableObject {
         append("Working directory", request.params["cwd"])
         append("Reason", request.params["reason"])
         append("Diff", request.params["diff"])
-        if
-            let itemID = request.params["itemId"]?.stringValue,
-            let item = itemCache[itemID]
-        {
-            append("Requested changes", item)
+        if request.kind == .fileApproval {
+            if let context = fileChangeContext(for: request) {
+                details.append(ApprovalDetail(label: "Requested changes", value: context.text))
+            } else {
+                details.append(
+                    ApprovalDetail(
+                        label: "Requested changes unavailable",
+                        value: "The file-change details were unavailable or exceeded the display budget. Allowing this request is disabled."
+                    )
+                )
+            }
         }
         append("Granted write root", request.params["grantRoot"])
         append("Network access", request.params["networkApprovalContext"])
@@ -326,6 +367,14 @@ final class PetSession: ObservableObject {
         append("Execution policy amendment", request.params["proposedExecpolicyAmendment"])
         append("Network policy amendments", request.params["proposedNetworkPolicyAmendments"])
         return details
+    }
+
+    func approvalDecisions(for request: PendingServerRequest) -> [ApprovalDecision] {
+        let decisions = request.availableApprovalDecisions
+        guard request.kind == .fileApproval, fileChangeContext(for: request) == nil else {
+            return decisions
+        }
+        return decisions.filter { $0 == .decline || $0 == .cancel }
     }
 
     private func scheduleAutoResolutionIfNeeded(for request: PendingServerRequest) {
@@ -343,6 +392,7 @@ final class PetSession: ObservableObject {
                 let self,
                 self.pendingRequests.contains(where: { $0.id == request.id })
             else { return }
+            self.autoResolutionTasks.removeValue(forKey: request.id)
             await self.answer(request, with: request.autoResolvedUserInput)
         }
     }
@@ -350,15 +400,80 @@ final class PetSession: ObservableObject {
     private func clearPendingRequests() {
         for task in autoResolutionTasks.values { task.cancel() }
         autoResolutionTasks.removeAll()
+        respondingRequestIDs.removeAll()
         pendingRequests.removeAll()
     }
 
-    private func cache(_ item: JSONValue) {
-        guard let id = item["id"]?.stringValue else { return }
-        itemCache[id] = item
-        if itemCache.count > 50, let firstKey = itemCache.keys.first {
-            itemCache.removeValue(forKey: firstKey)
+    private func cacheFileChange(_ item: JSONValue) {
+        guard
+            item["type"]?.stringValue == "fileChange",
+            let id = item["id"]?.stringValue
+        else { return }
+
+        if let previous = fileChangeContexts.removeValue(forKey: id) {
+            fileChangeContextByteCount -= previous.byteCount
         }
+
+        let text = item.prettyPrinted
+        let byteCount = text.utf8.count
+        guard
+            fileChangeContexts.count < Self.fileChangeContextCountLimit,
+            byteCount <= Self.fileChangeContextByteLimit - fileChangeContextByteCount
+        else { return }
+
+        fileChangeContexts[id] = FileChangeDisplayContext(text: text, byteCount: byteCount)
+        fileChangeContextByteCount += byteCount
+    }
+
+    private func fileChangeContext(
+        for request: PendingServerRequest
+    ) -> FileChangeDisplayContext? {
+        guard let itemID = request.params["itemId"]?.stringValue else { return nil }
+        return fileChangeContexts[itemID]
+    }
+
+    private func clearFileChangeContexts() {
+        fileChangeContexts.removeAll()
+        fileChangeContextByteCount = 0
+    }
+
+    private func resetResponseText() {
+        responseText = ""
+        responseTextByteCount = 0
+        responseWasTruncated = false
+    }
+
+    private func appendResponse(_ delta: String) {
+        guard !responseWasTruncated else { return }
+        let deltaByteCount = delta.utf8.count
+        if responseTextByteCount + deltaByteCount <= Self.responseTextByteLimit {
+            responseText.append(delta)
+            responseTextByteCount += deltaByteCount
+            return
+        }
+
+        let contentLimit = Self.responseTextByteLimit - Self.responseTruncationMarker.utf8.count
+        let retained = Self.utf8Prefix(responseText, byteLimit: contentLimit)
+        let remaining = contentLimit - retained.utf8.count
+        let appended = Self.utf8Prefix(delta, byteLimit: remaining)
+        responseText = retained + appended + Self.responseTruncationMarker
+        responseTextByteCount = responseText.utf8.count
+        responseWasTruncated = true
+    }
+
+    private static func utf8Prefix(_ value: String, byteLimit: Int) -> String {
+        guard byteLimit > 0 else { return "" }
+        let data = Data(value.utf8)
+        guard data.count > byteLimit else { return value }
+
+        var length = byteLimit
+        while length > 0 {
+            if let prefix = String(data: Data(data.prefix(length)), encoding: .utf8) {
+                return prefix
+            }
+            length -= 1
+        }
+        return ""
     }
 
     private static func activity(from item: JSONValue, completed: Bool) -> ToolActivity? {
