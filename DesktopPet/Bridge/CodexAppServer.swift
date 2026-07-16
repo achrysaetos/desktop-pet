@@ -174,10 +174,6 @@ actor CodexAppServer {
         return TurnInfo(id: id)
     }
 
-    func startTurn(threadId: String, text: String) async throws -> TurnInfo {
-        try await startTurn(threadId: threadId, text: text, overrides: .inherited)
-    }
-
     func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {
         try requireConnection()
         let result = try await request(

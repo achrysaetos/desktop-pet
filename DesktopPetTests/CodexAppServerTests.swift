@@ -256,7 +256,11 @@ final class CodexAppServerTests: XCTestCase {
         }
 
         let turn = Task {
-            try await server.startTurn(threadId: "thread", text: "still connected")
+            try await server.startTurn(
+                threadId: "thread",
+                text: "still connected",
+                overrides: .inherited
+            )
         }
         let turnValue = await outgoing.next()
         let turnData = try XCTUnwrap(turnValue)
@@ -402,10 +406,14 @@ final class CodexAppServerTests: XCTestCase {
         let server = CodexAppServer(transport: transport)
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
-        let first = Task { try await server.startTurn(threadId: "thread-a", text: "A") }
+        let first = Task {
+            try await server.startTurn(threadId: "thread-a", text: "A", overrides: .inherited)
+        }
         let firstValue = await outgoing.next()
         let firstRequest = try XCTUnwrap(firstValue)
-        let second = Task { try await server.startTurn(threadId: "thread-b", text: "B") }
+        let second = Task {
+            try await server.startTurn(threadId: "thread-b", text: "B", overrides: .inherited)
+        }
         let secondValue = await outgoing.next()
         let secondRequest = try XCTUnwrap(secondValue)
 
@@ -545,7 +553,13 @@ final class CodexAppServerTests: XCTestCase {
         )
         _ = await events.next()
 
-        let turn = Task { try await server.startTurn(threadId: "thread-1", text: "hello") }
+        let turn = Task {
+            try await server.startTurn(
+                threadId: "thread-1",
+                text: "hello",
+                overrides: .inherited
+            )
+        }
         _ = await outgoing.next()
         await transport.terminate(exitCode: 9, stderr: "bounded diagnostic")
 
@@ -578,7 +592,9 @@ final class CodexAppServerTests: XCTestCase {
         )
         _ = await events.next()
 
-        let turn = Task { try await server.startTurn(threadId: "thread", text: "hello") }
+        let turn = Task {
+            try await server.startTurn(threadId: "thread", text: "hello", overrides: .inherited)
+        }
         _ = await outgoing.next()
 
         do {
@@ -602,7 +618,11 @@ final class CodexAppServerTests: XCTestCase {
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         let cancelledTurn = Task {
-            try await server.startTurn(threadId: "thread", text: "cancel me")
+            try await server.startTurn(
+                threadId: "thread",
+                text: "cancel me",
+                overrides: .inherited
+            )
         }
         let cancelledValue = await outgoing.next()
         let cancelledData = try XCTUnwrap(cancelledValue)
@@ -624,7 +644,7 @@ final class CodexAppServerTests: XCTestCase {
         )
 
         let nextTurn = Task {
-            try await server.startTurn(threadId: "thread", text: "next")
+            try await server.startTurn(threadId: "thread", text: "next", overrides: .inherited)
         }
         let nextValue = await outgoing.next()
         let nextData = try XCTUnwrap(nextValue)
@@ -658,7 +678,9 @@ final class CodexAppServerTests: XCTestCase {
         )
         _ = await events.next()
 
-        let turn = Task { try await server.startTurn(threadId: "thread", text: "hello") }
+        let turn = Task {
+            try await server.startTurn(threadId: "thread", text: "hello", overrides: .inherited)
+        }
         _ = await outgoing.next()
         await transport.receive(Data("not-json".utf8))
 

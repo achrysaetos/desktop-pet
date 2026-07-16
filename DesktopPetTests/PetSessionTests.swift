@@ -220,7 +220,200 @@ final class PetSessionTests: XCTestCase {
                 delta: "selected"
             )
         )
-        XCTAssertEqual(session.responseText, "selected")
+        XCTAssertTrue(session.responseText.isEmpty)
+    }
+
+    func testTurnOverridesAreOmittedThenPromotedOnceAfterSuccessfulStart() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+
+        XCTAssertEqual(session.effectiveModel, "gpt-5-codex")
+        XCTAssertEqual(session.effectiveReviewer, .user)
+        session.selectModel("gpt-5.2-codex")
+        session.selectReviewer(.autoReview)
+        session.selectModel("gpt-5-codex")
+        session.selectReviewer(.user)
+        XCTAssertEqual(session.pendingOverrides, .inherited)
+        session.composerText = "Inherited settings"
+        await session.send()
+
+        var turns = await service.turnRequests
+        XCTAssertEqual(turns.first?.overrides, .inherited)
+        await service.emit(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        session.selectModel("gpt-5.2-codex")
+        session.selectReviewer(.autoReview)
+        XCTAssertEqual(
+            session.pendingOverrides,
+            TurnOverrides(model: "gpt-5.2-codex", approvalsReviewer: .autoReview)
+        )
+        session.composerText = "Override once"
+        await session.send()
+
+        turns = await service.turnRequests
+        XCTAssertEqual(
+            turns.last?.overrides,
+            TurnOverrides(model: "gpt-5.2-codex", approvalsReviewer: .autoReview)
+        )
+        XCTAssertEqual(session.effectiveModel, "gpt-5.2-codex")
+        XCTAssertEqual(session.effectiveReviewer, .autoReview)
+        XCTAssertEqual(session.pendingOverrides, .inherited)
+
+        await service.emit(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-2",
+                status: .completed,
+                message: nil
+            )
+        )
+        session.composerText = "Inherited again"
+        await session.send()
+        turns = await service.turnRequests
+        XCTAssertEqual(turns.last?.overrides, .inherited)
+    }
+
+    func testFailedTurnStartRetainsPromptAndOverrides() async {
+        let service = FakeCodexService(failingTurnRequestNumbers: [1])
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.selectModel("gpt-5.2-codex")
+        session.composerText = "Retry me"
+
+        await session.send()
+
+        XCTAssertEqual(session.composerText, "Retry me")
+        XCTAssertEqual(session.pendingOverrides.model, "gpt-5.2-codex")
+        XCTAssertEqual(session.effectiveModel, "gpt-5-codex")
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertFalse(session.isSubmittingInput)
+    }
+
+    func testReviewerOverrideIsDisabledWhenApprovalPolicyIsNever() async {
+        let service = FakeCodexService(approvalPolicy: "never")
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+
+        session.selectReviewer(.autoReview)
+
+        XCTAssertFalse(session.canOverrideReviewer)
+        XCTAssertNil(session.pendingOverrides.approvalsReviewer)
+    }
+
+    func testPetOwnedSteeringUsesExpectedTurnAndRestoresFailedTextWithoutOverwrite() async {
+        let steerGate = ResponseGate()
+        let service = FakeCodexService(
+            failingSteerRequestNumbers: [1],
+            firstSteerGate: steerGate
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+
+        session.composerText = "Steer this"
+        let steering = Task { await session.steer() }
+        await steerGate.waitUntilEntered()
+        session.composerText = "Typed while resolving"
+        await steerGate.open()
+        await steering.value
+
+        let requests = await service.steerRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].threadID, "live-thread")
+        XCTAssertEqual(requests[0].expectedTurnID, "turn-1")
+        XCTAssertEqual(requests[0].text, "Steer this")
+        XCTAssertEqual(session.composerText, "Steer this\nTyped while resolving")
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+        XCTAssertFalse(session.isSubmittingInput)
+    }
+
+    func testSuccessfulPetOwnedSteeringClearsCapturedTextAndKeepsOwnership() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        session.composerText = "Refine this"
+        await session.steer()
+
+        let requests = await service.steerRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].threadID, "live-thread")
+        XCTAssertEqual(requests[0].expectedTurnID, "turn-1")
+        XCTAssertEqual(requests[0].text, "Refine this")
+        XCTAssertTrue(session.composerText.isEmpty)
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+        XCTAssertTrue(session.isTurnActive)
+    }
+
+    func testDuplicateTurnSubmissionIsSuppressed() async {
+        let turnGate = ResponseGate()
+        let service = FakeCodexService(firstTurnGate: turnGate)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Once"
+
+        let first = Task { await session.send() }
+        await turnGate.waitUntilEntered()
+        session.composerText = "Duplicate"
+        await session.send()
+        await turnGate.open()
+        await first.value
+
+        let requests = await service.turnRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(session.composerText, "Duplicate")
+    }
+
+    func testExternallyActiveThreadCannotSendSteerOrStop() async {
+        let service = FakeCodexService(initialThreadStatus: .active)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Do not send"
+
+        await session.send()
+        await session.steer()
+        await session.stop()
+
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertNil(session.petOwnedTurnID)
+        let turns = await service.turnRequests
+        let steers = await service.steerRequests
+        let interrupts = await service.interruptRequests
+        XCTAssertTrue(turns.isEmpty)
+        XCTAssertTrue(steers.isEmpty)
+        XCTAssertTrue(interrupts.isEmpty)
+    }
+
+    func testForeignTurnCompletionCannotClearPetOwnership() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        await service.emit(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "other-turn",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+        XCTAssertTrue(session.isTurnActive)
     }
 
     func testStreamingTurnIsAssembledAndTerminalStatusStopsTurn() async {
@@ -508,6 +701,8 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp"
         )
         await session.connect()
+        session.composerText = "Start"
+        await session.send()
         let contentBudget = PetSession.responseTextByteLimit
             - PetSession.responseTruncationMarker.utf8.count
         let prefix = String(repeating: "a", count: contentBudget - 1)
@@ -593,6 +788,8 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp"
         )
         await session.connect()
+        session.composerText = "Start"
+        await session.send()
         session.receive(
             .itemStarted(
                 threadId: "live-thread",
@@ -652,6 +849,8 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp"
         )
         await countSession.connect()
+        countSession.composerText = "Start"
+        await countSession.send()
         for index in 0..<33 {
             countSession.receive(
                 .itemStarted(
@@ -676,6 +875,8 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp"
         )
         await byteSession.connect()
+        byteSession.composerText = "Start"
+        await byteSession.send()
         let largeText = String(repeating: "x", count: 4 * 1024 * 1024)
         byteSession.receive(
             .itemStarted(
@@ -708,11 +909,13 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp"
         )
         await session.connect()
+        session.composerText = "Start"
+        await session.send()
         let request = fileApproval(id: 55, itemID: "change")
         session.receive(
             .itemStarted(
                 threadId: "live-thread",
-                turnId: "turn",
+                turnId: "turn-1",
                 item: fileChangeItem(id: "change", text: "visible")
             )
         )
@@ -721,7 +924,7 @@ final class PetSessionTests: XCTestCase {
         session.receive(
             .turnCompleted(
                 threadId: "live-thread",
-                turnId: "turn",
+                turnId: "turn-1",
                 status: .completed,
                 message: nil
             )
@@ -834,6 +1037,8 @@ private enum FakeCodexServiceError: Error, LocalizedError {
     case resumeFailed
     case startFailed
     case unsubscribeFailed
+    case turnFailed
+    case steerFailed
 
     var errorDescription: String? {
         switch self {
@@ -841,6 +1046,8 @@ private enum FakeCodexServiceError: Error, LocalizedError {
         case .resumeFailed: "Resume failed."
         case .startFailed: "Start failed."
         case .unsubscribeFailed: "Unsubscribe failed."
+        case .turnFailed: "Turn failed."
+        case .steerFailed: "Steer failed."
         }
     }
 }
@@ -893,6 +1100,13 @@ private actor FakeCodexService: CodexServing {
     struct TurnRequest: Sendable {
         let threadID: String
         let text: String
+        let overrides: TurnOverrides
+    }
+
+    struct SteerRequest: Sendable {
+        let threadID: String
+        let expectedTurnID: String
+        let text: String
     }
 
     struct Response: Sendable {
@@ -906,6 +1120,8 @@ private actor FakeCodexService: CodexServing {
     private(set) var listRequests: [ListRequest] = []
     private(set) var unsubscribeRequests: [String] = []
     private(set) var turnRequests: [TurnRequest] = []
+    private(set) var steerRequests: [SteerRequest] = []
+    private(set) var interruptRequests: [(threadID: String, turnID: String)] = []
     private(set) var responses: [Response] = []
     private let firstResponseGate: ResponseGate?
     private let failFirstResponse: Bool
@@ -914,6 +1130,12 @@ private actor FakeCodexService: CodexServing {
     private let recentThreads: [ThreadSummary]
     private let failingStartRequestNumbers: Set<Int>
     private let unsubscribeFails: Bool
+    private let failingTurnRequestNumbers: Set<Int>
+    private let failingSteerRequestNumbers: Set<Int>
+    private let firstTurnGate: ResponseGate?
+    private let firstSteerGate: ResponseGate?
+    private let initialThreadStatus: ThreadRuntimeStatus
+    private let approvalPolicy: String
 
     init(
         firstResponseGate: ResponseGate? = nil,
@@ -922,7 +1144,13 @@ private actor FakeCodexService: CodexServing {
         startedThreadIDs: [String] = ["live-thread"],
         recentThreads: [ThreadSummary] = [],
         failingStartRequestNumbers: Set<Int> = [],
-        unsubscribeFails: Bool = false
+        unsubscribeFails: Bool = false,
+        failingTurnRequestNumbers: Set<Int> = [],
+        failingSteerRequestNumbers: Set<Int> = [],
+        firstTurnGate: ResponseGate? = nil,
+        firstSteerGate: ResponseGate? = nil,
+        initialThreadStatus: ThreadRuntimeStatus = .idle,
+        approvalPolicy: String = "on-request"
     ) {
         self.firstResponseGate = firstResponseGate
         self.failFirstResponse = failFirstResponse
@@ -931,6 +1159,12 @@ private actor FakeCodexService: CodexServing {
         self.recentThreads = recentThreads
         self.failingStartRequestNumbers = failingStartRequestNumbers
         self.unsubscribeFails = unsubscribeFails
+        self.failingTurnRequestNumbers = failingTurnRequestNumbers
+        self.failingSteerRequestNumbers = failingSteerRequestNumbers
+        self.firstTurnGate = firstTurnGate
+        self.firstSteerGate = firstSteerGate
+        self.initialThreadStatus = initialThreadStatus
+        self.approvalPolicy = approvalPolicy
     }
 
     func connect(
@@ -1002,12 +1236,38 @@ private actor FakeCodexService: CodexServing {
         if unsubscribeFails { throw FakeCodexServiceError.unsubscribeFailed }
     }
 
-    func startTurn(threadId: String, text: String) async throws -> TurnInfo {
-        turnRequests.append(TurnRequest(threadID: threadId, text: text))
-        return TurnInfo(id: "turn-1")
+    func startTurn(
+        threadId: String,
+        text: String,
+        overrides: TurnOverrides
+    ) async throws -> TurnInfo {
+        turnRequests.append(
+            TurnRequest(threadID: threadId, text: text, overrides: overrides)
+        )
+        if turnRequests.count == 1, let firstTurnGate { await firstTurnGate.wait() }
+        if failingTurnRequestNumbers.contains(turnRequests.count) {
+            throw FakeCodexServiceError.turnFailed
+        }
+        return TurnInfo(id: "turn-\(turnRequests.count)")
     }
 
-    func interrupt(threadId: String, turnId: String) async throws {}
+    func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {
+        steerRequests.append(
+            SteerRequest(
+                threadID: threadId,
+                expectedTurnID: expectedTurnId,
+                text: text
+            )
+        )
+        if steerRequests.count == 1, let firstSteerGate { await firstSteerGate.wait() }
+        if failingSteerRequestNumbers.contains(steerRequests.count) {
+            throw FakeCodexServiceError.steerFailed
+        }
+    }
+
+    func interrupt(threadId: String, turnId: String) async throws {
+        interruptRequests.append((threadId, turnId))
+    }
 
     func respond(requestId: RPCID, result: JSONValue) async throws {
         responses.append(Response(id: requestId, result: result))
@@ -1031,10 +1291,10 @@ private actor FakeCodexService: CodexServing {
             preview: id == "recent-thread" ? "Resume this" : "Preview \(id)",
             cwd: cwd,
             recencyDate: Date(timeIntervalSince1970: 1_700_000_000),
-            runtimeStatus: .idle,
+            runtimeStatus: initialThreadStatus,
             model: "gpt-5-codex",
             sandbox: "workspace-write",
-            approvalPolicy: "on-request",
+            approvalPolicy: approvalPolicy,
             approvalsReviewer: "user"
         )
     }

@@ -56,6 +56,7 @@ struct PetRootView: View {
             statusPanel
             Divider().opacity(0.5)
             folderControls
+            settingsControls
             Divider().opacity(0.5)
 
             ScrollViewReader { proxy in
@@ -186,11 +187,11 @@ struct PetRootView: View {
     private var statusPanel: some View {
         VStack(spacing: 4) {
             statusRow("Codex", session.connectionInfo.map { "v\($0.codexVersion)" } ?? "—")
-            statusRow("Model", session.threadInfo?.model ?? "—")
+            statusRow("Model", session.effectiveModel ?? "—")
             statusRow("Sandbox", session.threadInfo?.sandbox ?? "—")
             statusRow("Approval", session.threadInfo?.approvalPolicy ?? "—")
-            if let reviewer = session.threadInfo?.approvalsReviewer {
-                statusRow("Reviewer", reviewer)
+            if let reviewer = session.effectiveReviewer {
+                statusRow("Reviewer", reviewer == .user ? "Ask me" : "Auto-review")
             }
             statusRow("cwd", session.threadInfo?.cwd ?? session.selectedFolderPath ?? "—")
             if let home = session.connectionInfo?.codexHome {
@@ -260,6 +261,49 @@ struct PetRootView: View {
         .padding(.vertical, 8)
     }
 
+    private var settingsControls: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Picker("Model", selection: modelSelection) {
+                    Text("Codex Default").tag("")
+                    ForEach(session.modelOptions) { option in
+                        Text(option.displayName).tag(option.model)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Picker("Approvals", selection: reviewerSelection) {
+                    Text("Codex Default").tag("")
+                    Text("Ask me").tag(ApprovalsReviewer.user.rawValue)
+                    Text("Auto-review").tag(ApprovalsReviewer.autoReview.rawValue)
+                }
+                .pickerStyle(.menu)
+                .disabled(!session.canOverrideReviewer)
+            }
+            .disabled(session.threadInfo == nil || session.isSubmittingInput)
+
+            Text("Auto-review: Codex reviews each request and may approve or deny it.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private var modelSelection: Binding<String> {
+        Binding(
+            get: { session.pendingOverrides.model ?? "" },
+            set: { session.selectModel($0.isEmpty ? nil : $0) }
+        )
+    }
+
+    private var reviewerSelection: Binding<String> {
+        Binding(
+            get: { session.pendingOverrides.approvalsReviewer?.rawValue ?? "" },
+            set: { session.selectReviewer(ApprovalsReviewer(rawValue: $0)) }
+        )
+    }
+
     private func statusRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
@@ -280,15 +324,32 @@ struct PetRootView: View {
                 .disabled(
                     session.connectionState != .connected
                         || session.threadInfo == nil
-                        || session.isTurnActive
+                        || session.isExternallyActive
+                        || session.isSubmittingInput
                 )
 
             HStack {
                 Button("Reconnect") { Task { await session.reconnect() } }
-                    .disabled(session.connectionState == .connecting || session.isTurnActive)
+                    .disabled(
+                        session.connectionState == .connecting
+                            || session.isTurnActive
+                            || session.isSubmittingInput
+                    )
                 Spacer()
-                if session.isTurnActive {
+                if session.canSteer {
                     Button("Stop", role: .destructive) { Task { await session.stop() } }
+                    Button("Steer") { Task { await session.steer() } }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                        .buttonStyle(.borderedProminent)
+                        .disabled(
+                            session.isSubmittingInput
+                                || session.composerText
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .isEmpty
+                        )
+                } else if session.isExternallyActive {
+                    Label("Working", systemImage: "hourglass")
+                        .foregroundStyle(.secondary)
                 } else {
                     Button("Send") { Task { await session.send() } }
                         .keyboardShortcut(.return, modifiers: [.command])
@@ -296,6 +357,7 @@ struct PetRootView: View {
                         .disabled(
                             session.connectionState != .connected
                                 || session.threadInfo == nil
+                                || session.isSubmittingInput
                                 || session.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
                 }

@@ -10,7 +10,12 @@ protocol CodexServing: Sendable {
     func startThread(cwd: String) async throws -> ThreadInfo
     func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo
     func unsubscribeThread(threadId: String) async throws
-    func startTurn(threadId: String, text: String) async throws -> TurnInfo
+    func startTurn(
+        threadId: String,
+        text: String,
+        overrides: TurnOverrides
+    ) async throws -> TurnInfo
+    func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws
     func interrupt(threadId: String, turnId: String) async throws
     func respond(requestId: RPCID, result: JSONValue) async throws
     func disconnect() async
@@ -75,6 +80,11 @@ final class PetSession: ObservableObject {
     @Published private(set) var resumedThreadInfo: ThreadInfo?
     @Published private(set) var discoveryWarning: String?
     @Published private(set) var isSwitchingThread = false
+    @Published private(set) var effectiveModel: String?
+    @Published private(set) var effectiveReviewer: ApprovalsReviewer?
+    @Published private(set) var pendingOverrides = TurnOverrides.inherited
+    @Published private(set) var petOwnedTurnID: String?
+    @Published private(set) var isSubmittingInput = false
     @Published private(set) var activeTurnID: String?
     @Published private(set) var isTurnActive = false
     @Published private(set) var responseText = ""
@@ -128,6 +138,13 @@ final class PetSession: ObservableObject {
         resumedThreadInfo = nil
         threadInfo = nil
         selectedFolderPath = nil
+        effectiveModel = nil
+        effectiveReviewer = nil
+        pendingOverrides = .inherited
+        petOwnedTurnID = nil
+        isSubmittingInput = false
+        activeTurnID = nil
+        isTurnActive = false
         clearPendingRequests()
         clearFileChangeContexts()
         if let service {
@@ -183,6 +200,8 @@ final class PetSession: ObservableObject {
         // Deliberately does not retain or resend the interrupted prompt.
         isTurnActive = false
         activeTurnID = nil
+        petOwnedTurnID = nil
+        isSubmittingInput = false
         await connect()
     }
 
@@ -194,12 +213,17 @@ final class PetSession: ObservableObject {
         }
         service = nil
         connectionState = .disconnected
+        isTurnActive = false
+        activeTurnID = nil
+        petOwnedTurnID = nil
+        isSubmittingInput = false
     }
 
     func send() async {
         guard
             connectionState == .connected,
             !isTurnActive,
+            !isSubmittingInput,
             let service,
             let threadID = threadInfo?.id
         else { return }
@@ -207,21 +231,62 @@ final class PetSession: ObservableObject {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
+        let overrides = pendingOverrides
         composerText = ""
         resetResponseText()
         clearFileChangeContexts()
         toolActivity = []
         turnStatus = nil
         lastError = nil
-        isTurnActive = true
+        isSubmittingInput = true
+        defer { isSubmittingInput = false }
 
         do {
-            let turn = try await service.startTurn(threadId: threadID, text: text)
+            let turn = try await service.startTurn(
+                threadId: threadID,
+                text: text,
+                overrides: overrides
+            )
             activeTurnID = turn.id
+            petOwnedTurnID = turn.id
+            isTurnActive = true
+            if let model = overrides.model { effectiveModel = model }
+            if let reviewer = overrides.approvalsReviewer { effectiveReviewer = reviewer }
+            pendingOverrides = .inherited
         } catch {
             isTurnActive = false
             activeTurnID = nil
-            composerText = text
+            petOwnedTurnID = nil
+            restoreCapturedText(text)
+            lastError = error.localizedDescription
+        }
+    }
+
+    func steer() async {
+        guard
+            connectionState == .connected,
+            isTurnActive,
+            !isSubmittingInput,
+            let service,
+            let threadID = threadInfo?.id,
+            let turnID = petOwnedTurnID
+        else { return }
+
+        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        composerText = ""
+        isSubmittingInput = true
+        lastError = nil
+        defer { isSubmittingInput = false }
+
+        do {
+            try await service.steerTurn(
+                threadId: threadID,
+                expectedTurnId: turnID,
+                text: text
+            )
+        } catch {
+            restoreCapturedText(text)
             lastError = error.localizedDescription
         }
     }
@@ -230,7 +295,7 @@ final class PetSession: ObservableObject {
         guard
             let service,
             let threadID = threadInfo?.id,
-            let turnID = activeTurnID
+            let turnID = petOwnedTurnID
         else { return }
 
         do {
@@ -238,6 +303,31 @@ final class PetSession: ObservableObject {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    func selectModel(_ model: String?) {
+        let selection = model?.isEmpty == true ? nil : model
+        pendingOverrides.model = selection == effectiveModel ? nil : selection
+    }
+
+    func selectReviewer(_ reviewer: ApprovalsReviewer?) {
+        guard canOverrideReviewer else {
+            pendingOverrides.approvalsReviewer = nil
+            return
+        }
+        pendingOverrides.approvalsReviewer = reviewer == effectiveReviewer ? nil : reviewer
+    }
+
+    var canOverrideReviewer: Bool {
+        threadInfo != nil && threadInfo?.approvalPolicy != "never"
+    }
+
+    var isExternallyActive: Bool {
+        isTurnActive && petOwnedTurnID == nil
+    }
+
+    var canSteer: Bool {
+        isTurnActive && petOwnedTurnID != nil
     }
 
     func newTask() async {
@@ -337,7 +427,12 @@ final class PetSession: ObservableObject {
         toolActivity = []
         turnStatus = nil
         activeTurnID = nil
-        isTurnActive = false
+        petOwnedTurnID = nil
+        isSubmittingInput = false
+        isTurnActive = thread.runtimeStatus == .active
+        effectiveModel = thread.effectiveModel
+        effectiveReviewer = thread.effectiveReviewer
+        pendingOverrides = .inherited
         selectedFolderPath = folder
         threadInfo = thread
         resumedThreadInfo = resumed ? thread : nil
@@ -410,12 +505,18 @@ final class PetSession: ObservableObject {
             activeTurnID = id
             isTurnActive = true
 
-        case let .agentDelta(threadID, _, _, delta):
-            guard threadID == threadInfo?.id else { return }
+        case let .agentDelta(threadID, turnID, _, delta):
+            guard
+                threadID == threadInfo?.id,
+                turnID == petOwnedTurnID
+            else { return }
             appendResponse(delta)
 
-        case let .itemStarted(threadID, _, item):
-            guard threadID == threadInfo?.id else { return }
+        case let .itemStarted(threadID, turnID, item):
+            guard
+                threadID == threadInfo?.id,
+                turnID == petOwnedTurnID
+            else { return }
             cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
@@ -424,8 +525,11 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .itemCompleted(threadID, _, item):
-            guard threadID == threadInfo?.id else { return }
+        case let .itemCompleted(threadID, turnID, item):
+            guard
+                threadID == threadInfo?.id,
+                turnID == petOwnedTurnID
+            else { return }
             cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
@@ -434,22 +538,37 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .turnCompleted(threadID, _, status, message):
+        case let .turnCompleted(threadID, turnID, status, message):
             guard threadID == threadInfo?.id else { return }
+            if let petOwnedTurnID {
+                guard turnID == petOwnedTurnID else { return }
+                self.petOwnedTurnID = nil
+            } else {
+                guard activeTurnID == turnID || threadInfo?.runtimeStatus == .active else {
+                    return
+                }
+            }
             isTurnActive = false
             activeTurnID = nil
             turnStatus = status
             if let message { lastError = message }
+            if let threadInfo {
+                self.threadInfo = threadInfo.updating(runtimeStatus: .idle)
+            }
             clearPendingRequests()
             clearFileChangeContexts()
 
-        case let .retryingError(threadID, _, message, willRetry):
-            guard threadID == threadInfo?.id else { return }
+        case let .retryingError(threadID, turnID, message, willRetry):
+            guard
+                threadID == threadInfo?.id,
+                turnID == petOwnedTurnID
+            else { return }
             lastError = willRetry ? "Retrying: \(message)" : message
 
         case let .threadStatusChanged(threadID, status):
             guard threadID == threadInfo?.id, let threadInfo else { return }
             self.threadInfo = threadInfo.updating(runtimeStatus: status)
+            isTurnActive = status == .active
 
         case let .pendingRequest(request):
             guard !respondingRequestIDs.contains(request.id) else { return }
@@ -471,6 +590,8 @@ final class PetSession: ObservableObject {
             connectionState = .disconnected
             isTurnActive = false
             activeTurnID = nil
+            petOwnedTurnID = nil
+            isSubmittingInput = false
             lastError = message
             clearPendingRequests()
             clearFileChangeContexts()
@@ -604,6 +725,15 @@ final class PetSession: ObservableObject {
         responseText = ""
         responseTextByteCount = 0
         responseWasTruncated = false
+    }
+
+    private func restoreCapturedText(_ text: String) {
+        guard composerText != text else { return }
+        if composerText.isEmpty {
+            composerText = text
+        } else {
+            composerText = text + "\n" + composerText
+        }
     }
 
     private func appendResponse(_ delta: String) {
