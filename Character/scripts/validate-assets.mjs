@@ -369,7 +369,7 @@ function validateMotion(glb, binaryByteLength, label) {
   ) {
     throw new AssetValidationError(`${label}.file must contain VRM Animation 1.0 humanoid metadata`);
   }
-  validateHumanoid(animation.humanoid, glb.nodes, label);
+  const humanoidNodes = validateHumanoid(animation.humanoid, glb.nodes, label);
 
   if (
     !Array.isArray(glb.animations) ||
@@ -385,7 +385,7 @@ function validateMotion(glb, binaryByteLength, label) {
   ) {
     throw new AssetValidationError(`${label}.file must contain at least one animation channel`);
   }
-  validateAnimationData(glb, binaryByteLength, label);
+  validateAnimationData(glb, binaryByteLength, humanoidNodes, label);
 }
 
 function validateHumanoid(humanoid, nodes, label) {
@@ -410,6 +410,7 @@ function validateHumanoid(humanoid, nodes, label) {
       throw new AssetValidationError(`${label}.file contains an invalid humanoid node mapping`);
     }
   }
+  return new Set(Object.values(humanBones).map((mapping) => mapping.node));
 }
 
 function validateSpring(spring, nodes, label) {
@@ -430,8 +431,13 @@ function validateSpring(spring, nodes, label) {
     ) {
       throw new AssetValidationError(`${label}.file contains an invalid spring-bone joint node`);
     }
-    for (const key of ["hitRadius", "stiffness", "gravityPower"]) {
-      if (key in joint && (!Number.isFinite(joint[key]) || joint[key] < 0)) {
+    for (const key of ["hitRadius", "stiffness", "gravityPower", "dragForce"]) {
+      if (!(key in joint)) {
+        throw new AssetValidationError(
+          `${label}.file is missing required spring-bone joint values`,
+        );
+      }
+      if (!Number.isFinite(joint[key]) || joint[key] < 0) {
         throw new AssetValidationError(`${label}.file contains invalid spring-bone joint values`);
       }
     }
@@ -447,7 +453,7 @@ function validateSpring(spring, nodes, label) {
   }
 }
 
-function validateAnimationData(glb, binaryByteLength, label) {
+function validateAnimationData(glb, binaryByteLength, humanoidNodes, label) {
   if (
     !Array.isArray(glb.buffers) ||
     glb.buffers.length !== 1 ||
@@ -462,7 +468,14 @@ function validateAnimationData(glb, binaryByteLength, label) {
   }
 
   const accessors = glb.accessors.map((accessor, index) =>
-    validateAccessor(accessor, index, glb.bufferViews, binaryByteLength, label),
+    validateAccessor(
+      accessor,
+      index,
+      glb.bufferViews,
+      glb.buffers[0].byteLength,
+      binaryByteLength,
+      label,
+    ),
   );
   for (const clip of glb.animations) {
     for (const channel of clip.channels) {
@@ -478,6 +491,11 @@ function validateAnimationData(glb, binaryByteLength, label) {
         !["translation", "rotation"].includes(channel.target.path)
       ) {
         throw new AssetValidationError(`${label}.file contains an invalid animation channel`);
+      }
+      if (!humanoidNodes.has(channel.target.node)) {
+        throw new AssetValidationError(
+          `${label}.file animation channels must target a mapped humanoid node`,
+        );
       }
       const sampler = clip.samplers[channel.sampler];
       if (
@@ -505,7 +523,14 @@ function validateAnimationData(glb, binaryByteLength, label) {
   }
 }
 
-function validateAccessor(accessor, index, bufferViews, binaryByteLength, label) {
+function validateAccessor(
+  accessor,
+  index,
+  bufferViews,
+  declaredBufferByteLength,
+  binaryByteLength,
+  label,
+) {
   if (
     !isRecord(accessor) ||
     accessor.componentType !== 5126 ||
@@ -540,6 +565,7 @@ function validateAccessor(accessor, index, bufferViews, binaryByteLength, label)
     accessorOffset < 0 ||
     !Number.isSafeInteger(stride) ||
     stride < elementBytes ||
+    viewOffset + view.byteLength > declaredBufferByteLength ||
     viewOffset + view.byteLength > binaryByteLength ||
     accessorEnd > view.byteLength
   ) {

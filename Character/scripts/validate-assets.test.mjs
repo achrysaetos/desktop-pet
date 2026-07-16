@@ -166,12 +166,34 @@ describe("production asset validation", () => {
     });
     await expectValidationFailure(invalidSpring, /invalid spring-bone joint node/);
 
+    const missingSpringValue = await makeFixture({
+      mutateAvatarGLTF: (gltf) => {
+        delete gltf.extensions.VRMC_springBone.springs[0].joints[0].stiffness;
+      },
+    });
+    await expectValidationFailure(missingSpringValue, /missing required spring-bone joint values/);
+
     const invalidSampler = await makeFixture({
       mutateMotionGLTF: (gltf) => {
         gltf.animations[0].samplers[0].output = 99;
       },
     });
     await expectValidationFailure(invalidSampler, /invalid animation accessor index/);
+
+    const undeclaredBytes = await makeFixture({
+      mutateMotionGLTF: (gltf) => {
+        gltf.buffers[0].byteLength = 8;
+      },
+    });
+    await expectValidationFailure(undeclaredBytes, /out-of-bounds animation data/);
+
+    const nonHumanoidTarget = await makeFixture({
+      mutateMotionGLTF: (gltf) => {
+        gltf.nodes.push({ name: "prop" });
+        gltf.animations[0].channels[0].target.node = gltf.nodes.length - 1;
+      },
+    });
+    await expectValidationFailure(nonHumanoidTarget, /must target a mapped humanoid node/);
 
     const invalidRights = await makeFixture({
       avatarMetadata: { modification: "denyModification" },
@@ -354,7 +376,27 @@ function makeGlb({ assetType, assetID, metadata, externalResource = false, mutat
             },
             VRMC_springBone: {
               specVersion: "1.0",
-              springs: [{ name: "hair", joints: [{ node: 0 }, { node: 1 }] }],
+              springs: [
+                {
+                  name: "hair",
+                  joints: [
+                    {
+                      node: 0,
+                      hitRadius: 0.01,
+                      stiffness: 1,
+                      gravityPower: 0,
+                      dragForce: 0.4,
+                    },
+                    {
+                      node: 1,
+                      hitRadius: 0.01,
+                      stiffness: 1,
+                      gravityPower: 0,
+                      dragForce: 0.4,
+                    },
+                  ],
+                },
+              ],
             },
           },
           materials: [{ extensions: { VRMC_materials_mtoon: {} } }],
