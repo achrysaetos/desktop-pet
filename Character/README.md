@@ -14,8 +14,8 @@ npm run dev
 ```
 
 Vite prints the local URL, normally `http://localhost:5173/`. The page starts
-with the female avatar playing `model_pose`. The other six buttons are
-one-shots and return to that pose when finished.
+with the female avatar playing `standing_idle`. The other five buttons are
+one-shots and return to Standing Idle when finished.
 
 ## Verify
 
@@ -31,11 +31,11 @@ Manual smoke test:
 1. Confirm the canvas is transparent and the full female avatar is visible.
 2. Select the male avatar and confirm it replaces the female avatar without a
    page reload.
-3. Play every motion button. Confirm each one-shot returns to Model pose.
+3. Play every motion button. Confirm each one-shot returns to Standing Idle.
 4. Rapidly alternate avatar selections and motion buttons. Confirm transitions
    do not snap, old avatars never appear late, and only the latest queued motion
    starts after a crossfade.
-5. In the browser network panel, filter for `.vrma`. Confirm each of the seven
+5. In the browser network panel, filter for `.vrma`. Confirm each of the six
    files is fetched once during the page lifetime, including after avatar
    switches.
 
