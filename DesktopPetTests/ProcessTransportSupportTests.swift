@@ -68,6 +68,40 @@ final class ProcessTransportSupportTests: XCTestCase {
         let indexes = await reader.value
         XCTAssertEqual(indexes, Array(0..<750))
     }
+
+    func testStopWhileEnvironmentResolvesPreventsLateProcessLaunch() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            while :; do :; done
+            """
+        )
+        defer { script.remove() }
+        let gate = EnvironmentGate()
+        let resolving = expectation(description: "environment resolution started")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: {
+                resolving.fulfill()
+                return await gate.wait()
+            }
+        )
+        let start = Task { try await transport.start() }
+        await fulfillment(of: [resolving], timeout: 1)
+
+        await transport.stop()
+        await gate.open(with: ProcessInfo.processInfo.environment)
+
+        do {
+            try await start.value
+            XCTFail("Expected stopped startup to be cancelled")
+            await transport.stop()
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
 }
 
 private struct TemporaryExecutable {
@@ -85,5 +119,24 @@ private struct TemporaryExecutable {
 
     func remove() {
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+private actor EnvironmentGate {
+    private var environment: [String: String]?
+    private var continuation: CheckedContinuation<[String: String], Never>?
+
+    func wait() async -> [String: String] {
+        if let environment { return environment }
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func open(with environment: [String: String]) {
+        if let continuation {
+            self.continuation = nil
+            continuation.resume(returning: environment)
+        } else {
+            self.environment = environment
+        }
     }
 }

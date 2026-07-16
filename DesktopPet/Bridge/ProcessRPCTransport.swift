@@ -32,27 +32,22 @@ enum LoginShellEnvironment {
     static func resolve(
         shellURL: URL = URL(fileURLWithPath: "/bin/zsh"),
         inherited: [String: String] = ProcessInfo.processInfo.environment
-    ) throws -> [String: String] {
-        let process = Process()
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.executableURL = shellURL
-        process.arguments = [
-            "-lic",
-            "/usr/bin/printf '__CODEX_ENV_START__\\0'; /usr/bin/env -0",
-        ]
-        process.standardOutput = stdout
-        process.standardError = stderr
-        process.environment = inherited
-
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ProcessTransportError.loginShellFailed(process.terminationStatus)
+    ) async throws -> [String: String] {
+        let output = try await Subprocess.run(
+            executableURL: shellURL,
+            arguments: [
+                "-lic",
+                "/usr/bin/printf '__CODEX_ENV_START__\\0'; /usr/bin/env -0",
+            ],
+            environment: inherited,
+            timeout: .seconds(10)
+        )
+        guard output.status == 0 else {
+            throw ProcessTransportError.loginShellFailed(output.status)
         }
 
         var result = inherited
-        for (key, value) in parse(stdout.fileHandleForReading.readDataToEndOfFile()) {
+        for (key, value) in parse(output.stdout) {
             result[key] = value
         }
         return result
@@ -107,7 +102,7 @@ actor ProcessRPCTransport: RPCTransport {
     private let executableURL: URL
     private let workingDirectoryURL: URL
     private let eventContinuation: AsyncStream<RPCTransportEvent>.Continuation
-    private let environmentProvider: @Sendable () throws -> [String: String]
+    private let environmentProvider: @Sendable () async throws -> [String: String]
 
     private var process: Process?
     private var stdinHandle: FileHandle?
@@ -123,8 +118,8 @@ actor ProcessRPCTransport: RPCTransport {
         executableURL: URL,
         workingDirectoryURL: URL,
         maxStderrBytes: Int = 64 * 1024,
-        environmentProvider: @escaping @Sendable () throws -> [String: String] = {
-            try LoginShellEnvironment.resolve()
+        environmentProvider: @escaping @Sendable () async throws -> [String: String] = {
+            try await LoginShellEnvironment.resolve()
         }
     ) {
         self.executableURL = executableURL
@@ -167,7 +162,10 @@ actor ProcessRPCTransport: RPCTransport {
         child.executableURL = executableURL
         child.arguments = ["app-server", "--stdio"]
         child.currentDirectoryURL = workingDirectoryURL
-        child.environment = try environmentProvider()
+        let environment = try await environmentProvider()
+        try Task.checkCancellation()
+        guard activeGeneration == generation else { throw CancellationError() }
+        child.environment = environment
         child.standardInput = stdinPipe
         child.standardOutput = stdoutPipe
         child.standardError = stderrPipe
@@ -216,11 +214,19 @@ actor ProcessRPCTransport: RPCTransport {
 
     func stop() async {
         generation += 1
-        let child = process
-        clearProcessHandles()
-        if child?.isRunning == true {
-            child?.terminate()
+        guard let child = process else {
+            clearProcessHandles()
+            return
         }
+        try? stdinHandle?.close()
+        stdinHandle = nil
+        await Subprocess.terminate(child, gracePeriod: .seconds(1))
+
+        let stdoutTask = stdoutReaderTask
+        let stderrTask = stderrReaderTask
+        await stdoutTask?.value
+        await stderrTask?.value
+        clearProcessHandles()
     }
 
     private func consumeStdout(_ data: Data, generation: Int) {
@@ -273,7 +279,7 @@ enum CodexCLI {
         process.executableURL = executableURL
         process.arguments = ["--version"]
         process.currentDirectoryURL = workingDirectoryURL
-        process.environment = try LoginShellEnvironment.resolve()
+        process.environment = try await LoginShellEnvironment.resolve()
         process.standardOutput = stdout
         process.standardError = stderr
         try process.run()
