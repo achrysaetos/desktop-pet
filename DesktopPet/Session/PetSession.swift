@@ -222,7 +222,7 @@ final class PetSession: ObservableObject {
     }
 
     func reconnect() async {
-        guard !isSwitchingThread else { return }
+        guard !isSwitchingThread, !isSubmittingInput else { return }
         // Deliberately does not retain or resend the interrupted prompt.
         isTurnActive = false
         activeTurnID = nil
@@ -270,6 +270,7 @@ final class PetSession: ObservableObject {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
+        let submissionGeneration = selectionGeneration
         let overrides = pendingOverrides
         composerText = ""
         resetResponseText()
@@ -281,7 +282,11 @@ final class PetSession: ObservableObject {
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = true
-        defer { isSubmittingInput = false }
+        defer {
+            if isCurrentSubmission(generation: submissionGeneration, threadID: threadID) {
+                isSubmittingInput = false
+            }
+        }
 
         do {
             let turn = try await service.startTurn(
@@ -289,6 +294,10 @@ final class PetSession: ObservableObject {
                 text: text,
                 overrides: overrides
             )
+            guard isCurrentSubmission(
+                generation: submissionGeneration,
+                threadID: threadID
+            ) else { return }
             if let model = overrides.model { effectiveModel = model }
             if let reviewer = overrides.approvalsReviewer { effectiveReviewer = reviewer }
             pendingOverrides = .inherited
@@ -305,6 +314,10 @@ final class PetSession: ObservableObject {
                 }
             }
         } catch {
+            guard isCurrentSubmission(
+                generation: submissionGeneration,
+                threadID: threadID
+            ) else { return }
             let observedProvisionalTurn = startingTurnID != nil
             let externalTurnID = provisionalActiveTurnID()
             petOwnedTurnID = nil
@@ -335,11 +348,16 @@ final class PetSession: ObservableObject {
 
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let submissionGeneration = selectionGeneration
         composerText = ""
         isSubmittingInput = true
         lastError = nil
         operationalError = nil
-        defer { isSubmittingInput = false }
+        defer {
+            if isCurrentSubmission(generation: submissionGeneration, threadID: threadID) {
+                isSubmittingInput = false
+            }
+        }
 
         do {
             try await service.steerTurn(
@@ -347,7 +365,15 @@ final class PetSession: ObservableObject {
                 expectedTurnId: turnID,
                 text: text
             )
+            guard isCurrentSubmission(
+                generation: submissionGeneration,
+                threadID: threadID
+            ) else { return }
         } catch {
+            guard isCurrentSubmission(
+                generation: submissionGeneration,
+                threadID: threadID
+            ) else { return }
             restoreCapturedText(text)
             lastError = error.localizedDescription
         }
@@ -390,6 +416,13 @@ final class PetSession: ObservableObject {
 
     var canSteer: Bool {
         isTurnActive && petOwnedTurnID != nil
+    }
+
+    var canChangeSelection: Bool {
+        connectionState == .connected
+            && !isTurnActive
+            && !isSwitchingThread
+            && !isSubmittingInput
     }
 
     var healthState: PetHealthState {
@@ -446,9 +479,7 @@ final class PetSession: ObservableObject {
 
     func newTask() async {
         guard
-            connectionState == .connected,
-            !isTurnActive,
-            !isSwitchingThread,
+            canChangeSelection,
             let service,
             let folder = selectedFolderPath
         else { return }
@@ -459,9 +490,7 @@ final class PetSession: ObservableObject {
 
     func selectFolder(_ url: URL) async {
         guard
-            connectionState == .connected,
-            !isTurnActive,
-            !isSwitchingThread,
+            canChangeSelection,
             let service
         else { return }
         guard let folder = Self.normalizedDirectory(url.path) else {
@@ -475,9 +504,7 @@ final class PetSession: ObservableObject {
 
     func resumeRecentThread(_ summary: ThreadSummary) async {
         guard
-            connectionState == .connected,
-            !isTurnActive,
-            !isSwitchingThread,
+            canChangeSelection,
             let service,
             let folder = selectedFolderPath,
             summary.cwd == folder
@@ -612,6 +639,13 @@ final class PetSession: ObservableObject {
 
     private func isCurrentSelection(generation: Int, cwd: String) -> Bool {
         generation == selectionGeneration && selectedFolderPath == cwd
+    }
+
+    private func isCurrentSubmission(generation: Int, threadID: String) -> Bool {
+        connectionState == .connected
+            && isSubmittingInput
+            && generation == selectionGeneration
+            && threadInfo?.id == threadID
     }
 
     private func appendDiscoveryWarning(_ warning: String) {

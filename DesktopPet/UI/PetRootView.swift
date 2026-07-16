@@ -243,11 +243,7 @@ struct PetRootView: View {
             } label: {
                 Label("Folder", systemImage: "folder")
             }
-            .disabled(
-                session.connectionState != .connected
-                    || session.isTurnActive
-                    || session.isSwitchingThread
-            )
+            .disabled(!session.canChangeSelection)
 
             Menu("Recent") {
                 ForEach(session.recentThreads) { thread in
@@ -256,7 +252,7 @@ struct PetRootView: View {
                     }
                 }
             }
-            .disabled(session.recentThreads.isEmpty || session.isSwitchingThread)
+            .disabled(session.recentThreads.isEmpty || !session.canChangeSelection)
 
             Spacer()
 
@@ -264,10 +260,7 @@ struct PetRootView: View {
                 Task { await session.newTask() }
             }
             .disabled(
-                session.connectionState != .connected
-                    || session.threadInfo == nil
-                    || session.isTurnActive
-                    || session.isSwitchingThread
+                session.threadInfo == nil || !session.canChangeSelection
             )
         }
         .controlSize(.small)

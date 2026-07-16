@@ -295,6 +295,63 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.threadInfo?.id, "replacement-thread")
     }
 
+    func testSelectionAPIsAreRejectedWhileTurnStartIsGated() async {
+        let turnGate = ResponseGate()
+        let service = FakeCodexService(
+            startedThreadIDs: ["live-thread", "new-thread", "folder-thread"],
+            firstTurnGate: turnGate
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        let recent = ThreadSummary(
+            id: "recent-thread",
+            name: "Recent task",
+            preview: "Resume this",
+            cwd: "/tmp",
+            recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        session.composerText = "Start"
+
+        let submission = Task { await session.send() }
+        await turnGate.waitUntilEntered()
+        defer { Task { await turnGate.open() } }
+        await session.newTask()
+        await session.selectFolder(URL(fileURLWithPath: "/tmp", isDirectory: true))
+        await session.resumeRecentThread(recent)
+        await turnGate.open()
+        await submission.value
+
+        let starts = await service.startRequests
+        let resumes = await service.resumeRequests
+        XCTAssertEqual(starts.count, 1)
+        XCTAssertTrue(resumes.isEmpty)
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+    }
+
+    func testReconnectIsRejectedWhileTurnStartIsGated() async {
+        let turnGate = ResponseGate()
+        let service = FakeCodexService(
+            startedThreadIDs: ["live-thread", "reconnected-thread"],
+            firstTurnGate: turnGate
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+
+        let submission = Task { await session.send() }
+        await turnGate.waitUntilEntered()
+        defer { Task { await turnGate.open() } }
+        await session.reconnect()
+        await turnGate.open()
+        await submission.value
+
+        let starts = await service.startRequests
+        let resumes = await service.resumeRequests
+        XCTAssertEqual(starts.count, 1)
+        XCTAssertTrue(resumes.isEmpty)
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+    }
+
     func testCandidateRequestBeforeStartResponseIsAppliedAfterCommit() async {
         let service = FakeCodexService(
             startedThreadIDs: ["live-thread", "replacement-thread"],
@@ -481,6 +538,116 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(requests[0].text, "Steer this")
         XCTAssertEqual(session.composerText, "Steer this\nTyped while resolving")
         XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+        XCTAssertFalse(session.isSubmittingInput)
+    }
+
+    func testTerminalTurnEventDoesNotPermitSelectionDuringGatedSteer() async {
+        let steerGate = ResponseGate()
+        let service = FakeCodexService(
+            startedThreadIDs: ["live-thread", "new-thread", "folder-thread"],
+            firstSteerGate: steerGate
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        session.composerText = "Steer"
+        let recent = ThreadSummary(
+            id: "recent-thread",
+            name: "Recent task",
+            preview: "Resume this",
+            cwd: "/tmp",
+            recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+
+        let steering = Task { await session.steer() }
+        await steerGate.waitUntilEntered()
+        defer { Task { await steerGate.open() } }
+        await service.emit(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+        await session.newTask()
+        await session.selectFolder(URL(fileURLWithPath: "/tmp", isDirectory: true))
+        await session.resumeRecentThread(recent)
+        await steerGate.open()
+        await steering.value
+
+        let starts = await service.startRequests
+        let resumes = await service.resumeRequests
+        XCTAssertEqual(starts.count, 1)
+        XCTAssertTrue(resumes.isEmpty)
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+    }
+
+    func testStaleTurnStartCannotClaimOrClearNewSubmissionAfterSameThreadReconnect() async {
+        let firstTurnGate = ResponseGate()
+        let secondTurnGate = ResponseGate()
+        let service = FakeCodexService(
+            firstTurnGate: firstTurnGate,
+            secondTurnGate: secondTurnGate
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Stale submission"
+
+        let staleSubmission = Task { await session.send() }
+        await firstTurnGate.waitUntilEntered()
+        defer {
+            Task {
+                await firstTurnGate.open()
+                await secondTurnGate.open()
+            }
+        }
+        session.receive(.disconnected("Connection lost."))
+        await session.reconnect()
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+
+        session.composerText = "Current submission"
+        let currentSubmission = Task { await session.send() }
+        await secondTurnGate.waitUntilEntered()
+        await firstTurnGate.open()
+        await staleSubmission.value
+
+        XCTAssertTrue(session.isSubmittingInput)
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertFalse(session.isTurnActive)
+
+        await secondTurnGate.open()
+        await currentSubmission.value
+        XCTAssertFalse(session.isSubmittingInput)
+        XCTAssertEqual(session.petOwnedTurnID, "turn-2")
+        XCTAssertTrue(session.isTurnActive)
+    }
+
+    func testStaleSteerFailureCannotRestoreTextOrErrorAfterSameThreadReconnect() async {
+        let steerGate = ResponseGate()
+        let service = FakeCodexService(
+            failingSteerRequestNumbers: [1],
+            firstSteerGate: steerGate
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        session.composerText = "Stale steering"
+
+        let staleSteering = Task { await session.steer() }
+        await steerGate.waitUntilEntered()
+        defer { Task { await steerGate.open() } }
+        session.receive(.disconnected("Connection lost."))
+        await session.reconnect()
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+        session.composerText = "Fresh draft"
+        await steerGate.open()
+        await staleSteering.value
+
+        XCTAssertEqual(session.composerText, "Fresh draft")
+        XCTAssertNil(session.lastError)
         XCTAssertFalse(session.isSubmittingInput)
     }
 
@@ -1507,6 +1674,7 @@ private actor FakeCodexService: CodexServing {
     private let failingTurnRequestNumbers: Set<Int>
     private let failingSteerRequestNumbers: Set<Int>
     private let firstTurnGate: ResponseGate?
+    private let secondTurnGate: ResponseGate?
     private let firstSteerGate: ResponseGate?
     private let gatedStartRequestNumber: Int?
     private let startGate: ResponseGate?
@@ -1530,6 +1698,7 @@ private actor FakeCodexService: CodexServing {
         failingTurnRequestNumbers: Set<Int> = [],
         failingSteerRequestNumbers: Set<Int> = [],
         firstTurnGate: ResponseGate? = nil,
+        secondTurnGate: ResponseGate? = nil,
         firstSteerGate: ResponseGate? = nil,
         gatedStartRequestNumber: Int? = nil,
         startGate: ResponseGate? = nil,
@@ -1552,6 +1721,7 @@ private actor FakeCodexService: CodexServing {
         self.failingTurnRequestNumbers = failingTurnRequestNumbers
         self.failingSteerRequestNumbers = failingSteerRequestNumbers
         self.firstTurnGate = firstTurnGate
+        self.secondTurnGate = secondTurnGate
         self.firstSteerGate = firstSteerGate
         self.gatedStartRequestNumber = gatedStartRequestNumber
         self.startGate = startGate
@@ -1673,8 +1843,10 @@ private actor FakeCodexService: CodexServing {
         turnRequests.append(
             TurnRequest(threadID: threadId, text: text, overrides: overrides)
         )
-        if turnRequests.count == 1, let firstTurnGate { await firstTurnGate.wait() }
-        if turnRequests.count == 1, let provisionalTurnIDBeforeResponse {
+        let requestNumber = turnRequests.count
+        if requestNumber == 1, let firstTurnGate { await firstTurnGate.wait() }
+        if requestNumber == 2, let secondTurnGate { await secondTurnGate.wait() }
+        if requestNumber == 1, let provisionalTurnIDBeforeResponse {
             await eventHandler?(
                 .turnStarted(threadId: threadId, turnId: provisionalTurnIDBeforeResponse)
             )
@@ -1687,11 +1859,11 @@ private actor FakeCodexService: CodexServing {
                 )
             )
         }
-        if failingTurnRequestNumbers.contains(turnRequests.count) {
+        if failingTurnRequestNumbers.contains(requestNumber) {
             throw FakeCodexServiceError.turnFailed
         }
-        let turn = TurnInfo(id: "turn-\(turnRequests.count)")
-        if turnRequests.count == 1, completesFirstTurnBeforeResponse {
+        let turn = TurnInfo(id: "turn-\(requestNumber)")
+        if requestNumber == 1, completesFirstTurnBeforeResponse {
             await eventHandler?(.turnStarted(threadId: threadId, turnId: turn.id))
             await eventHandler?(
                 .agentDelta(
@@ -1721,8 +1893,9 @@ private actor FakeCodexService: CodexServing {
                 text: text
             )
         )
-        if steerRequests.count == 1, let firstSteerGate { await firstSteerGate.wait() }
-        if failingSteerRequestNumbers.contains(steerRequests.count) {
+        let requestNumber = steerRequests.count
+        if requestNumber == 1, let firstSteerGate { await firstSteerGate.wait() }
+        if failingSteerRequestNumbers.contains(requestNumber) {
             throw FakeCodexServiceError.steerFailed
         }
     }
