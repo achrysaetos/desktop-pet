@@ -14,7 +14,7 @@ Resolve the three agreed P1 issues with surgical changes: make approvals fully i
 
 ## Approval presentation
 
-Replace the single first-match approval context string with a small typed presentation model. Approval cards will render every security-relevant value that is present: command, working directory, reason, file-change item or diff, network approval context, additional permissions, and proposed execution or network policy amendments.
+Replace the single first-match approval context string with a small typed presentation model. Approval cards will render every security-relevant value that is present: command, working directory, reason, file-change item or diff, granted write root, network approval context, additional permissions, and proposed execution or network policy amendments.
 
 When the request supplies `availableDecisions`, the card will render only those decisions, in protocol order. When the field is absent, the current four decisions remain available for backward compatibility. Unknown decision values will not create a button.
 
