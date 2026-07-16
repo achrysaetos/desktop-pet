@@ -251,7 +251,7 @@ struct PetRootView: View {
 
             Menu("Recent") {
                 ForEach(session.recentThreads) { thread in
-                    Button(thread.name ?? thread.preview) {
+                    Button(recentThreadTitle(thread)) {
                         Task { await session.resumeRecentThread(thread) }
                     }
                 }
@@ -273,6 +273,14 @@ struct PetRootView: View {
         .controlSize(.small)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private func recentThreadTitle(_ thread: ThreadSummary) -> String {
+        if let name = thread.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        let preview = thread.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+        return preview.isEmpty ? thread.id : preview
     }
 
     private var settingsControls: some View {

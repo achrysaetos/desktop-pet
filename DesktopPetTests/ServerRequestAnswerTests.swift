@@ -131,6 +131,26 @@ final class ServerRequestAnswerTests: XCTestCase {
         )
     }
 
+    func testUserInputValidationRejectsDuplicateQuestionIDs() {
+        let question: JSONValue = .object([
+            "id": .string("scope"),
+            "header": .string("Scope"),
+            "question": .string("Which scope?"),
+        ])
+        let request = PendingServerRequest(
+            id: .integer(9),
+            method: "item/tool/requestUserInput",
+            params: .object([
+                "threadId": .string("thread"),
+                "turnId": .string("turn"),
+                "itemId": .string("item"),
+                "questions": .array([question, question]),
+            ])
+        )
+
+        XCTAssertEqual(request.validationError, "question IDs must be unique")
+    }
+
     func testMCPElicitationActionsPreserveContent() {
         XCTAssertEqual(
             ServerRequestAnswer.mcp(action: .accept, content: .object(["name": .string("Mochi")])).result,

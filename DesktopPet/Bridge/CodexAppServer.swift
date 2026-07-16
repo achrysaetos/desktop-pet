@@ -307,7 +307,9 @@ actor CodexAppServer {
                 )
                 await publish(
                     .compatibilityError(
-                        "Unsupported app-server request '\(method)' from Codex \(detectedVersion)."
+                        threadId: request.threadID,
+                        turnId: request.turnID,
+                        message: "Unsupported app-server request '\(method)' from Codex \(detectedVersion)."
                     )
                 )
             } else if let validationError = request.validationError {
@@ -323,7 +325,9 @@ actor CodexAppServer {
                 )
                 await publish(
                     .compatibilityError(
-                        "Invalid parameters for app-server request '\(method)' from Codex \(detectedVersion): \(validationError)."
+                        threadId: request.threadID,
+                        turnId: request.turnID,
+                        message: "Invalid parameters for app-server request '\(method)' from Codex \(detectedVersion): \(validationError)."
                     )
                 )
             } else {

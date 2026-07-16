@@ -69,6 +69,7 @@ final class PetSession: ObservableObject {
     static let responseTruncationMarker = "\n\n[Response truncated.]"
     private static let fileChangeContextCountLimit = 32
     private static let fileChangeContextByteLimit = 8 * 1024 * 1024
+    private static let selectionEventBufferLimit = 128
 
     @Published var composerText = ""
     @Published private(set) var connectionState: PetConnectionState = .disconnected
@@ -105,6 +106,10 @@ final class PetSession: ObservableObject {
     private var responseWasTruncated = false
     private var fileChangeContexts: [String: FileChangeDisplayContext] = [:]
     private var fileChangeContextByteCount = 0
+    private var startingTurnID: String?
+    private var provisionalTurnEvents: [CodexEvent] = []
+    private var bufferedSelectionEvents: [CodexEvent] = []
+    private var selectionGeneration = 0
     private var preferences: PetPreferences
 
     init(
@@ -130,7 +135,10 @@ final class PetSession: ObservableObject {
     }
 
     func connect() async {
-        guard connectionState != .connecting else { return }
+        guard connectionState != .connecting, !isSwitchingThread else { return }
+        selectionGeneration &+= 1
+        let connectionGeneration = selectionGeneration
+        bufferedSelectionEvents = []
         connectionState = .connecting
         connectionInfo = nil
         lastError = nil
@@ -145,6 +153,9 @@ final class PetSession: ObservableObject {
         effectiveReviewer = nil
         pendingOverrides = .inherited
         petOwnedTurnID = nil
+        startingTurnID = nil
+        provisionalTurnEvents = []
+        bufferedSelectionEvents = []
         isSubmittingInput = false
         activeTurnID = nil
         isTurnActive = false
@@ -169,7 +180,8 @@ final class PetSession: ObservableObject {
                     preferencesStore.save(preferences)
                 }
                 connectionState = .connected
-                await refreshModels(using: newService)
+                bufferedSelectionEvents = []
+                await refreshModels(using: newService, generation: connectionGeneration)
                 return
             }
 
@@ -188,10 +200,15 @@ final class PetSession: ObservableObject {
             } else {
                 loaded = (try await newService.startThread(cwd: folder), false)
             }
-            commitSelection(folder: folder, thread: loaded.thread, resumed: loaded.resumed)
+            let generation = commitSelection(
+                folder: folder,
+                thread: loaded.thread,
+                resumed: loaded.resumed
+            )
             connectionState = .connected
-            await refreshDiscovery(using: newService, cwd: folder)
+            await refreshDiscovery(using: newService, cwd: folder, generation: generation)
         } catch {
+            bufferedSelectionEvents = []
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
             connectionInfo = nil
@@ -205,15 +222,21 @@ final class PetSession: ObservableObject {
     }
 
     func reconnect() async {
+        guard !isSwitchingThread else { return }
         // Deliberately does not retain or resend the interrupted prompt.
         isTurnActive = false
         activeTurnID = nil
         petOwnedTurnID = nil
+        startingTurnID = nil
+        provisionalTurnEvents = []
+        bufferedSelectionEvents = []
         isSubmittingInput = false
         await connect()
     }
 
     func shutdown() async {
+        selectionGeneration &+= 1
+        bufferedSelectionEvents = []
         clearPendingRequests()
         clearFileChangeContexts()
         if let service {
@@ -229,6 +252,8 @@ final class PetSession: ObservableObject {
         isTurnActive = false
         activeTurnID = nil
         petOwnedTurnID = nil
+        startingTurnID = nil
+        provisionalTurnEvents = []
         isSubmittingInput = false
     }
 
@@ -236,6 +261,7 @@ final class PetSession: ObservableObject {
         guard
             connectionState == .connected,
             !isTurnActive,
+            !isSwitchingThread,
             !isSubmittingInput,
             let service,
             let threadID = threadInfo?.id
@@ -252,6 +278,8 @@ final class PetSession: ObservableObject {
         turnStatus = nil
         lastError = nil
         operationalError = nil
+        startingTurnID = nil
+        provisionalTurnEvents = []
         isSubmittingInput = true
         defer { isSubmittingInput = false }
 
@@ -261,16 +289,35 @@ final class PetSession: ObservableObject {
                 text: text,
                 overrides: overrides
             )
-            activeTurnID = turn.id
-            petOwnedTurnID = turn.id
-            isTurnActive = true
             if let model = overrides.model { effectiveModel = model }
             if let reviewer = overrides.approvalsReviewer { effectiveReviewer = reviewer }
             pendingOverrides = .inherited
+            let provisionalTurnID = startingTurnID
+            let matchingEvents = provisionalTurnEvents
+            activeTurnID = turn.id
+            petOwnedTurnID = turn.id
+            isTurnActive = true
+            startingTurnID = nil
+            provisionalTurnEvents = []
+            if provisionalTurnID == turn.id {
+                for event in matchingEvents {
+                    receive(event)
+                }
+            }
         } catch {
-            isTurnActive = false
-            activeTurnID = nil
+            let observedProvisionalTurn = startingTurnID != nil
+            let externalTurnID = provisionalActiveTurnID()
             petOwnedTurnID = nil
+            startingTurnID = nil
+            provisionalTurnEvents = []
+            activeTurnID = externalTurnID
+            isTurnActive = externalTurnID != nil
+                || (!observedProvisionalTurn && threadInfo?.runtimeStatus == .active)
+            if let threadInfo, observedProvisionalTurn {
+                self.threadInfo = threadInfo.updating(
+                    runtimeStatus: externalTurnID == nil ? .idle : .active
+                )
+            }
             restoreCapturedText(text)
             lastError = error.localizedDescription
         }
@@ -352,7 +399,7 @@ final class PetSession: ObservableObject {
         return Self.deriveHealthState(
             connectionState: connectionState,
             isSwitchingThread: isSwitchingThread,
-            isStartingTurn: isSubmittingInput && !isTurnActive,
+            isStartingTurn: isSubmittingInput && petOwnedTurnID == nil,
             hasFolder: selectedFolderPath != nil,
             threadStatus: isTurnActive ? .active : threadInfo?.runtimeStatus,
             hasActionableApproval: actionableRequests.contains(where: \.isApproval),
@@ -401,6 +448,7 @@ final class PetSession: ObservableObject {
         guard
             connectionState == .connected,
             !isTurnActive,
+            !isSwitchingThread,
             let service,
             let folder = selectedFolderPath
         else { return }
@@ -413,6 +461,7 @@ final class PetSession: ObservableObject {
         guard
             connectionState == .connected,
             !isTurnActive,
+            !isSwitchingThread,
             let service
         else { return }
         guard let folder = Self.normalizedDirectory(url.path) else {
@@ -428,6 +477,7 @@ final class PetSession: ObservableObject {
         guard
             connectionState == .connected,
             !isTurnActive,
+            !isSwitchingThread,
             let service,
             let folder = selectedFolderPath,
             summary.cwd == folder
@@ -463,6 +513,7 @@ final class PetSession: ObservableObject {
         operation: () async throws -> ThreadInfo
     ) async {
         guard let service else { return }
+        bufferedSelectionEvents = []
         isSwitchingThread = true
         lastError = nil
         defer { isSwitchingThread = false }
@@ -470,8 +521,12 @@ final class PetSession: ObservableObject {
         do {
             let candidate = try await operation()
             let previous = threadInfo
-            commitSelection(folder: folder, thread: candidate, resumed: resumed)
             operationalError = nil
+            let generation = commitSelection(
+                folder: folder,
+                thread: candidate,
+                resumed: resumed
+            )
             if
                 let previous,
                 previous.id != candidate.id,
@@ -479,13 +534,21 @@ final class PetSession: ObservableObject {
             {
                 try? await service.unsubscribeThread(threadId: previous.id)
             }
-            await refreshDiscovery(using: service, cwd: folder)
+            await refreshDiscovery(using: service, cwd: folder, generation: generation)
         } catch {
+            bufferedSelectionEvents = []
             lastError = error.localizedDescription
         }
     }
 
-    private func commitSelection(folder: String, thread: ThreadInfo, resumed: Bool) {
+    @discardableResult
+    private func commitSelection(folder: String, thread: ThreadInfo, resumed: Bool) -> Int {
+        selectionGeneration &+= 1
+        let generation = selectionGeneration
+        let bufferedEvents = bufferedSelectionEvents.filter {
+            Self.bufferableThreadID(for: $0) == thread.id
+        }
+        bufferedSelectionEvents = []
         clearPendingRequests()
         clearFileChangeContexts()
         resetResponseText()
@@ -493,6 +556,8 @@ final class PetSession: ObservableObject {
         turnStatus = nil
         activeTurnID = nil
         petOwnedTurnID = nil
+        startingTurnID = nil
+        provisionalTurnEvents = []
         isSubmittingInput = false
         isTurnActive = thread.runtimeStatus == .active
         effectiveModel = thread.effectiveModel
@@ -504,30 +569,49 @@ final class PetSession: ObservableObject {
         preferences.selectedFolderPath = folder
         preferences.threadID = thread.id
         preferencesStore.save(preferences)
+        for event in bufferedEvents {
+            receive(event)
+        }
+        return generation
     }
 
-    private func refreshDiscovery(using service: any CodexServing, cwd: String) async {
+    private func refreshDiscovery(
+        using service: any CodexServing,
+        cwd: String,
+        generation: Int
+    ) async {
+        guard isCurrentSelection(generation: generation, cwd: cwd) else { return }
         discoveryWarning = nil
         do {
-            recentThreads = try await service.listRecentThreads(cwd: cwd, limit: 10)
+            let threads = try await service.listRecentThreads(cwd: cwd, limit: 10)
                 .filter { $0.cwd == cwd }
                 .sorted { $0.recencyDate > $1.recencyDate }
                 .prefix(10)
                 .map { $0 }
+            guard isCurrentSelection(generation: generation, cwd: cwd) else { return }
+            recentThreads = threads
         } catch {
+            guard isCurrentSelection(generation: generation, cwd: cwd) else { return }
             recentThreads = []
             appendDiscoveryWarning("Recent tasks unavailable: \(error.localizedDescription)")
         }
-        await refreshModels(using: service)
+        await refreshModels(using: service, generation: generation)
     }
 
-    private func refreshModels(using service: any CodexServing) async {
+    private func refreshModels(using service: any CodexServing, generation: Int) async {
         do {
-            modelOptions = try await service.listModels()
+            let models = try await service.listModels()
+            guard generation == selectionGeneration else { return }
+            modelOptions = models
         } catch {
+            guard generation == selectionGeneration else { return }
             modelOptions = []
             appendDiscoveryWarning("Models unavailable: \(error.localizedDescription)")
         }
+    }
+
+    private func isCurrentSelection(generation: Int, cwd: String) -> Bool {
+        generation == selectionGeneration && selectedFolderPath == cwd
     }
 
     private func appendDiscoveryWarning(_ warning: String) {
@@ -557,6 +641,8 @@ final class PetSession: ObservableObject {
     }
 
     func receive(_ event: CodexEvent) {
+        if bufferSelectionEventIfNeeded(event) { return }
+        if bufferProvisionalTurnEventIfNeeded(event) { return }
         switch event {
         case let .connected(info):
             connectionInfo = info
@@ -607,26 +693,12 @@ final class PetSession: ObservableObject {
             guard threadID == threadInfo?.id else { return }
             if let petOwnedTurnID {
                 guard turnID == petOwnedTurnID else { return }
-                self.petOwnedTurnID = nil
             } else {
                 guard activeTurnID == turnID || threadInfo?.runtimeStatus == .active else {
                     return
                 }
             }
-            isTurnActive = false
-            activeTurnID = nil
-            turnStatus = status
-            if let message { lastError = message }
-            if status == .failed {
-                operationalError = message ?? "Codex turn failed."
-            } else {
-                operationalError = nil
-            }
-            if let threadInfo {
-                self.threadInfo = threadInfo.updating(runtimeStatus: .idle)
-            }
-            clearPendingRequests()
-            clearFileChangeContexts()
+            finishTurn(status: status, message: message)
 
         case let .retryingError(threadID, turnID, message, willRetry):
             guard
@@ -657,11 +729,13 @@ final class PetSession: ObservableObject {
             autoResolutionTasks.removeValue(forKey: id)?.cancel()
             pendingRequests.removeAll { $0.id == id }
 
-        case let .compatibilityError(message):
+        case let .compatibilityError(threadID, _, message):
+            guard threadID == nil || threadID == threadInfo?.id else { return }
             lastError = message
             operationalError = message
 
         case let .disconnected(message):
+            selectionGeneration &+= 1
             connectionState = .disconnected
             connectionInfo = nil
             threadInfo = nil
@@ -671,11 +745,122 @@ final class PetSession: ObservableObject {
             isTurnActive = false
             activeTurnID = nil
             petOwnedTurnID = nil
+            startingTurnID = nil
+            provisionalTurnEvents = []
+            bufferedSelectionEvents = []
             isSubmittingInput = false
             lastError = message
             clearPendingRequests()
             clearFileChangeContexts()
         }
+    }
+
+    private func bufferProvisionalTurnEventIfNeeded(_ event: CodexEvent) -> Bool {
+        guard
+            isSubmittingInput,
+            petOwnedTurnID == nil,
+            let identity = Self.turnIdentity(for: event),
+            identity.threadID == threadInfo?.id
+        else { return false }
+
+        if case .turnStarted = event, startingTurnID != identity.turnID {
+            startingTurnID = identity.turnID
+            provisionalTurnEvents = []
+        } else if startingTurnID == nil {
+            startingTurnID = identity.turnID
+        }
+        guard startingTurnID == identity.turnID else { return true }
+
+        if provisionalTurnEvents.count == Self.selectionEventBufferLimit {
+            provisionalTurnEvents.removeFirst()
+        }
+        provisionalTurnEvents.append(event)
+        return true
+    }
+
+    private static func turnIdentity(
+        for event: CodexEvent
+    ) -> (threadID: String, turnID: String)? {
+        switch event {
+        case let .turnStarted(threadID, turnID),
+            let .agentDelta(threadID, turnID, _, _),
+            let .itemStarted(threadID, turnID, _),
+            let .itemCompleted(threadID, turnID, _),
+            let .turnCompleted(threadID, turnID, _, _),
+            let .retryingError(threadID, turnID, _, _):
+            (threadID, turnID)
+        case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
+            .requestResolved, .compatibilityError, .disconnected:
+            nil
+        }
+    }
+
+    private func provisionalActiveTurnID() -> String? {
+        guard let startingTurnID else { return nil }
+        var isActive = false
+        for event in provisionalTurnEvents {
+            switch event {
+            case .turnStarted, .agentDelta, .itemStarted, .itemCompleted, .retryingError:
+                isActive = true
+            case .turnCompleted:
+                isActive = false
+            case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
+                .requestResolved, .compatibilityError, .disconnected:
+                break
+            }
+        }
+        return isActive ? startingTurnID : nil
+    }
+
+    private func bufferSelectionEventIfNeeded(_ event: CodexEvent) -> Bool {
+        guard
+            connectionState == .connecting || isSwitchingThread,
+            let threadID = Self.bufferableThreadID(for: event),
+            threadID != threadInfo?.id
+        else { return false }
+
+        if bufferedSelectionEvents.count == Self.selectionEventBufferLimit {
+            bufferedSelectionEvents.removeFirst()
+        }
+        bufferedSelectionEvents.append(event)
+        return true
+    }
+
+    private static func bufferableThreadID(for event: CodexEvent) -> String? {
+        switch event {
+        case let .turnStarted(threadID, _),
+            let .turnCompleted(threadID, _, _, _),
+            let .threadStatusChanged(threadID, _),
+            let .requestResolved(threadID, _):
+            threadID
+        case let .pendingRequest(request):
+            request.threadID
+        case let .compatibilityError(threadID, _, _):
+            threadID
+        case .connected, .threadReady, .agentDelta, .itemStarted, .itemCompleted,
+            .retryingError, .disconnected:
+            nil
+        }
+    }
+
+    private func finishTurn(status: TurnStatus, message: String?) {
+        isTurnActive = false
+        activeTurnID = nil
+        petOwnedTurnID = nil
+        startingTurnID = nil
+        provisionalTurnEvents = []
+        turnStatus = status
+        if let message { lastError = message }
+        if status == .failed {
+            operationalError = message ?? "Codex turn failed."
+        } else {
+            operationalError = nil
+        }
+        if let threadInfo {
+            self.threadInfo = threadInfo.updating(runtimeStatus: .idle)
+        }
+        clearPendingRequests()
+        clearFileChangeContexts()
     }
 
     func setCollapsed(_ collapsed: Bool) {

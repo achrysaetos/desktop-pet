@@ -168,7 +168,7 @@ enum CodexEvent: Equatable, Sendable {
     case threadStatusChanged(threadId: String, status: ThreadRuntimeStatus)
     case pendingRequest(PendingServerRequest)
     case requestResolved(threadId: String, requestId: RPCID)
-    case compatibilityError(String)
+    case compatibilityError(threadId: String?, turnId: String?, message: String)
     case disconnected(String)
 }
 

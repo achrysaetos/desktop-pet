@@ -474,7 +474,9 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(
             compatibility,
             .compatibilityError(
-                "Unsupported app-server request 'future/request' from Codex 0.144.4."
+                threadId: nil,
+                turnId: nil,
+                message: "Unsupported app-server request 'future/request' from Codex 0.144.4."
             )
         )
     }
@@ -514,9 +516,11 @@ final class CodexAppServerTests: XCTestCase {
         }
         XCTAssertEqual(id, .string("invalid-approval"))
         XCTAssertEqual(error.code, -32602)
-        guard case let .compatibilityError(message) = await events.next() else {
+        guard case let .compatibilityError(threadID, turnID, message) = await events.next() else {
             return XCTFail("Expected compatibility error instead of a request card")
         }
+        XCTAssertEqual(threadID, "thread")
+        XCTAssertEqual(turnID, "turn")
         XCTAssertTrue(message.contains("item/commandExecution/requestApproval"))
 
         await transport.receive(

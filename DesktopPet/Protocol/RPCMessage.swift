@@ -245,6 +245,7 @@ struct PendingServerRequest: Identifiable, Equatable, Sendable {
             guard let questions = object["questions"]?.arrayValue else {
                 return "questions must be an array"
             }
+            var questionIDs: Set<String> = []
             for question in questions {
                 guard let questionObject = question.objectValue else {
                     return "each question must be an object"
@@ -252,6 +253,12 @@ struct PendingServerRequest: Identifiable, Equatable, Sendable {
                 for key in ["id", "header", "question"]
                 where questionObject[key]?.stringValue == nil {
                     return "question.\(key) must be a string"
+                }
+                if
+                    let questionID = questionObject["id"]?.stringValue,
+                    !questionIDs.insert(questionID).inserted
+                {
+                    return "question IDs must be unique"
                 }
                 for key in ["isOther", "isSecret"] {
                     if let value = questionObject[key], value.boolValue == nil {
