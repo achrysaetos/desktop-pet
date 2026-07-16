@@ -1,10 +1,12 @@
 import Foundation
 
-enum ApprovalDecision: String, Equatable, Sendable {
+enum ApprovalDecision: String, CaseIterable, Equatable, Identifiable, Sendable {
     case accept
     case acceptForSession
     case decline
     case cancel
+
+    var id: String { rawValue }
 }
 
 enum PermissionScope: String, Equatable, Sendable {
@@ -54,6 +56,15 @@ enum ServerRequestAnswer: Equatable, Sendable {
 }
 
 extension PendingServerRequest {
+    var availableApprovalDecisions: [ApprovalDecision] {
+        guard let values = params["availableDecisions"]?.arrayValue else {
+            return ApprovalDecision.allCases
+        }
+        return values.compactMap { value in
+            value.stringValue.flatMap(ApprovalDecision.init(rawValue:))
+        }
+    }
+
     var requestedPermissions: JSONValue {
         params["permissions"] ?? .object([:])
     }

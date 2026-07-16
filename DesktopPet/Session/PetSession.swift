@@ -40,6 +40,13 @@ struct ToolActivity: Identifiable, Equatable, Sendable {
     }
 }
 
+struct ApprovalDetail: Identifiable, Equatable, Sendable {
+    let label: String
+    let value: String
+
+    var id: String { label }
+}
+
 @MainActor
 final class PetSession: ObservableObject {
     typealias ServiceFactory = @Sendable () -> any CodexServing
@@ -299,17 +306,35 @@ final class PetSession: ObservableObject {
         return (x, y)
     }
 
-    func context(for request: PendingServerRequest) -> String? {
-        if let command = request.params["command"]?.stringValue { return command }
-        if let reason = request.params["reason"]?.stringValue { return reason }
-        if let diff = request.params["diff"] { return diff.prettyPrinted }
+    func approvalDetails(for request: PendingServerRequest) -> [ApprovalDetail] {
+        var details: [ApprovalDetail] = []
+
+        func append(_ label: String, _ value: JSONValue?) {
+            guard let value, value != .null else { return }
+            details.append(
+                ApprovalDetail(
+                    label: label,
+                    value: value.stringValue ?? value.prettyPrinted
+                )
+            )
+        }
+
+        append("Command", request.params["command"])
+        append("Working directory", request.params["cwd"])
+        append("Reason", request.params["reason"])
+        append("Diff", request.params["diff"])
         if
             let itemID = request.params["itemId"]?.stringValue,
             let item = itemCache[itemID]
         {
-            return item.prettyPrinted
+            append("Requested changes", item)
         }
-        return nil
+        append("Granted write root", request.params["grantRoot"])
+        append("Network access", request.params["networkApprovalContext"])
+        append("Additional permissions", request.params["additionalPermissions"])
+        append("Execution policy amendment", request.params["proposedExecpolicyAmendment"])
+        append("Network policy amendments", request.params["proposedNetworkPolicyAmendments"])
+        return details
     }
 
     private func scheduleAutoResolutionIfNeeded(for request: PendingServerRequest) {

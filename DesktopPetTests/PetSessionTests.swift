@@ -144,6 +144,87 @@ final class PetSessionTests: XCTestCase {
         session.receive(.requestResolved(.integer(1)))
         XCTAssertEqual(session.pendingRequests, [file])
     }
+
+    func testApprovalDetailsIncludeReasonAndCachedFileChanges() {
+        let service = FakeCodexService()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+        session.receive(
+            .itemStarted(
+                .object([
+                    "id": .string("change-1"),
+                    "type": .string("fileChange"),
+                    "changes": .array([
+                        .object(["path": .string("Sources/App.swift")]),
+                    ]),
+                ])
+            )
+        )
+        let request = PendingServerRequest(
+            id: .integer(1),
+            method: "item/fileChange/requestApproval",
+            params: .object([
+                "itemId": .string("change-1"),
+                "reason": .string("Needs generated output"),
+                "grantRoot": .string("/tmp/project/Generated"),
+            ])
+        )
+
+        let details = session.approvalDetails(for: request)
+        XCTAssertEqual(
+            details.map(\.label),
+            ["Reason", "Requested changes", "Granted write root"]
+        )
+        XCTAssertEqual(details[0].value, "Needs generated output")
+        XCTAssertTrue(details[1].value.contains("Sources/App.swift"))
+        XCTAssertEqual(details[2].value, "/tmp/project/Generated")
+    }
+
+    func testApprovalDetailsIncludeCommandNetworkAndPolicyContext() {
+        let service = FakeCodexService()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+        let request = PendingServerRequest(
+            id: .integer(2),
+            method: "item/commandExecution/requestApproval",
+            params: .object([
+                "command": .string("curl https://example.com"),
+                "cwd": .string("/tmp/project"),
+                "networkApprovalContext": .object([
+                    "host": .string("example.com"),
+                    "protocol": .string("https"),
+                ]),
+                "additionalPermissions": .object([
+                    "network": .object(["enabled": .bool(true)]),
+                ]),
+                "proposedExecpolicyAmendment": .array([.string("curl")]),
+                "proposedNetworkPolicyAmendments": .array([
+                    .object([
+                        "action": .string("allow"),
+                        "host": .string("example.com"),
+                    ]),
+                ]),
+            ])
+        )
+
+        XCTAssertEqual(
+            session.approvalDetails(for: request).map(\.label),
+            [
+                "Command",
+                "Working directory",
+                "Network access",
+                "Additional permissions",
+                "Execution policy amendment",
+                "Network policy amendments",
+            ]
+        )
+    }
 }
 
 private actor FakeCodexService: CodexServing {

@@ -41,20 +41,17 @@ private struct ApprovalRequestCard: View {
             )
             .font(.subheadline.weight(.semibold))
 
-            if let context = session.context(for: request) {
-                Text(context)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if let cwd = request.params["cwd"]?.stringValue {
-                Text(cwd)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            ForEach(session.approvalDetails(for: request)) { detail in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(detail.label)
+                        .font(.caption2.weight(.semibold))
+                    Text(detail.value)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             }
 
             ViewThatFits {
@@ -67,11 +64,30 @@ private struct ApprovalRequestCard: View {
 
     @ViewBuilder
     private var decisionButtons: some View {
-        Button("Allow once") { answer(.accept) }
-            .buttonStyle(.borderedProminent)
-        Button("Allow session") { answer(.acceptForSession) }
-        Button("Decline") { answer(.decline) }
-        Button("Cancel turn", role: .destructive) { answer(.cancel) }
+        if request.availableApprovalDecisions.isEmpty {
+            Text("This approval requires a decision this client cannot represent.")
+                .font(.caption2)
+                .foregroundStyle(.red)
+        } else {
+            ForEach(request.availableApprovalDecisions) { decision in
+                decisionButton(decision)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func decisionButton(_ decision: ApprovalDecision) -> some View {
+        switch decision {
+        case .accept:
+            Button("Allow once") { answer(.accept) }
+                .buttonStyle(.borderedProminent)
+        case .acceptForSession:
+            Button("Allow session") { answer(.acceptForSession) }
+        case .decline:
+            Button("Decline") { answer(.decline) }
+        case .cancel:
+            Button("Cancel turn", role: .destructive) { answer(.cancel) }
+        }
     }
 
     private func answer(_ decision: ApprovalDecision) {

@@ -13,6 +13,35 @@ final class ServerRequestAnswerTests: XCTestCase {
         )
     }
 
+    func testApprovalDecisionsHonorAvailableStringDecisionsInProtocolOrder() {
+        let request = PendingServerRequest(
+            id: .integer(3),
+            method: "item/commandExecution/requestApproval",
+            params: .object([
+                "availableDecisions": .array([
+                    .string("decline"),
+                    .object(["acceptWithExecpolicyAmendment": .object([:])]),
+                    .string("cancel"),
+                ]),
+            ])
+        )
+
+        XCTAssertEqual(request.availableApprovalDecisions, [.decline, .cancel])
+    }
+
+    func testApprovalDecisionsUseCompatibleDefaultsWhenRestrictionIsAbsent() {
+        let request = PendingServerRequest(
+            id: .integer(4),
+            method: "item/fileChange/requestApproval",
+            params: .object([:])
+        )
+
+        XCTAssertEqual(
+            request.availableApprovalDecisions,
+            [.accept, .acceptForSession, .decline, .cancel]
+        )
+    }
+
     func testPermissionGrantEchoesRequestedPermissionsAndScope() {
         let permissions: JSONValue = .object([
             "network": .object(["enabled": .bool(true)]),
