@@ -1,8 +1,10 @@
 # Desktop Pet Codex Bridge MVP
 
-Desktop Pet is a macOS 14+ SwiftUI/AppKit overlay that uses the local Codex app-server as a long-lived child process. It intentionally does not set model, sandbox, approval, personality, or configuration overrides, so Codex resolves the same local configuration, `AGENTS.md`, skills, plugins/apps, MCP servers, hooks, authentication, and filesystem context it would resolve for another local Codex client.
+Desktop Pet is a macOS 14+ SwiftUI/AppKit overlay backed by one long-lived local Codex app-server process. It is intentionally thin: one normalized folder, one selected task, one visible turn, and no second transcript or task database.
 
-The app is an unsigned local Xcode build. It is not sandboxed at the macOS app level; Codex remains responsible for its own sandbox and approval policy.
+By default the pet inherits the selected task's Codex configuration. It never overrides sandbox or approval policy. A user may explicitly queue a model or approval reviewer override for the next turn only.
+
+The app is an unsigned local Xcode build and is not sandboxed at the macOS app level. Codex remains responsible for its own sandbox and approval policy.
 
 ## Run
 
@@ -11,9 +13,8 @@ Requirements:
 - macOS 14 or newer
 - Xcode 26 or a compatible Swift 6 toolchain
 - Authenticated Codex 0.144.4 at `/opt/homebrew/bin/codex`
-- Project path `/Users/lecktang/Documents/desktop-pet`
 
-Open `DesktopPet.xcodeproj`, select the `DesktopPet` scheme, and Run. The app is an accessory app without a Dock icon. A draggable paw appears near the upper-right of the main display and joins every Space.
+Open `DesktopPet.xcodeproj`, select the `DesktopPet` scheme, and Run. The accessory app has no Dock icon. A draggable paw appears near the upper-right of the main display and joins every Space.
 
 From the command line:
 
@@ -21,35 +22,78 @@ From the command line:
 xcodebuild test \
   -project DesktopPet.xcodeproj \
   -scheme DesktopPet \
-  -destination 'platform=macOS'
+  -destination 'platform=macOS' \
+  CODE_SIGNING_ALLOWED=NO
 ```
 
-## Behavior
+## Folder and task management
 
-- Startup runs `codex --version`, starts `codex app-server --stdio`, performs the initialize/initialized handshake, and resumes the saved pet-owned task or starts a new one.
-- Messages use only `threadId` and text input. Responses stream from `item/agentMessage/delta`; `turn/completed.turn.status` ends the turn.
-- Command, file, permission, structured user-input, and MCP elicitation requests are rendered in the overlay. Unknown server request methods receive JSON-RPC `-32601` and produce a visible compatibility error.
-- A crashed/interrupted turn is never resent automatically. Reconnect resumes the task and leaves retrying to the user.
-- Only the task ID, panel origin, and collapsed state are stored in `UserDefaults`. Prompts, responses, credentials, environment variables, and protocol traffic are not logged or persisted by Desktop Pet.
-- Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect diagnostics.
+Desktop Pet persists only the selected normalized folder, selected task ID, panel origin, and collapsed state. It does not persist prompts, responses, credentials, environment variables, or protocol traffic.
 
-The status block exposes detected Codex version, `CODEX_HOME`, cwd, model, sandbox policy, approval policy, and approval reviewer so parity can be checked without introducing overrides.
+At startup it connects to app-server and validates the saved folder. A saved task is resumed; if that task is specifically stale or unavailable, a fresh task is started in the same folder. Authentication, transport, configuration, and other resume failures remain visible errors and do not silently create a replacement.
+
+Folder changes are transactional from the user's perspective: the new task must start successfully before the folder/task pair is saved. **New Thread** creates a task in the current folder. **Recent** lists at most 10 non-archived tasks for the exact normalized cwd, newest first, from these sources:
+
+```text
+cli, vscode, appServer
+```
+
+Switching commits the new selection immediately, then best-effort unsubscribes the previous idle task. Events from every unselected task are ignored.
+
+Resuming shows the task name or preview and last-active time. The prior conversation remains stored by Codex, but Desktop Pet intentionally does not render historical transcript messages.
+
+## Turns, steering, and settings
+
+An idle composer starts a turn. While a turn started by Desktop Pet is active, the same composer sends `turn/steer` with that turn's expected ID; **Stop** also applies only to that pet-owned turn. Text is cleared only after a successful submission and is restored without overwriting newly typed text after failure.
+
+An externally active task resumed from CLI, VS Code, or another app-server client shows **Working**. Desktop Pet does not steer or stop that external turn, and its composer stays disabled until the task becomes idle.
+
+Settings begin at **Codex Default**:
+
+- **Model:** selecting another model queues only a model override.
+- **Ask me:** sends the `user` approval reviewer override.
+- **Auto-review:** sends `auto_review`; Codex reviews each request and may approve or deny it. This is not unconditional approval.
+
+Queued fields are included only in the next `turn/start`. After a successful start they become the displayed effective values and the pending override clears; later starts omit unchanged fields and inherit the task's effective Codex configuration. Failed starts preserve both the prompt and queued overrides. Reviewer selection is disabled when the effective approval policy is `never`.
+
+## Health and requests
+
+The paw badge and expanded header use the same icon, label, and color. Health is derived in this order:
+
+1. **Error** — bridge, task, or terminal turn error.
+2. **Offline** — app-server is disconnected.
+3. **Connecting** — connecting, starting, resuming, or switching.
+4. **Choose a folder** — connected without a loaded folder/task.
+5. **Needs attention** — both an approval and input need a response.
+6. **Needs approval** — command, file-change, or permission approval needs a response.
+7. **Needs input** — structured user input or MCP elicitation needs a response.
+8. **Working** — the selected task is active.
+9. **Ready** — the selected task is idle.
+10. **Unknown** — the selected task reports a future or unavailable status.
+
+Only unresolved server requests for the selected task drive actionable health. After an answer is written, its card remains visible and disabled as **Resolving…** until app-server emits the matching resolution event. A write failure makes the same card actionable again. Completion, interruption, disconnect, and task replacement defensively clear stale requests.
+
+## Startup and compatibility
+
+Desktop Pet resolves the user's login-shell environment, launches `/opt/homebrew/bin/codex app-server --stdio` with the user home directory as the process cwd, then performs the `initialize`/`initialized` handshake. Folder-specific cwd values are supplied by explicit task requests.
+
+There is no separate `codex --version` preflight. The detected version is extracted from the app-server `initialize` response's `userAgent`. The protocol subset is pinned and verified against Codex 0.144.4; another or missing detected version produces a nonfatal warning in the status panel.
+
+Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect diagnostics. Unknown notification fields are ignored, unknown future task statuses map to **Unknown**, and malformed known notifications close the connection. Unsupported server request methods receive JSON-RPC `-32601`; malformed known requests receive `-32602`, surface a compatibility error for the selected task, and leave the connection usable.
 
 ## Architecture
 
-- `ProcessRPCTransport` resolves a login-shell environment and owns the child process, serialized stdin writes, JSONL stdout framing, and bounded stderr.
-- `CodexAppServer` correlates JSON-RPC requests, performs the handshake and task/turn operations, maps notifications, and rejects unsupported server requests.
-- `PetSession` owns main-thread UI state, persistence, reconnect semantics, streaming assembly, request queues, and timed user-input resolution.
+- `ProcessRPCTransport` owns the child process, login-shell environment, serialized stdin writes, bounded JSONL framing, and bounded stderr.
+- `CodexAppServer` correlates JSON-RPC requests, performs the handshake, exposes typed task/turn/model operations, maps notifications, and rejects unsupported server requests.
+- `PetSession` owns main-thread selection, persistence, steering ownership, optional overrides, streaming assembly, request resolution, and health derivation.
 - `PetPanelController` hosts the SwiftUI surface in a floating `NSPanel` that joins all Spaces.
 
-The client implements a deliberately small, lenient protocol subset and ignores unknown notification fields. It was verified against Codex 0.144.4; another detected version is shown as a warning because app-server remains experimental.
+## Smoke test
 
-## Optional real smoke test
-
-After reviewing the visible effective settings in the overlay:
-
-1. Send a harmless text-only message and confirm streamed output.
-2. Quit and relaunch; confirm the same pet-owned task ID resumes.
-3. Use the fake/unit fixtures for risky approval paths. Do not deliberately trigger destructive commands to test the live UI.
-
-The pet owns its own task. It does not inject into the task currently focused in the Codex desktop app, and desktop-only capture UI, attachments, voice, model selectors, and custom plugin rendering are outside this MVP.
+1. Select a folder and create a task.
+2. Quit and relaunch; confirm the same task resumes with the resume banner.
+3. Start a harmless turn, steer it, and confirm it completes without creating a second turn.
+4. Resume a recent CLI, VS Code, or app-server task.
+5. Select a model and Auto-review; confirm the UI returns to inherited settings after the next successful start.
+6. Exercise Ready, Working, actionable request, Connecting, Offline, and Error states without deliberately running destructive commands.
+7. Resume an externally active task and confirm Desktop Pet exposes neither Stop nor Steer.
