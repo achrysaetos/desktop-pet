@@ -20,4 +20,11 @@ final class ProtocolTypesTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(RPCID.self, from: Data("42".utf8)), .integer(42))
         XCTAssertEqual(try JSONDecoder().decode(RPCID.self, from: Data("\"request-7\"".utf8)), .string("request-7"))
     }
+
+    func testIntegerViewsRejectInexactOrOutOfRangeNumbers() {
+        XCTAssertEqual(JSONValue.number(42).integerValue, 42)
+        XCTAssertNil(JSONValue.number(1.5).integerValue)
+        XCTAssertNil(JSONValue.number(Double(Int.max)).integerValue)
+        XCTAssertNil(JSONValue.number(Double(Int64.max)).rpcIDValue)
+    }
 }

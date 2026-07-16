@@ -30,16 +30,35 @@ final class ServerRequestAnswerTests: XCTestCase {
     }
 
     func testApprovalDecisionsUseCompatibleDefaultsWhenRestrictionIsAbsent() {
-        let request = PendingServerRequest(
+        let absent = PendingServerRequest(
             id: .integer(4),
             method: "item/fileChange/requestApproval",
             params: .object([:])
         )
+        let null = PendingServerRequest(
+            id: .integer(5),
+            method: "item/commandExecution/requestApproval",
+            params: .object(["availableDecisions": .null])
+        )
 
         XCTAssertEqual(
-            request.availableApprovalDecisions,
+            absent.availableApprovalDecisions,
             [.accept, .acceptForSession, .decline, .cancel]
         )
+        XCTAssertEqual(
+            null.availableApprovalDecisions,
+            [.accept, .acceptForSession, .decline, .cancel]
+        )
+    }
+
+    func testMalformedApprovalDecisionRestrictionExposesNoAllowActions() {
+        let request = PendingServerRequest(
+            id: .integer(6),
+            method: "item/commandExecution/requestApproval",
+            params: .object(["availableDecisions": .object(["accept": .bool(true)])])
+        )
+
+        XCTAssertEqual(request.availableApprovalDecisions, [])
     }
 
     func testPermissionGrantEchoesRequestedPermissionsAndScope() {

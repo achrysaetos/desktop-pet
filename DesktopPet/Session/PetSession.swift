@@ -264,7 +264,6 @@ final class PetSession: ObservableObject {
             scheduleAutoResolutionIfNeeded(for: request)
 
         case let .requestResolved(id):
-            guard let id else { return }
             autoResolutionTasks.removeValue(forKey: id)?.cancel()
             pendingRequests.removeAll { $0.id == id }
 
@@ -311,6 +310,7 @@ final class PetSession: ObservableObject {
         }
 
         append("Command", request.params["command"])
+        append("Command actions", request.params["commandActions"])
         append("Working directory", request.params["cwd"])
         append("Reason", request.params["reason"])
         append("Diff", request.params["diff"])

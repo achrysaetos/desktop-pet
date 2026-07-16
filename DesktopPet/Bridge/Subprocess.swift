@@ -79,8 +79,8 @@ enum Subprocess {
                 guard !data.isEmpty else { break }
                 await onData(data)
             }
-            state.finish()
             await onFinish()
+            state.finish()
         }
         return Reader(handle: handle, task: task, state: state)
     }

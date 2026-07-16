@@ -91,15 +91,18 @@ struct MCPFormDescriptor: Equatable, Sendable {
             case .string:
                 content[field.name] = .string(value)
             case .number:
-                guard let number = Double(value) else {
+                guard let number = Double(value), number.isFinite else {
                     throw MCPFormError.invalidNumber(field.title)
                 }
                 content[field.name] = .number(number)
             case .integer:
-                guard let integer = Int64(value) else {
+                guard
+                    let integer = Int64(value),
+                    let number = Double(exactly: integer)
+                else {
                     throw MCPFormError.invalidInteger(field.title)
                 }
-                content[field.name] = .number(Double(integer))
+                content[field.name] = .number(number)
             case .boolean:
                 guard let boolean = Bool(value) else {
                     throw MCPFormError.invalidBoolean(field.title)
@@ -133,7 +136,7 @@ private extension JSONValue {
         case let .string(value): value
         case let .bool(value): value ? "true" : "false"
         case let .number(value):
-            value.rounded() == value ? String(Int64(value)) : String(value)
+            Int64(exactly: value).map(String.init) ?? String(value)
         default: nil
         }
     }

@@ -261,6 +261,34 @@ final class ProcessTransportSupportTests: XCTestCase {
         XCTAssertFalse(finalOverlap)
         await transport.stop()
     }
+
+    func testProcessTransportReportsUnterminatedFrameOnExit() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            printf '{"id":1}'
+            """
+        )
+        defer { script.remove() }
+        let recorder = StringEventRecorder()
+        let failed = expectation(description: "framing failure delivered")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment }
+        )
+
+        try await transport.start { event in
+            guard case let .failed(message) = event else { return }
+            await recorder.record(message)
+            failed.fulfill()
+        }
+
+        await fulfillment(of: [failed], timeout: 1)
+        let messages = await recorder.values
+        XCTAssertTrue(messages[0].contains("unterminated"))
+        await transport.stop()
+    }
 }
 
 private struct TemporaryExecutable {

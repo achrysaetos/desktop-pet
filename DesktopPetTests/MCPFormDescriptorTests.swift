@@ -48,4 +48,21 @@ final class MCPFormDescriptorTests: XCTestCase {
         )
         XCTAssertThrowsError(try descriptor.rawContent(from: "not json"))
     }
+
+    func testIntegerSubmissionRejectsValuesThatLoseJSONNumberPrecision() {
+        let descriptor = MCPFormDescriptor(
+            schema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "count": .object(["type": .string("integer")]),
+                ]),
+            ])
+        )
+
+        XCTAssertThrowsError(
+            try descriptor.content(from: ["count": "9007199254740993"])
+        ) { error in
+            XCTAssertEqual(error as? MCPFormError, .invalidInteger("count"))
+        }
+    }
 }

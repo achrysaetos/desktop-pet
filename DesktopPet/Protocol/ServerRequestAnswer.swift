@@ -57,9 +57,11 @@ enum ServerRequestAnswer: Equatable, Sendable {
 
 extension PendingServerRequest {
     var availableApprovalDecisions: [ApprovalDecision] {
-        guard let values = params["availableDecisions"]?.arrayValue else {
+        guard let restriction = params["availableDecisions"] else {
             return ApprovalDecision.allCases
         }
+        if restriction == .null { return ApprovalDecision.allCases }
+        guard let values = restriction.arrayValue else { return [] }
         return values.compactMap { value in
             value.stringValue.flatMap(ApprovalDecision.init(rawValue:))
         }

@@ -98,7 +98,7 @@ actor CodexAppServer {
                         cwd: cwd
                     )
                 )
-            } catch {
+            } catch let error as RPCError where error.code == -32600 {
                 result = try await request(
                     method: "thread/start",
                     params: CodexRequestFactory.startThreadParams(cwd: cwd)
@@ -222,7 +222,7 @@ actor CodexAppServer {
             finishRequest(id: id, with: .failure(error))
 
         case let .notification(method, params):
-            if let event = CodexEventMapper.map(method: method, params: params) {
+            if let event = try CodexEventMapper.map(method: method, params: params) {
                 await publish(event)
             }
 
@@ -242,6 +242,22 @@ actor CodexAppServer {
                 await publish(
                     .compatibilityError(
                         "Unsupported app-server request '\(method)' from Codex \(detectedVersion)."
+                    )
+                )
+            } else if let validationError = request.validationError {
+                try await transport.send(
+                    RPCWireEncoder.failure(
+                        id: id,
+                        error: RPCError(
+                            code: -32602,
+                            message: "Invalid params for DesktopPet: \(validationError)",
+                            data: nil
+                        )
+                    )
+                )
+                await publish(
+                    .compatibilityError(
+                        "Invalid parameters for app-server request '\(method)' from Codex \(detectedVersion): \(validationError)."
                     )
                 )
             } else {
@@ -351,7 +367,7 @@ extension JSONValue {
         case .null: "null"
         case let .bool(value): value ? "true" : "false"
         case let .number(value):
-            value.rounded() == value ? String(Int64(value)) : String(value)
+            Int64(exactly: value).map(String.init) ?? String(value)
         case let .string(value): value
         case .array, .object:
             (try? String(data: JSONEncoder().encode(self), encoding: .utf8)) ?? "unknown"

@@ -62,36 +62,73 @@ enum CodexEvent: Equatable, Sendable {
     case turnCompleted(id: String, status: TurnStatus, message: String?)
     case retryingError(message: String, willRetry: Bool)
     case pendingRequest(PendingServerRequest)
-    case requestResolved(RPCID?)
+    case requestResolved(RPCID)
     case compatibilityError(String)
     case disconnected(String)
 }
 
+enum CodexEventMappingError: Error, Equatable, LocalizedError, Sendable {
+    case invalidNotification(method: String, detail: String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .invalidNotification(method, detail):
+            "Notification '\(method)' has invalid parameters: \(detail)."
+        }
+    }
+}
+
 enum CodexEventMapper {
-    static func map(method: String, params: JSONValue) -> CodexEvent? {
+    static func map(method: String, params: JSONValue) throws -> CodexEvent? {
         switch method {
         case "turn/started":
-            guard let id = params["turn"]?["id"]?.stringValue else { return nil }
+            try requireString("threadId", in: params, method: method)
+            guard let id = params["turn"]?.objectValue?["id"]?.stringValue else {
+                throw invalid(method, "turn.id must be a string")
+            }
             return .turnStarted(id)
 
         case "item/agentMessage/delta":
-            guard let delta = params["delta"]?.stringValue else { return nil }
+            for key in ["threadId", "turnId", "itemId"] {
+                try requireString(key, in: params, method: method)
+            }
+            guard let delta = params["delta"]?.stringValue else {
+                throw invalid(method, "delta must be a string")
+            }
             return .agentDelta(delta)
 
         case "item/started":
-            return params["item"].map(CodexEvent.itemStarted)
+            for key in ["threadId", "turnId"] {
+                try requireString(key, in: params, method: method)
+            }
+            guard params["startedAtMs"]?.int64Value != nil else {
+                throw invalid(method, "startedAtMs must be an exact 64-bit integer")
+            }
+            guard let item = params["item"], item.objectValue != nil else {
+                throw invalid(method, "item must be an object")
+            }
+            return .itemStarted(item)
 
         case "item/completed":
-            return params["item"].map(CodexEvent.itemCompleted)
+            for key in ["threadId", "turnId"] {
+                try requireString(key, in: params, method: method)
+            }
+            guard params["completedAtMs"]?.int64Value != nil else {
+                throw invalid(method, "completedAtMs must be an exact 64-bit integer")
+            }
+            guard let item = params["item"], item.objectValue != nil else {
+                throw invalid(method, "item must be an object")
+            }
+            return .itemCompleted(item)
 
         case "turn/completed":
+            try requireString("threadId", in: params, method: method)
             guard
-                let turn = params["turn"],
+                let turn = params["turn"], turn.objectValue != nil,
                 let id = turn["id"]?.stringValue,
                 let rawStatus = turn["status"]?.stringValue
-            else { return nil }
+            else { throw invalid(method, "turn.id and turn.status must be strings") }
             let message = turn["error"]?["message"]?.stringValue
-                ?? params["error"]?["message"]?.stringValue
             return .turnCompleted(
                 id: id,
                 status: TurnStatus(rawStatus),
@@ -99,20 +136,44 @@ enum CodexEventMapper {
             )
 
         case "error":
-            let message = params["error"]?["message"]?.stringValue
-                ?? params["message"]?.stringValue
-                ?? "Unknown Codex error"
+            for key in ["threadId", "turnId"] {
+                try requireString(key, in: params, method: method)
+            }
+            guard
+                let message = params["error"]?.objectValue?["message"]?.stringValue,
+                let willRetry = params["willRetry"]?.boolValue
+            else {
+                throw invalid(method, "error.message and willRetry are required")
+            }
             return .retryingError(
                 message: message,
-                willRetry: params["willRetry"]?.boolValue ?? false
+                willRetry: willRetry
             )
 
         case "serverRequest/resolved":
-            return .requestResolved(params["requestId"]?.rpcIDValue)
+            try requireString("threadId", in: params, method: method)
+            guard let id = params["requestId"]?.rpcIDValue else {
+                throw invalid(method, "requestId must be a string or exact 64-bit integer")
+            }
+            return .requestResolved(id)
 
         default:
             return nil
         }
+    }
+
+    private static func requireString(
+        _ key: String,
+        in params: JSONValue,
+        method: String
+    ) throws {
+        guard params.objectValue != nil, params[key]?.stringValue != nil else {
+            throw invalid(method, "\(key) must be a string")
+        }
+    }
+
+    private static func invalid(_ method: String, _ detail: String) -> CodexEventMappingError {
+        .invalidNotification(method: method, detail: detail)
     }
 }
 
@@ -120,7 +181,7 @@ extension JSONValue {
     var rpcIDValue: RPCID? {
         switch self {
         case let .string(value): .string(value)
-        case let .number(value) where value.rounded() == value: .integer(Int64(value))
+        case let .number(value): Int64(exactly: value).map(RPCID.integer)
         default: nil
         }
     }

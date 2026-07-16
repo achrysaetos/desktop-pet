@@ -95,8 +95,13 @@ extension JSONValue {
     }
 
     var integerValue: Int? {
-        guard case let .number(value) = self, value.rounded() == value else { return nil }
-        return Int(value)
+        guard case let .number(value) = self else { return nil }
+        return Int(exactly: value)
+    }
+
+    var int64Value: Int64? {
+        guard case let .number(value) = self else { return nil }
+        return Int64(exactly: value)
     }
 
     subscript(key: String) -> JSONValue? {

@@ -199,6 +199,7 @@ actor ProcessRPCTransport: RPCTransport {
     private var stdoutReader: Subprocess.Reader?
     private var stderrReader: Subprocess.Reader?
     private var stdoutFramer = JSONLineFramer()
+    private var stdoutFramingFailed = false
     private var stderrTail: BoundedDataTail
     private var generation = 0
 
@@ -237,6 +238,7 @@ actor ProcessRPCTransport: RPCTransport {
         generation += 1
         let activeGeneration = generation
         stdoutFramer = JSONLineFramer()
+        stdoutFramingFailed = false
         stderrTail = BoundedDataTail(limit: stderrTail.limit)
 
         let child = Process()
@@ -249,7 +251,8 @@ actor ProcessRPCTransport: RPCTransport {
         let environment = try await environmentProvider()
         try Task.checkCancellation()
         guard activeGeneration == generation else { throw CancellationError() }
-        eventDelivery = TransportEventDelivery(handler: eventHandler)
+        let delivery = TransportEventDelivery(handler: eventHandler)
+        eventDelivery = delivery
         child.environment = environment
         child.standardInput = stdinPipe
         child.standardOutput = stdoutPipe
@@ -280,14 +283,16 @@ actor ProcessRPCTransport: RPCTransport {
             throw error
         }
 
-        let delivery = eventDelivery
         stdoutReader = Subprocess.startReader(
             handle: stdoutPipe.fileHandleForReading,
             onData: { [weak self] data in
                 await self?.consumeStdout(data, generation: activeGeneration)
             },
-            onFinish: {
-                await delivery?.stdoutDidFinish()
+            onFinish: { [weak self] in
+                await self?.finishStdout(
+                    generation: activeGeneration,
+                    delivery: delivery
+                )
             }
         )
         stderrReader = Subprocess.startReader(
@@ -323,14 +328,38 @@ actor ProcessRPCTransport: RPCTransport {
     }
 
     private func consumeStdout(_ data: Data, generation: Int) async {
-        guard generation == self.generation else { return }
-        for line in stdoutFramer.append(data) {
+        guard generation == self.generation, !stdoutFramingFailed else { return }
+        let frames: [Data]
+        do {
+            frames = try stdoutFramer.append(data)
+        } catch {
+            stdoutFramingFailed = true
+            await eventDelivery?.deliver(.failed(Self.framingFailureMessage(error)))
+            return
+        }
+        for frame in frames {
             guard
                 generation == self.generation,
                 let delivery = eventDelivery
             else { return }
-            await delivery.deliver(.line(Data(line.utf8)))
+            await delivery.deliver(.line(frame))
         }
+    }
+
+    private func finishStdout(
+        generation: Int,
+        delivery: TransportEventDelivery
+    ) async {
+        guard generation == self.generation else { return }
+        if !stdoutFramingFailed {
+            do {
+                try stdoutFramer.finish()
+            } catch {
+                stdoutFramingFailed = true
+                await delivery.deliver(.failed(Self.framingFailureMessage(error)))
+            }
+        }
+        await delivery.stdoutDidFinish()
     }
 
     private func consumeStderr(_ data: Data, generation: Int) {
@@ -363,6 +392,10 @@ actor ProcessRPCTransport: RPCTransport {
         stderrReader = nil
         process = nil
         eventDelivery = nil
+    }
+
+    private static func framingFailureMessage(_ error: any Error) -> String {
+        "Invalid JSONL from codex app-server: \(error.localizedDescription)"
     }
 }
 

@@ -225,6 +225,30 @@ final class PetSessionTests: XCTestCase {
             ]
         )
     }
+
+    func testCommandApprovalDisplaysActionsWhenCommandIsAbsent() {
+        let session = PetSession(
+            serviceFactory: { FakeCodexService() },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp/project"
+        )
+        let request = PendingServerRequest(
+            id: .integer(3),
+            method: "item/commandExecution/requestApproval",
+            params: .object([
+                "commandActions": .array([
+                    .object([
+                        "type": .string("read"),
+                        "command": .string("cat README.md"),
+                    ]),
+                ]),
+            ])
+        )
+
+        let details = session.approvalDetails(for: request)
+        XCTAssertEqual(details.map(\.label), ["Command actions"])
+        XCTAssertTrue(details[0].value.contains("cat README.md"))
+    }
 }
 
 private actor FakeCodexService: CodexServing {

@@ -41,7 +41,7 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertNil(info.warning)
     }
 
-    func testResumeFailureFallsBackToStartAndReturnsEffectiveConfiguration() async throws {
+    func testInvalidResumeRequestFallsBackToStartAndReturnsEffectiveConfiguration() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
@@ -70,7 +70,7 @@ final class CodexAppServerTests: XCTestCase {
         await transport.receive(
             try RPCWireEncoder.failure(
                 id: resumeID,
-                error: RPCError(code: -32000, message: "not found", data: nil)
+                error: RPCError(code: -32600, message: "invalid resume request", data: nil)
             )
         )
 
@@ -94,6 +94,72 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(info.model, "gpt-5-codex")
         XCTAssertEqual(info.sandbox, "workspace-write")
         XCTAssertEqual(info.approvalPolicy, "on-request")
+    }
+
+    func testResumeDoesNotFallBackForOtherServerErrors() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .milliseconds(50)
+        )
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let resume = Task {
+            try await server.startOrResumeThread(
+                cwd: "/tmp/project",
+                savedThreadId: "unavailable-thread"
+            )
+        }
+        let resumeValue = await outgoing.next()
+        let resumeData = try XCTUnwrap(resumeValue)
+        guard case let .request(resumeID, method, _) = try RPCMessageCodec.decode(resumeData) else {
+            return XCTFail("Expected thread/resume request")
+        }
+        XCTAssertEqual(method, "thread/resume")
+        await transport.receive(
+            try RPCWireEncoder.failure(
+                id: resumeID,
+                error: RPCError(code: -32000, message: "backend unavailable", data: nil)
+            )
+        )
+
+        do {
+            _ = try await resume.value
+            XCTFail("Expected resume error")
+        } catch let error as RPCError {
+            XCTAssertEqual(error.code, -32000)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        await server.disconnect()
+    }
+
+    func testResumeTimeoutIsPropagatedWithoutFallback() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .milliseconds(50)
+        )
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let resume = Task {
+            try await server.startOrResumeThread(
+                cwd: "/tmp/project",
+                savedThreadId: "slow-thread"
+            )
+        }
+        _ = await outgoing.next()
+
+        do {
+            _ = try await resume.value
+            XCTFail("Expected resume timeout")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(error, .requestTimedOut("thread/resume"))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
     }
 
     func testResponsesAreCorrelatedWhenTheyArriveOutOfOrder() async throws {
@@ -169,6 +235,67 @@ final class CodexAppServerTests: XCTestCase {
                 "Unsupported app-server request 'future/request' from Codex 0.144.4."
             )
         )
+    }
+
+    func testInvalidKnownServerRequestGetsInvalidParamsWithoutCreatingCard() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
+
+        await transport.receive(
+            try RPCWireEncoder.request(
+                id: .string("invalid-approval"),
+                method: "item/commandExecution/requestApproval",
+                params: .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("item"),
+                    "startedAtMs": .number(1),
+                    "cwd": .string("/tmp"),
+                    "reason": .string("No command context"),
+                ])
+            )
+        )
+
+        let failureValue = await outgoing.next()
+        let failureData = try XCTUnwrap(failureValue)
+        guard case let .failure(id, error) = try RPCMessageCodec.decode(failureData) else {
+            return XCTFail("Expected invalid-params response")
+        }
+        XCTAssertEqual(id, .string("invalid-approval"))
+        XCTAssertEqual(error.code, -32602)
+        guard case let .compatibilityError(message) = await events.next() else {
+            return XCTFail("Expected compatibility error instead of a request card")
+        }
+        XCTAssertTrue(message.contains("item/commandExecution/requestApproval"))
+
+        await transport.receive(
+            try RPCWireEncoder.request(
+                id: .string("valid-approval"),
+                method: "item/commandExecution/requestApproval",
+                params: .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("item"),
+                    "startedAtMs": .number(2),
+                    "command": .string("git status"),
+                    "cwd": .string("/tmp"),
+                ])
+            )
+        )
+        guard case let .pendingRequest(request) = await events.next() else {
+            return XCTFail("Expected connection to remain usable")
+        }
+        XCTAssertEqual(request.id, .string("valid-approval"))
+        await server.disconnect()
     }
 
     func testChildExitFailsPendingRequestAndPublishesDisconnected() async throws {
@@ -316,6 +443,40 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertTrue(message.contains("Malformed app-server message"))
     }
 
+    func testMalformedKnownNotificationDisconnectsWhileUnknownNotificationIsIgnored() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
+
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "future/notification",
+                params: .object(["ignored": .bool(true)])
+            )
+        )
+        let ignoredEvents = await events.values
+        XCTAssertTrue(ignoredEvents.isEmpty)
+
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "turn/started",
+                params: .object([:])
+            )
+        )
+        guard case let .disconnected(message) = await events.next() else {
+            return XCTFail("Expected malformed known notification to disconnect")
+        }
+        XCTAssertTrue(message.contains("Malformed app-server message"))
+    }
+
     func testEventsAreIgnoredOnceShutdownBegins() async throws {
         let stopGate = AsyncStopGate()
         let transport = TestRPCTransport(stopGate: stopGate)
@@ -362,7 +523,12 @@ final class CodexAppServerTests: XCTestCase {
             await transport.receive(
                 try RPCWireEncoder.notification(
                     method: "item/agentMessage/delta",
-                    params: .object(["delta": .string("\(index)")])
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("item"),
+                        "delta": .string("\(index)"),
+                    ])
                 )
             )
         }

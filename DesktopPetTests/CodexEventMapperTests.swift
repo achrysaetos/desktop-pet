@@ -2,28 +2,37 @@ import XCTest
 @testable import DesktopPet
 
 final class CodexEventMapperTests: XCTestCase {
-    func testMapsAgentDeltaAndTurnStart() {
+    func testMapsAgentDeltaAndTurnStart() throws {
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
                 method: "item/agentMessage/delta",
-                params: .object(["delta": .string("Hello")])
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
+                    "itemId": .string("item-1"),
+                    "delta": .string("Hello"),
+                ])
             ),
             .agentDelta("Hello")
         )
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
                 method: "turn/started",
-                params: .object(["turn": .object(["id": .string("turn-7")])])
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turn": .object(["id": .string("turn-7")]),
+                ])
             ),
             .turnStarted("turn-7")
         )
     }
 
-    func testTurnCompletedStatusIsAuthoritative() {
+    func testTurnCompletedStatusIsAuthoritative() throws {
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
                 method: "turn/completed",
                 params: .object([
+                    "threadId": .string("thread-1"),
                     "turn": .object([
                         "id": .string("turn-7"),
                         "status": .string("interrupted"),
@@ -34,9 +43,10 @@ final class CodexEventMapperTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
                 method: "turn/completed",
                 params: .object([
+                    "threadId": .string("thread-1"),
                     "turn": .object([
                         "id": .string("turn-8"),
                         "status": .string("failed"),
@@ -48,9 +58,10 @@ final class CodexEventMapperTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
                 method: "turn/completed",
                 params: .object([
+                    "threadId": .string("thread-1"),
                     "turn": .object([
                         "id": .string("turn-9"),
                         "status": .string("completed"),
@@ -61,29 +72,102 @@ final class CodexEventMapperTests: XCTestCase {
         )
     }
 
-    func testRetryingErrorAndResolvedRequestAreMapped() {
+    func testMapsValidItemLifecycleNotifications() throws {
+        let item: JSONValue = .object([
+            "id": .string("item-1"),
+            "type": .string("agentMessage"),
+            "text": .string("Hello"),
+        ])
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
+                method: "item/started",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
+                    "startedAtMs": .number(1),
+                    "item": item,
+                ])
+            ),
+            .itemStarted(item)
+        )
+        XCTAssertEqual(
+            try CodexEventMapper.map(
+                method: "item/completed",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
+                    "completedAtMs": .number(2),
+                    "item": item,
+                ])
+            ),
+            .itemCompleted(item)
+        )
+    }
+
+    func testRetryingErrorAndResolvedRequestAreMapped() throws {
+        XCTAssertEqual(
+            try CodexEventMapper.map(
                 method: "error",
                 params: .object([
                     "error": .object(["message": .string("temporary failure")]),
                     "willRetry": .bool(true),
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
                 ])
             ),
             .retryingError(message: "temporary failure", willRetry: true)
         )
         XCTAssertEqual(
-            CodexEventMapper.map(
+            try CodexEventMapper.map(
                 method: "serverRequest/resolved",
-                params: .object(["requestId": .string("approval-1")])
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "requestId": .string("approval-1"),
+                ])
             ),
             .requestResolved(.string("approval-1"))
         )
     }
 
-    func testUnknownNotificationIsIgnored() {
+    func testMalformedKnownNotificationsThrow() {
+        let malformed: [(String, JSONValue)] = [
+            ("turn/started", .object(["turn": .object(["id": .string("turn")])])),
+            ("item/agentMessage/delta", .object(["delta": .string("text")])),
+            ("item/started", .object(["item": .object(["id": .string("item")])])),
+            ("item/completed", .object(["item": .object(["id": .string("item")])])),
+            (
+                "turn/completed",
+                .object([
+                    "turn": .object([
+                        "id": .string("turn"),
+                        "status": .string("completed"),
+                    ]),
+                ])
+            ),
+            (
+                "error",
+                .object([
+                    "error": .object(["message": .string("failure")]),
+                    "willRetry": .bool(false),
+                ])
+            ),
+            (
+                "serverRequest/resolved",
+                .object([
+                    "threadId": .string("thread"),
+                    "requestId": .number(Double(Int64.max)),
+                ])
+            ),
+        ]
+
+        for (method, params) in malformed {
+            XCTAssertThrowsError(try CodexEventMapper.map(method: method, params: params))
+        }
+    }
+
+    func testUnknownNotificationIsIgnored() throws {
         XCTAssertNil(
-            CodexEventMapper.map(method: "future/event", params: .object(["new": .bool(true)]))
+            try CodexEventMapper.map(method: "future/event", params: .object(["new": .bool(true)]))
         )
     }
 }
