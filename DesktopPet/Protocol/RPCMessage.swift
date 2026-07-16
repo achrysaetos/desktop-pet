@@ -186,6 +186,23 @@ struct PendingServerRequest: Identifiable, Equatable, Sendable {
     let method: String
     let params: JSONValue
 
+    var threadID: String? { params["threadId"]?.stringValue }
+    var turnID: String? { params["turnId"]?.stringValue }
+
+    var isApproval: Bool {
+        switch kind {
+        case .commandApproval, .fileApproval, .permissionApproval: true
+        case .userInput, .mcpElicitation, .unsupported: false
+        }
+    }
+
+    var isInput: Bool {
+        switch kind {
+        case .userInput, .mcpElicitation: true
+        case .commandApproval, .fileApproval, .permissionApproval, .unsupported: false
+        }
+    }
+
     var kind: Kind {
         switch method {
         case "item/commandExecution/requestApproval": .commandApproval

@@ -40,13 +40,18 @@ struct PetRootView: View {
                     }
                 Circle()
                     .fill(statusColor)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 19, height: 19)
+                    .overlay {
+                        Image(systemName: statusIcon)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
                     .overlay(Circle().stroke(.white, lineWidth: 2))
             }
         }
         .buttonStyle(.plain)
-        .help("Open Desktop Pet")
-        .accessibilityLabel("Open Desktop Pet")
+        .help("Open Desktop Pet — \(statusText)")
+        .accessibilityLabel("Desktop Pet, \(statusText)")
     }
 
     private var expandedView: some View {
@@ -157,11 +162,20 @@ struct PetRootView: View {
                         Image(systemName: "pawprint.fill")
                             .foregroundStyle(.white)
                     }
-                Circle().fill(statusColor).frame(width: 9, height: 9)
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 13, height: 13)
+                    .overlay {
+                        Image(systemName: statusIcon)
+                            .font(.system(size: 6, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text("Desktop Pet").font(.headline)
-                Text(statusText).font(.caption).foregroundStyle(.secondary)
+                Label(statusText, systemImage: statusIcon)
+                    .font(.caption)
+                    .foregroundStyle(statusColor)
             }
             Spacer()
             Button {
@@ -384,20 +398,44 @@ struct PetRootView: View {
     }
 
     private var statusColor: Color {
-        switch session.connectionState {
-        case .connected: session.isTurnActive ? .blue : .green
+        switch session.healthState {
+        case .offline, .unknown: .gray
         case .connecting: .yellow
-        case .failed: .red
-        case .disconnected: .gray
+        case .needsFolder, .needsApproval: .orange
+        case .ready: .green
+        case .working: .blue
+        case .needsInput: .purple
+        case .needsAttention, .error: .red
         }
     }
 
     private var statusText: String {
-        switch session.connectionState {
-        case .connected: session.isTurnActive ? "Codex is working" : "Connected"
+        switch session.healthState {
+        case .offline: "Offline"
         case .connecting: "Connecting…"
-        case let .failed(message): "Failed: \(message)"
-        case .disconnected: "Disconnected"
+        case .needsFolder: "Choose a folder"
+        case .ready: "Ready"
+        case .working: "Working"
+        case .needsApproval: "Needs approval"
+        case .needsInput: "Needs input"
+        case .needsAttention: "Needs attention"
+        case .unknown: "Unknown"
+        case let .error(message): "Error: \(message)"
+        }
+    }
+
+    private var statusIcon: String {
+        switch session.healthState {
+        case .offline: "wifi.slash"
+        case .connecting: "arrow.triangle.2.circlepath"
+        case .needsFolder: "folder.badge.questionmark"
+        case .ready: "checkmark.circle.fill"
+        case .working: "sparkles"
+        case .needsApproval: "exclamationmark.shield.fill"
+        case .needsInput: "questionmark.bubble.fill"
+        case .needsAttention: "exclamationmark.bubble.fill"
+        case .unknown: "questionmark.circle.fill"
+        case .error: "xmark.octagon.fill"
         }
     }
 }

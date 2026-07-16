@@ -6,19 +6,30 @@ struct PendingRequestCard: View {
     let request: PendingServerRequest
 
     var body: some View {
-        Group {
-            switch request.kind {
-            case .commandApproval, .fileApproval:
-                ApprovalRequestCard(session: session, request: request)
-            case .permissionApproval:
-                PermissionRequestCard(session: session, request: request)
-            case .userInput:
-                UserInputRequestCard(session: session, request: request)
-            case .mcpElicitation:
-                MCPRequestCard(session: session, request: request)
-            case .unsupported:
-                EmptyView()
+        VStack(alignment: .leading, spacing: 8) {
+            if isResponding {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Resolving…")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
             }
+            Group {
+                switch request.kind {
+                case .commandApproval, .fileApproval:
+                    ApprovalRequestCard(session: session, request: request)
+                case .permissionApproval:
+                    PermissionRequestCard(session: session, request: request)
+                case .userInput:
+                    UserInputRequestCard(session: session, request: request)
+                case .mcpElicitation:
+                    MCPRequestCard(session: session, request: request)
+                case .unsupported:
+                    EmptyView()
+                }
+            }
+            .disabled(isResponding)
         }
         .padding(12)
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
@@ -26,6 +37,10 @@ struct PendingRequestCard: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.orange.opacity(0.4), lineWidth: 1)
         }
+    }
+
+    private var isResponding: Bool {
+        session.respondingRequestIDs.contains(request.id)
     }
 }
 

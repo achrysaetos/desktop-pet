@@ -3,6 +3,57 @@ import XCTest
 
 @MainActor
 final class PetSessionTests: XCTestCase {
+    func testHealthStatePrecedenceTable() {
+        struct HealthCase {
+            let name: String
+            let connection: PetConnectionState
+            let isSwitching: Bool
+            let isStartingTurn: Bool
+            let hasFolder: Bool
+            let threadStatus: ThreadRuntimeStatus?
+            let hasApproval: Bool
+            let hasInput: Bool
+            let operationalError: String?
+            let expected: PetHealthState
+        }
+
+        let cases = [
+            HealthCase(name: "bridge error", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .idle, hasApproval: true, hasInput: true, operationalError: "Protocol failed", expected: .error("Protocol failed")),
+            HealthCase(name: "connection error", connection: .failed("Launch failed"), isSwitching: false, isStartingTurn: false, hasFolder: false, threadStatus: nil, hasApproval: false, hasInput: false, operationalError: nil, expected: .error("Launch failed")),
+            HealthCase(name: "thread error", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .systemError, hasApproval: false, hasInput: false, operationalError: nil, expected: .error("Codex reported a system error.")),
+            HealthCase(name: "offline", connection: .disconnected, isSwitching: true, isStartingTurn: true, hasFolder: true, threadStatus: .active, hasApproval: true, hasInput: true, operationalError: nil, expected: .offline),
+            HealthCase(name: "connecting", connection: .connecting, isSwitching: false, isStartingTurn: false, hasFolder: false, threadStatus: nil, hasApproval: false, hasInput: false, operationalError: nil, expected: .connecting),
+            HealthCase(name: "switching", connection: .connected, isSwitching: true, isStartingTurn: false, hasFolder: true, threadStatus: .idle, hasApproval: false, hasInput: false, operationalError: nil, expected: .connecting),
+            HealthCase(name: "starting turn", connection: .connected, isSwitching: false, isStartingTurn: true, hasFolder: true, threadStatus: .idle, hasApproval: false, hasInput: false, operationalError: nil, expected: .connecting),
+            HealthCase(name: "needs folder", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: false, threadStatus: nil, hasApproval: false, hasInput: false, operationalError: nil, expected: .needsFolder),
+            HealthCase(name: "needs thread", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: nil, hasApproval: false, hasInput: false, operationalError: nil, expected: .needsFolder),
+            HealthCase(name: "attention", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .active, hasApproval: true, hasInput: true, operationalError: nil, expected: .needsAttention),
+            HealthCase(name: "approval", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .active, hasApproval: true, hasInput: false, operationalError: nil, expected: .needsApproval),
+            HealthCase(name: "input", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .active, hasApproval: false, hasInput: true, operationalError: nil, expected: .needsInput),
+            HealthCase(name: "working", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .active, hasApproval: false, hasInput: false, operationalError: nil, expected: .working),
+            HealthCase(name: "ready", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .idle, hasApproval: false, hasInput: false, operationalError: nil, expected: .ready),
+            HealthCase(name: "unknown future", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .unknown("future"), hasApproval: false, hasInput: false, operationalError: nil, expected: .unknown),
+            HealthCase(name: "not loaded", connection: .connected, isSwitching: false, isStartingTurn: false, hasFolder: true, threadStatus: .notLoaded, hasApproval: false, hasInput: false, operationalError: nil, expected: .unknown),
+        ]
+
+        for item in cases {
+            XCTAssertEqual(
+                PetSession.deriveHealthState(
+                    connectionState: item.connection,
+                    isSwitchingThread: item.isSwitching,
+                    isStartingTurn: item.isStartingTurn,
+                    hasFolder: item.hasFolder,
+                    threadStatus: item.threadStatus,
+                    hasActionableApproval: item.hasApproval,
+                    hasActionableInput: item.hasInput,
+                    operationalError: item.operationalError
+                ),
+                item.expected,
+                item.name
+            )
+        }
+    }
+
     func testConnectNormalizesSavedFolderResumesThreadAndRefreshesDiscovery() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -355,6 +406,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(session.composerText.isEmpty)
         XCTAssertEqual(session.petOwnedTurnID, "turn-1")
         XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.healthState, .working)
     }
 
     func testDuplicateTurnSubmissionIsSuppressed() async {
@@ -489,18 +541,21 @@ final class PetSessionTests: XCTestCase {
         let approval = PendingServerRequest(
             id: .integer(7),
             method: "item/commandExecution/requestApproval",
-            params: .object(["command": .string("pwd")])
+            params: selectedRequestParams(["command": .string("pwd")])
         )
         session.receive(.pendingRequest(approval))
         XCTAssertEqual(session.pendingRequests, [approval])
 
         await session.answer(approval, with: .approval(.decline))
+        XCTAssertEqual(session.pendingRequests, [approval])
+        XCTAssertEqual(session.respondingRequestIDs, [approval.id])
+        session.receive(.requestResolved(threadId: "live-thread", requestId: approval.id))
         XCTAssertTrue(session.pendingRequests.isEmpty)
 
         let input = PendingServerRequest(
             id: .string("question-1"),
             method: "item/tool/requestUserInput",
-            params: .object([
+            params: selectedRequestParams([
                 "autoResolutionMs": .number(5),
                 "questions": .array([
                     .object([
@@ -523,6 +578,9 @@ final class PetSessionTests: XCTestCase {
             responses[1].result,
             ServerRequestAnswer.userInput(["choice": ["Recommended"]]).result
         )
+        XCTAssertEqual(session.pendingRequests, [input])
+        XCTAssertEqual(session.respondingRequestIDs, [input.id])
+        session.receive(.requestResolved(threadId: "live-thread", requestId: input.id))
         XCTAssertTrue(session.pendingRequests.isEmpty)
     }
 
@@ -534,13 +592,14 @@ final class PetSessionTests: XCTestCase {
         let request = PendingServerRequest(
             id: .integer(20),
             method: "item/commandExecution/requestApproval",
-            params: .object([:])
+            params: selectedRequestParams()
         )
         session.receive(.pendingRequest(request))
 
         let first = Task { await session.answer(request, with: .approval(.decline)) }
         await gate.waitUntilEntered()
-        XCTAssertTrue(session.pendingRequests.isEmpty)
+        XCTAssertEqual(session.pendingRequests, [request])
+        XCTAssertEqual(session.respondingRequestIDs, [request.id])
 
         await session.answer(request, with: .approval(.cancel))
         let responsesWhileBlocked = await service.responses
@@ -559,7 +618,7 @@ final class PetSessionTests: XCTestCase {
         let request = PendingServerRequest(
             id: .integer(21),
             method: "item/commandExecution/requestApproval",
-            params: .object([:])
+            params: selectedRequestParams()
         )
         session.receive(.pendingRequest(request))
 
@@ -569,7 +628,7 @@ final class PetSessionTests: XCTestCase {
 
         let responsesBeforeResolution = await service.responses
         XCTAssertEqual(responsesBeforeResolution.count, 1)
-        XCTAssertTrue(session.pendingRequests.isEmpty)
+        XCTAssertEqual(session.pendingRequests, [request])
 
         session.receive(.requestResolved(threadId: "live-thread", requestId: request.id))
         session.receive(.pendingRequest(request))
@@ -587,7 +646,7 @@ final class PetSessionTests: XCTestCase {
         let request = PendingServerRequest(
             id: .string("timed-question"),
             method: "item/tool/requestUserInput",
-            params: .object([
+            params: selectedRequestParams([
                 "autoResolutionMs": .number(1),
                 "questions": .array([
                     .object([
@@ -619,7 +678,7 @@ final class PetSessionTests: XCTestCase {
             PendingServerRequest(
                 id: .integer(Int64(30 + index)),
                 method: "item/commandExecution/requestApproval",
-                params: .object([:])
+                params: selectedRequestParams()
             )
         }
         for request in requests { session.receive(.pendingRequest(request)) }
@@ -628,17 +687,20 @@ final class PetSessionTests: XCTestCase {
             await session.answer(requests[1], with: .approval(.decline))
         }
         await gate.waitUntilEntered()
-        XCTAssertEqual(session.pendingRequests, [requests[0], requests[2]])
+        XCTAssertEqual(session.pendingRequests, requests)
+        XCTAssertEqual(session.respondingRequestIDs, [requests[1].id])
 
         await gate.open()
         await response.value
         XCTAssertEqual(session.pendingRequests, requests)
+        XCTAssertTrue(session.respondingRequestIDs.isEmpty)
         XCTAssertEqual(session.lastError, "Response failed.")
 
         await session.answer(requests[1], with: .approval(.cancel))
         let responses = await service.responses
         XCTAssertEqual(responses.count, 2)
-        XCTAssertEqual(session.pendingRequests, [requests[0], requests[2]])
+        XCTAssertEqual(session.pendingRequests, requests)
+        XCTAssertEqual(session.respondingRequestIDs, [requests[1].id])
     }
 
     func testFailedManualResponseDoesNotRestartAutoResolutionTimer() async throws {
@@ -649,7 +711,7 @@ final class PetSessionTests: XCTestCase {
         let request = PendingServerRequest(
             id: .string("failed-timed-question"),
             method: "item/tool/requestUserInput",
-            params: .object([
+            params: selectedRequestParams([
                 "autoResolutionMs": .number(50),
                 "questions": .array([]),
             ])
@@ -665,6 +727,7 @@ final class PetSessionTests: XCTestCase {
         let responses = await service.responses
         XCTAssertEqual(responses.count, 1)
         XCTAssertEqual(session.pendingRequests, [request])
+        XCTAssertTrue(session.respondingRequestIDs.isEmpty)
     }
 
     func testResolvedDuringFailedResponseDoesNotRestoreCardAndClearsClaim() async {
@@ -675,13 +738,14 @@ final class PetSessionTests: XCTestCase {
         let request = PendingServerRequest(
             id: .integer(40),
             method: "item/commandExecution/requestApproval",
-            params: .object([:])
+            params: selectedRequestParams()
         )
         session.receive(.pendingRequest(request))
 
         let response = Task { await session.answer(request, with: .approval(.decline)) }
         await gate.waitUntilEntered()
-        XCTAssertTrue(session.pendingRequests.isEmpty)
+        XCTAssertEqual(session.pendingRequests, [request])
+        XCTAssertEqual(session.respondingRequestIDs, [request.id])
         session.receive(.requestResolved(threadId: "live-thread", requestId: request.id))
         await gate.open()
         await response.value
@@ -691,7 +755,135 @@ final class PetSessionTests: XCTestCase {
         await session.answer(request, with: .approval(.cancel))
         let responses = await service.responses
         XCTAssertEqual(responses.count, 2)
+        XCTAssertEqual(session.pendingRequests, [request])
+        XCTAssertEqual(session.respondingRequestIDs, [request.id])
+    }
+
+    func testPendingRequestIdentityAndResolutionAreFilteredBySelectedThread() async {
+        let session = makeConnectedSession(service: FakeCodexService())
+        await session.connect()
+        let foreign = PendingServerRequest(
+            id: .integer(80),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams(threadID: "foreign-thread")
+        )
+        let selected = PendingServerRequest(
+            id: .integer(81),
+            method: "item/tool/requestUserInput",
+            params: selectedRequestParams(["questions": .array([])])
+        )
+
+        session.receive(.pendingRequest(foreign))
+        session.receive(.pendingRequest(selected))
+        XCTAssertEqual(session.pendingRequests, [selected])
+        XCTAssertEqual(session.healthState, .needsInput)
+
+        session.receive(.requestResolved(threadId: "foreign-thread", requestId: selected.id))
+        XCTAssertEqual(session.pendingRequests, [selected])
+        session.receive(.requestResolved(threadId: "live-thread", requestId: selected.id))
         XCTAssertTrue(session.pendingRequests.isEmpty)
+    }
+
+    func testRespondingRequestStaysVisibleUntilResolutionAndIsNotActionable() async {
+        let gate = ResponseGate()
+        let service = FakeCodexService(firstResponseGate: gate)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        let approval = PendingServerRequest(
+            id: .integer(82),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams()
+        )
+        let input = PendingServerRequest(
+            id: .integer(83),
+            method: "mcpServer/elicitation/request",
+            params: selectedRequestParams()
+        )
+        session.receive(.pendingRequest(approval))
+        session.receive(.pendingRequest(input))
+        XCTAssertEqual(session.healthState, .needsAttention)
+
+        let response = Task { await session.answer(approval, with: .approval(.decline)) }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(session.pendingRequests, [approval, input])
+        XCTAssertEqual(session.respondingRequestIDs, [approval.id])
+        XCTAssertEqual(session.healthState, .needsInput)
+
+        await gate.open()
+        await response.value
+        XCTAssertEqual(session.pendingRequests, [approval, input])
+        XCTAssertEqual(session.respondingRequestIDs, [approval.id])
+        session.receive(.requestResolved(threadId: "live-thread", requestId: approval.id))
+        XCTAssertEqual(session.pendingRequests, [input])
+        XCTAssertTrue(session.respondingRequestIDs.isEmpty)
+    }
+
+    func testDisconnectDefensivelyClearsPendingAndRespondingRequests() async {
+        let gate = ResponseGate()
+        let service = FakeCodexService(firstResponseGate: gate)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        let request = PendingServerRequest(
+            id: .integer(84),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams()
+        )
+        session.receive(.pendingRequest(request))
+        let response = Task { await session.answer(request, with: .approval(.decline)) }
+        await gate.waitUntilEntered()
+
+        session.receive(.disconnected("child exited"))
+        XCTAssertTrue(session.pendingRequests.isEmpty)
+        XCTAssertTrue(session.respondingRequestIDs.isEmpty)
+        XCTAssertEqual(session.healthState, .offline)
+        XCTAssertNil(session.threadInfo)
+        XCTAssertNil(session.effectiveModel)
+        XCTAssertNil(session.effectiveReviewer)
+
+        await gate.open()
+        await response.value
+    }
+
+    func testTurnCompletionAndThreadReplacementClearRequestLifecycle() async {
+        let completionService = FakeCodexService()
+        let completionSession = makeConnectedSession(service: completionService)
+        await completionSession.connect()
+        completionSession.composerText = "Start"
+        await completionSession.send()
+        let turnRequest = PendingServerRequest(
+            id: .integer(85),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams()
+        )
+        completionSession.receive(.pendingRequest(turnRequest))
+        await completionSession.answer(turnRequest, with: .approval(.decline))
+        completionSession.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .interrupted,
+                message: nil
+            )
+        )
+        XCTAssertTrue(completionSession.pendingRequests.isEmpty)
+        XCTAssertTrue(completionSession.respondingRequestIDs.isEmpty)
+
+        let replacementService = FakeCodexService(
+            startedThreadIDs: ["live-thread", "replacement-thread"]
+        )
+        let replacementSession = makeConnectedSession(service: replacementService)
+        await replacementSession.connect()
+        let replacementRequest = PendingServerRequest(
+            id: .integer(86),
+            method: "item/tool/requestUserInput",
+            params: selectedRequestParams(["questions": .array([])])
+        )
+        replacementSession.receive(.pendingRequest(replacementRequest))
+        await replacementSession.answer(replacementRequest, with: .userInput([:]))
+        await replacementSession.newTask()
+        XCTAssertEqual(replacementSession.threadInfo?.id, "replacement-thread")
+        XCTAssertTrue(replacementSession.pendingRequests.isEmpty)
+        XCTAssertTrue(replacementSession.respondingRequestIDs.isEmpty)
     }
 
     func testResponseTextCapPreservesUTF8BoundaryAndMarksOnce() async {
@@ -763,12 +955,12 @@ final class PetSessionTests: XCTestCase {
         let command = PendingServerRequest(
             id: .integer(1),
             method: "item/commandExecution/requestApproval",
-            params: .object([:])
+            params: selectedRequestParams()
         )
         let file = PendingServerRequest(
             id: .integer(2),
             method: "item/fileChange/requestApproval",
-            params: .object([:])
+            params: selectedRequestParams()
         )
 
         session.receive(.pendingRequest(command))
@@ -1013,6 +1205,15 @@ final class PetSessionTests: XCTestCase {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private func selectedRequestParams(
+        _ fields: [String: JSONValue] = [:],
+        threadID: String = "live-thread"
+    ) -> JSONValue {
+        var fields = fields
+        fields["threadId"] = .string(threadID)
+        return .object(fields)
     }
 
     private func fileApproval(id: Int64, itemID: String) -> PendingServerRequest {

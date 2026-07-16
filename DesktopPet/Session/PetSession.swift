@@ -90,7 +90,9 @@ final class PetSession: ObservableObject {
     @Published private(set) var responseText = ""
     @Published private(set) var toolActivity: [ToolActivity] = []
     @Published private(set) var pendingRequests: [PendingServerRequest] = []
+    @Published private(set) var respondingRequestIDs: Set<RPCID> = []
     @Published private(set) var lastError: String?
+    @Published private(set) var operationalError: String?
     @Published private(set) var turnStatus: TurnStatus?
     @Published private(set) var isCollapsed: Bool
 
@@ -99,7 +101,6 @@ final class PetSession: ObservableObject {
 
     private var service: (any CodexServing)?
     private var autoResolutionTasks: [RPCID: Task<Void, Never>] = [:]
-    private var respondingRequestIDs: Set<RPCID> = []
     private var responseTextByteCount = 0
     private var responseWasTruncated = false
     private var fileChangeContexts: [String: FileChangeDisplayContext] = [:]
@@ -131,7 +132,9 @@ final class PetSession: ObservableObject {
     func connect() async {
         guard connectionState != .connecting else { return }
         connectionState = .connecting
+        connectionInfo = nil
         lastError = nil
+        operationalError = nil
         discoveryWarning = nil
         recentThreads = []
         modelOptions = []
@@ -191,6 +194,11 @@ final class PetSession: ObservableObject {
         } catch {
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
+            connectionInfo = nil
+            threadInfo = nil
+            effectiveModel = nil
+            effectiveReviewer = nil
+            pendingOverrides = .inherited
             await newService.disconnect()
             service = nil
         }
@@ -213,6 +221,11 @@ final class PetSession: ObservableObject {
         }
         service = nil
         connectionState = .disconnected
+        connectionInfo = nil
+        threadInfo = nil
+        effectiveModel = nil
+        effectiveReviewer = nil
+        pendingOverrides = .inherited
         isTurnActive = false
         activeTurnID = nil
         petOwnedTurnID = nil
@@ -238,6 +251,7 @@ final class PetSession: ObservableObject {
         toolActivity = []
         turnStatus = nil
         lastError = nil
+        operationalError = nil
         isSubmittingInput = true
         defer { isSubmittingInput = false }
 
@@ -277,6 +291,7 @@ final class PetSession: ObservableObject {
         composerText = ""
         isSubmittingInput = true
         lastError = nil
+        operationalError = nil
         defer { isSubmittingInput = false }
 
         do {
@@ -330,6 +345,58 @@ final class PetSession: ObservableObject {
         isTurnActive && petOwnedTurnID != nil
     }
 
+    var healthState: PetHealthState {
+        let actionableRequests = pendingRequests.filter {
+            !respondingRequestIDs.contains($0.id)
+        }
+        return Self.deriveHealthState(
+            connectionState: connectionState,
+            isSwitchingThread: isSwitchingThread,
+            isStartingTurn: isSubmittingInput && !isTurnActive,
+            hasFolder: selectedFolderPath != nil,
+            threadStatus: isTurnActive ? .active : threadInfo?.runtimeStatus,
+            hasActionableApproval: actionableRequests.contains(where: \.isApproval),
+            hasActionableInput: actionableRequests.contains(where: \.isInput),
+            operationalError: operationalError
+        )
+    }
+
+    static func deriveHealthState(
+        connectionState: PetConnectionState,
+        isSwitchingThread: Bool,
+        isStartingTurn: Bool,
+        hasFolder: Bool,
+        threadStatus: ThreadRuntimeStatus?,
+        hasActionableApproval: Bool,
+        hasActionableInput: Bool,
+        operationalError: String?
+    ) -> PetHealthState {
+        if let operationalError { return .error(operationalError) }
+        if case let .failed(message) = connectionState { return .error(message) }
+        if threadStatus == .systemError {
+            return .error("Codex reported a system error.")
+        }
+        if connectionState == .disconnected { return .offline }
+        if
+            connectionState == .connecting
+                || isSwitchingThread
+                || isStartingTurn
+        {
+            return .connecting
+        }
+        guard connectionState == .connected else { return .unknown }
+        guard hasFolder, let threadStatus else { return .needsFolder }
+        if hasActionableApproval && hasActionableInput { return .needsAttention }
+        if hasActionableApproval { return .needsApproval }
+        if hasActionableInput { return .needsInput }
+        switch threadStatus {
+        case .active: return .working
+        case .idle: return .ready
+        case .notLoaded, .unknown: return .unknown
+        case .systemError: return .error("Codex reported a system error.")
+        }
+    }
+
     func newTask() async {
         guard
             connectionState == .connected,
@@ -375,12 +442,11 @@ final class PetSession: ObservableObject {
             connectionState == .connected,
             let service,
             !respondingRequestIDs.contains(request.id),
-            let index = pendingRequests.firstIndex(of: request)
+            pendingRequests.contains(request)
         else { return }
 
         respondingRequestIDs.insert(request.id)
         autoResolutionTasks.removeValue(forKey: request.id)?.cancel()
-        pendingRequests.remove(at: index)
 
         do {
             try await service.respond(requestId: request.id, result: answer.result)
@@ -388,8 +454,6 @@ final class PetSession: ObservableObject {
             guard respondingRequestIDs.remove(request.id) != nil else { return }
             guard connectionState == .connected, self.service != nil else { return }
             lastError = error.localizedDescription
-            guard !pendingRequests.contains(where: { $0.id == request.id }) else { return }
-            pendingRequests.insert(request, at: min(index, pendingRequests.count))
         }
     }
 
@@ -407,6 +471,7 @@ final class PetSession: ObservableObject {
             let candidate = try await operation()
             let previous = threadInfo
             commitSelection(folder: folder, thread: candidate, resumed: resumed)
+            operationalError = nil
             if
                 let previous,
                 previous.id != candidate.id,
@@ -552,6 +617,11 @@ final class PetSession: ObservableObject {
             activeTurnID = nil
             turnStatus = status
             if let message { lastError = message }
+            if status == .failed {
+                operationalError = message ?? "Codex turn failed."
+            } else {
+                operationalError = nil
+            }
             if let threadInfo {
                 self.threadInfo = threadInfo.updating(runtimeStatus: .idle)
             }
@@ -564,6 +634,7 @@ final class PetSession: ObservableObject {
                 turnID == petOwnedTurnID
             else { return }
             lastError = willRetry ? "Retrying: \(message)" : message
+            if !willRetry { operationalError = message }
 
         case let .threadStatusChanged(threadID, status):
             guard threadID == threadInfo?.id, let threadInfo else { return }
@@ -571,7 +642,10 @@ final class PetSession: ObservableObject {
             isTurnActive = status == .active
 
         case let .pendingRequest(request):
-            guard !respondingRequestIDs.contains(request.id) else { return }
+            guard
+                request.threadID == threadInfo?.id,
+                !respondingRequestIDs.contains(request.id)
+            else { return }
             if isCollapsed { setCollapsed(false) }
             pendingRequests.removeAll { $0.id == request.id }
             pendingRequests.append(request)
@@ -585,9 +659,15 @@ final class PetSession: ObservableObject {
 
         case let .compatibilityError(message):
             lastError = message
+            operationalError = message
 
         case let .disconnected(message):
             connectionState = .disconnected
+            connectionInfo = nil
+            threadInfo = nil
+            effectiveModel = nil
+            effectiveReviewer = nil
+            pendingOverrides = .inherited
             isTurnActive = false
             activeTurnID = nil
             petOwnedTurnID = nil
