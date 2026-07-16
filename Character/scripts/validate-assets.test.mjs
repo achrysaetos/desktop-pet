@@ -3,9 +3,11 @@ import { mkdtemp, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { VRMLoaderPlugin } from "@pixiv/three-vrm";
 import { describe, expect, it } from "vitest";
 
 import {
+  ACCEPTED_VRM_LICENSE_URLS,
   AssetValidationError,
   validateProductionAssets,
 } from "./validate-assets.mjs";
@@ -38,6 +40,12 @@ const REQUIRED_HUMAN_BONES = [
 ];
 
 describe("production asset validation", () => {
+  it("matches the pinned VRM loader license policy", () => {
+    const plugin = new VRMLoaderPlugin({ json: { extensionsUsed: [] } });
+
+    expect(ACCEPTED_VRM_LICENSE_URLS).toEqual(plugin.metaPlugin.acceptLicenseUrls);
+  });
+
   it("wires validation into the explicit Release build", async () => {
     const packageJSON = JSON.parse(
       await readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -199,6 +207,11 @@ describe("production asset validation", () => {
       avatarMetadata: { modification: "denyModification" },
     });
     await expectValidationFailure(invalidRights, /must explicitly allow modification/);
+
+    const loaderIncompatibleLicense = await makeFixture({
+      avatarMetadata: { licenseUrl: "https://example.invalid/license" },
+    });
+    await expectValidationFailure(loaderIncompatibleLicense, /license URL is not accepted/);
   });
 
   it("rejects absolute paths, symlinks, malformed containers, and missing embedded rights", async () => {
@@ -368,7 +381,7 @@ function makeGlb({ assetType, assetID, metadata, externalResource = false, mutat
               meta: {
                 name: "Test avatar",
                 authors: ["Test author"],
-                licenseUrl: "https://example.invalid/license",
+                licenseUrl: "https://vrm.dev/licenses/1.0/",
                 allowRedistribution: true,
                 modification: "allowModification",
                 ...metadata,

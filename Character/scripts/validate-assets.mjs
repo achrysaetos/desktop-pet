@@ -49,6 +49,7 @@ const PERMISSIVE_MODIFICATION_VALUES = new Set([
   "allowModification",
   "allowModificationRedistribution",
 ]);
+export const ACCEPTED_VRM_LICENSE_URLS = Object.freeze(["https://vrm.dev/licenses/1.0/"]);
 
 export class AssetValidationError extends Error {
   constructor(message) {
@@ -342,6 +343,9 @@ function validateAvatar(glb, label) {
     meta.licenseUrl.trim() === ""
   ) {
     throw new AssetValidationError(`${label}.file must contain attribution and license metadata`);
+  }
+  if (!ACCEPTED_VRM_LICENSE_URLS.includes(meta.licenseUrl)) {
+    throw new AssetValidationError(`${label}.file license URL is not accepted by the VRM loader`);
   }
   if (meta.allowRedistribution !== true) {
     throw new AssetValidationError(
