@@ -53,6 +53,16 @@ describe("BehaviorDirector", () => {
     expect(harness.reactions).toEqual([]);
   });
 
+  it("reapplies only the current snapshot when explicitly replayed", () => {
+    const harness = createHarness();
+    const snapshot = makeSnapshot(10n);
+    harness.director.setSnapshot(snapshot);
+
+    expect(harness.director.replaySnapshot(snapshot)).toBe(true);
+    expect(harness.director.replaySnapshot(makeSnapshot(9n))).toBe(false);
+    expect(harness.persistent).toHaveLength(2);
+  });
+
   it("keeps one active reaction and the highest-priority latest pending reaction", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));

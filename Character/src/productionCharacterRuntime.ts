@@ -1,0 +1,55 @@
+import { AmbientScheduler } from "./ambientScheduler";
+import { AnimationController } from "./animationController";
+import { AssetRepository, createAssetLoader } from "./assetRepository";
+import { BehaviorDirector } from "./behaviorDirector";
+import {
+  ProductionCharacterRuntime,
+  type NativeNotifier,
+} from "./characterRuntime";
+import { CharacterRenderer } from "./characterRenderer";
+import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
+import {
+  VrmBehaviorApplicator,
+  type BehaviorMotionPort,
+} from "./vrmBehaviorApplicator";
+
+export function createProductionCharacterRuntime(
+  container: HTMLElement,
+  baseUrl: string,
+  nativeNotify: NativeNotifier,
+): ProductionCharacterRuntime {
+  const renderer = new CharacterRenderer(container);
+  const repository = new AssetRepository(createAssetLoader(), baseUrl);
+  let controller: AnimationController;
+  const motionPort: BehaviorMotionPort = {
+    requestMotion: (id) => controller.requestMotion(id),
+    playReaction: (id, _generation, completion) => {
+      controller.requestMotion(id, completion);
+    },
+    cancelReaction: (_generation) => undefined,
+  };
+  const applicator = new VrmBehaviorApplicator(motionPort);
+  const ambient = new AmbientScheduler(
+    { nowMilliseconds: () => performance.now() },
+    Math.random,
+  );
+  const director = new BehaviorDirector(applicator, (sequence) => {
+    nativeNotify("reactionCompleted", sequence.toString());
+  });
+  controller = new AnimationController({
+    scene: renderer.scene,
+    assets: repository,
+    adapters: THREE_VRM_PLAYBACK,
+    applyBehavior: (vrm) => applicator.applyTo(vrm),
+    onAvatarCommitted: (vrm) => renderer.frameAvatar(vrm),
+  });
+
+  return new ProductionCharacterRuntime({
+    ambient,
+    director,
+    nativeNotify,
+    page: document,
+    playback: controller,
+    view: renderer,
+  });
+}

@@ -88,6 +88,19 @@ export class BehaviorDirector {
     return true;
   }
 
+  public replaySnapshot(snapshot: CharacterSnapshot): boolean {
+    if (
+      this.disposed ||
+      this.snapshot === null ||
+      snapshot.revision !== this.snapshot.revision
+    ) {
+      return false;
+    }
+    this.snapshot = snapshot;
+    this.sink.applyPersistent(persistentBehavior(snapshot));
+    return true;
+  }
+
   public dispatchEvent(event: CharacterEvent): boolean {
     if (
       this.disposed ||

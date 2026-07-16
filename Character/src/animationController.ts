@@ -240,6 +240,10 @@ export class AnimationController {
     }
   }
 
+  public resetSpringBones(): void {
+    this.bundle?.vrm.springBoneManager?.reset();
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;

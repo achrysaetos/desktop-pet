@@ -102,6 +102,27 @@ describe("production VRM playback hardening", () => {
     expect(calls).toEqual(["mixer", "behavior", "vrm"]);
     expect(vrm.update).toHaveBeenCalledOnce();
   });
+
+  it("resets spring bones on the active avatar after a resume", async () => {
+    const vrm = fakeVrm();
+    const reset = vi.fn();
+    Object.assign(vrm, { springBoneManager: { reset } });
+    const controller = new AnimationController({
+      scene: new Scene(),
+      assets: assetsFor(vrm),
+      adapters: {
+        createMixer: (root) => new AnimationMixer(root),
+        createClip: (id) => clip(id),
+        prepareVrm: vi.fn(),
+        disposeVrm: vi.fn(),
+      },
+    });
+    await controller.initialize("female");
+
+    controller.resetSpringBones();
+
+    expect(reset).toHaveBeenCalledOnce();
+  });
 });
 
 function fakeVrm(): VRM {

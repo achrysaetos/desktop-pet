@@ -10,7 +10,9 @@ import {
 } from "three";
 import type { VRM } from "@pixiv/three-vrm";
 
+import { pixelRatioCapFor } from "./adaptiveFrameLoop";
 import { framePerspectiveCamera } from "./cameraFrame";
+import type { CharacterScale } from "./protocol";
 
 const CAMERA_FOV = 30;
 const MAX_FRAME_DELTA = 0.1;
@@ -33,10 +35,14 @@ export class CharacterRenderer {
     keyLight.position.set(1, 1, 1).normalize();
     this.scene.add(keyLight);
 
-    this.renderer = new WebGLRenderer({ alpha: true, antialias: true });
+    this.renderer = new WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      powerPreference: "low-power",
+    });
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(pixelRatioCapFor("medium", window.devicePixelRatio));
     this.renderer.domElement.className = "character-canvas";
     this.renderer.domElement.setAttribute("aria-label", "Animated VRM avatar");
     this.container.append(this.renderer.domElement);
@@ -55,8 +61,23 @@ export class CharacterRenderer {
     this.renderer.setAnimationLoop(() => {
       const delta = Math.min(this.clock.getDelta(), MAX_FRAME_DELTA);
       this.updateFrame?.(delta);
-      this.renderer.render(this.scene, this.camera);
+      this.render();
     });
+  }
+
+  public get canvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public setScale(scale: CharacterScale): void {
+    this.renderer.setPixelRatio(pixelRatioCapFor(scale, window.devicePixelRatio));
+    this.resize();
+  }
+
+  public render(): void {
+    if (!this.disposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   public frameAvatar(vrm: VRM): void {
@@ -64,6 +85,14 @@ export class CharacterRenderer {
     const bounds = new Box3().setFromObject(vrm.scene);
     framePerspectiveCamera(this.camera, bounds);
     this.avatarBounds = bounds;
+  }
+
+  public reframe(): void {
+    if (this.avatarBounds === null) {
+      this.camera.updateProjectionMatrix();
+    } else {
+      framePerspectiveCamera(this.camera, this.avatarBounds);
+    }
   }
 
   public dispose(): void {
@@ -76,7 +105,9 @@ export class CharacterRenderer {
     this.updateFrame = null;
     this.renderer.setAnimationLoop(null);
     window.removeEventListener("resize", this.resize);
+    this.renderer.renderLists.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 
