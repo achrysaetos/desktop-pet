@@ -1,0 +1,275 @@
+import type { AmbientFrame } from "./ambientScheduler";
+import type {
+  CharacterEvent,
+  CharacterSnapshot,
+  NormalizedPointer,
+} from "./protocol";
+
+export type BehaviorMotion =
+  | "standing_idle"
+  | "talking"
+  | "nod"
+  | "head_shake"
+  | "arms_dance"
+  | "snake_dance";
+export type BehaviorExpression =
+  | "subdued"
+  | "searching"
+  | "neutral"
+  | "focused"
+  | "surprised"
+  | "sad";
+export type BehaviorGaze = "ambient" | "panel" | "user" | "focused";
+
+export interface PersistentBehavior {
+  motion: "standing_idle" | "talking";
+  expression: BehaviorExpression;
+  expressionWeight: number;
+  gaze: BehaviorGaze;
+  placeholder: boolean;
+  speaking: boolean;
+  panelSide: CharacterSnapshot["panelSide"];
+}
+
+export interface BehaviorReaction {
+  motion: Exclude<BehaviorMotion, "standing_idle" | "talking">;
+  restrained: boolean;
+}
+
+export interface ProceduralBehavior extends AmbientFrame {
+  pointer: NormalizedPointer | null;
+}
+
+export interface BehaviorSink {
+  applyPersistent(behavior: PersistentBehavior): void;
+  applyProcedural(behavior: ProceduralBehavior): void;
+  playReaction(
+    reaction: BehaviorReaction,
+    generation: number,
+    completion: () => void,
+  ): void;
+  cancelReaction(generation: number): void;
+}
+
+interface QueuedReaction {
+  event: CharacterEvent;
+  priority: number;
+}
+
+interface ActiveReaction extends QueuedReaction {
+  generation: number;
+}
+
+export class BehaviorDirector {
+  private snapshot: CharacterSnapshot | null = null;
+  private highestSequence: bigint | null = null;
+  private active: ActiveReaction | null = null;
+  private pending: QueuedReaction | null = null;
+  private generation = 0;
+  private pointerTarget: NormalizedPointer | null = null;
+  private easedPointer: NormalizedPointer = { x: 0.5, y: 0.5 };
+  private disposed = false;
+
+  public constructor(
+    private readonly sink: BehaviorSink,
+    private readonly onReactionCompleted?: (sequence: bigint) => void,
+  ) {}
+
+  public setSnapshot(snapshot: CharacterSnapshot): boolean {
+    if (
+      this.disposed ||
+      (this.snapshot !== null && snapshot.revision <= this.snapshot.revision)
+    ) {
+      return false;
+    }
+
+    this.snapshot = snapshot;
+    this.sink.applyPersistent(persistentBehavior(snapshot));
+    return true;
+  }
+
+  public dispatchEvent(event: CharacterEvent): boolean {
+    if (
+      this.disposed ||
+      (this.highestSequence !== null && event.sequence <= this.highestSequence)
+    ) {
+      return false;
+    }
+    this.highestSequence = event.sequence;
+
+    const queued = { event, priority: eventPriority(event) };
+    if (this.active === null) {
+      this.startReaction(queued);
+    } else if (this.pending === null || queued.priority >= this.pending.priority) {
+      this.pending = queued;
+    }
+    return true;
+  }
+
+  public setPointer(pointer: NormalizedPointer | null): void {
+    if (!this.disposed) {
+      this.pointerTarget = pointer;
+    }
+  }
+
+  public tick(delta: number, ambient: AmbientFrame): void {
+    if (this.disposed) {
+      return;
+    }
+
+    const reducedMotion = this.snapshot?.reducedMotion ?? false;
+    let pointer: NormalizedPointer | null = null;
+    if (!reducedMotion && this.pointerTarget !== null) {
+      const factor = pointerEasingFactor(delta);
+      this.easedPointer = {
+        x: this.easedPointer.x + (this.pointerTarget.x - this.easedPointer.x) * factor,
+        y: this.easedPointer.y + (this.pointerTarget.y - this.easedPointer.y) * factor,
+      };
+      pointer = { ...this.easedPointer };
+    }
+
+    this.sink.applyProcedural({
+      blinkWeight: ambient.blinkWeight,
+      unattendedGaze: reducedMotion ? null : ambient.unattendedGaze,
+      vowelWeight: ambient.vowelWeight,
+      pointer,
+    });
+  }
+
+  public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.pending = null;
+    this.generation += 1;
+    if (this.active !== null) {
+      this.sink.cancelReaction(this.generation);
+      this.active = null;
+    }
+  }
+
+  private startReaction(queued: QueuedReaction): void {
+    const generation = ++this.generation;
+    this.active = { ...queued, generation };
+    const reaction = reactionForEvent(
+      queued.event,
+      this.snapshot?.reducedMotion ?? false,
+    );
+    this.sink.playReaction(reaction, generation, () => {
+      if (
+        this.disposed ||
+        this.active === null ||
+        this.active.generation !== generation
+      ) {
+        return;
+      }
+      const completedSequence = this.active.event.sequence;
+      this.active = null;
+      this.onReactionCompleted?.(completedSequence);
+      const pending = this.pending;
+      this.pending = null;
+      if (pending !== null) {
+        this.startReaction(pending);
+      }
+    });
+  }
+}
+
+export function pointerEasingFactor(delta: number): number {
+  return 1 - Math.exp(-8 * Math.max(0, delta));
+}
+
+function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
+  let expression: BehaviorExpression = "neutral";
+  let gaze: BehaviorGaze = "ambient";
+  let expressionWeight = 1;
+  let placeholder = false;
+
+  switch (snapshot.mode) {
+    case "offline":
+      expression = "subdued";
+      break;
+    case "connecting":
+      expression = "searching";
+      break;
+    case "needsFolder":
+      gaze = "panel";
+      break;
+    case "working":
+      expression = "focused";
+      gaze = "focused";
+      placeholder = !snapshot.isStreaming;
+      break;
+    case "needsApproval":
+    case "needsAttention":
+      expression = "surprised";
+      gaze = "panel";
+      break;
+    case "needsInput":
+      expression = "surprised";
+      gaze = "user";
+      break;
+    case "error":
+      expression = "sad";
+      expressionWeight = 0.35;
+      break;
+    case "ready":
+    case "unknown":
+      break;
+  }
+
+  return {
+    motion: snapshot.isStreaming ? "talking" : "standing_idle",
+    expression,
+    expressionWeight,
+    gaze,
+    placeholder,
+    speaking: snapshot.isStreaming,
+    panelSide: snapshot.panelSide,
+  };
+}
+
+function reactionForEvent(
+  event: CharacterEvent,
+  reducedMotion: boolean,
+): BehaviorReaction {
+  let motion: BehaviorReaction["motion"];
+  switch (event.kind) {
+    case "turnCompleted":
+      motion = event.completion === "celebrationArms"
+        ? "arms_dance"
+        : event.completion === "celebrationSnake"
+          ? "snake_dance"
+          : "nod";
+      break;
+    case "turnInterrupted":
+    case "turnFailed":
+      motion = "head_shake";
+      break;
+    case "requestArrived":
+      motion = "nod";
+      break;
+    case "explicitCelebration":
+      motion = event.dance === "arms" ? "arms_dance" : "snake_dance";
+      break;
+  }
+
+  if (reducedMotion && motion !== "nod") {
+    motion = "nod";
+  }
+  return { motion, restrained: reducedMotion };
+}
+
+function eventPriority(event: CharacterEvent): number {
+  switch (event.importance) {
+    case "ambient":
+      return 0;
+    case "normal":
+      return 1;
+    case "attention":
+      return 2;
+    case "critical":
+      return 3;
+  }
+}
