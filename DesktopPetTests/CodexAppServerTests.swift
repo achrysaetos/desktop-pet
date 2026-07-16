@@ -96,6 +96,232 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(info.approvalPolicy, "on-request")
     }
 
+    func testListsExactRecentThreadsAndParsesSummaryMetadata() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let listing = Task {
+            try await server.listRecentThreads(cwd: "/tmp/project", limit: 10)
+        }
+        let requestValue = await outgoing.next()
+        let requestData = try XCTUnwrap(requestValue)
+        guard case let .request(id, method, params) = try RPCMessageCodec.decode(requestData) else {
+            return XCTFail("Expected thread/list request")
+        }
+        XCTAssertEqual(method, "thread/list")
+        XCTAssertEqual(params, CodexRequestFactory.listThreadsParams(cwd: "/tmp/project", limit: 10))
+
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: id,
+                result: .object([
+                    "data": .array([
+                        threadObject(
+                            id: "thread-1",
+                            name: "Parser cleanup",
+                            preview: "Simplify the parser",
+                            recencyAt: 1_700_000_000
+                        ),
+                        threadObject(
+                            id: "foreign",
+                            cwd: "/tmp/other",
+                            preview: "Ignore me",
+                            recencyAt: 1_800_000_000
+                        ),
+                    ]),
+                    "nextCursor": .null,
+                ])
+            )
+        )
+
+        let summaries = try await listing.value
+        XCTAssertEqual(
+            summaries,
+            [
+                ThreadSummary(
+                    id: "thread-1",
+                    name: "Parser cleanup",
+                    preview: "Simplify the parser",
+                    cwd: "/tmp/project",
+                    recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+                ),
+            ]
+        )
+        await server.disconnect()
+    }
+
+    func testListsAllVisibleModelPages() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let listing = Task { try await server.listModels() }
+        let firstValue = await outgoing.next()
+        let firstData = try XCTUnwrap(firstValue)
+        guard case let .request(firstID, firstMethod, firstParams) = try RPCMessageCodec.decode(firstData) else {
+            return XCTFail("Expected first model/list request")
+        }
+        XCTAssertEqual(firstMethod, "model/list")
+        XCTAssertEqual(firstParams, CodexRequestFactory.listModelsParams(cursor: nil))
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: firstID,
+                result: .object([
+                    "data": .array([modelObject(id: "default", model: "gpt-5.2-codex", isDefault: true)]),
+                    "nextCursor": .string("page-2"),
+                ])
+            )
+        )
+
+        let secondValue = await outgoing.next()
+        let secondData = try XCTUnwrap(secondValue)
+        guard case let .request(secondID, secondMethod, secondParams) = try RPCMessageCodec.decode(secondData) else {
+            return XCTFail("Expected second model/list request")
+        }
+        XCTAssertEqual(secondMethod, "model/list")
+        XCTAssertEqual(secondParams, CodexRequestFactory.listModelsParams(cursor: "page-2"))
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: secondID,
+                result: .object([
+                    "data": .array([modelObject(id: "mini", model: "gpt-5.2-codex-mini", isDefault: false)]),
+                    "nextCursor": .null,
+                ])
+            )
+        )
+
+        let models = try await listing.value
+        XCTAssertEqual(
+            models,
+            [
+                ModelOption(
+                    id: "default",
+                    model: "gpt-5.2-codex",
+                    displayName: "gpt-5.2-codex",
+                    description: "Model gpt-5.2-codex",
+                    isDefault: true
+                ),
+                ModelOption(
+                    id: "mini",
+                    model: "gpt-5.2-codex-mini",
+                    displayName: "gpt-5.2-codex-mini",
+                    description: "Model gpt-5.2-codex-mini",
+                    isDefault: false
+                ),
+            ]
+        )
+        await server.disconnect()
+    }
+
+    func testRepeatedModelCursorFailsWithoutCorruptingConnection() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let listing = Task { try await server.listModels() }
+        for _ in 0..<2 {
+            let requestValue = await outgoing.next()
+            let requestData = try XCTUnwrap(requestValue)
+            guard case let .request(id, _, _) = try RPCMessageCodec.decode(requestData) else {
+                return XCTFail("Expected model/list request")
+            }
+            await transport.receive(
+                try RPCWireEncoder.response(
+                    id: id,
+                    result: .object([
+                        "data": .array([]),
+                        "nextCursor": .string("loop"),
+                    ])
+                )
+            )
+        }
+
+        do {
+            _ = try await listing.value
+            XCTFail("Expected repeated cursor failure")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(error, .repeatedCursor(method: "model/list", cursor: "loop"))
+        }
+
+        let turn = Task {
+            try await server.startTurn(threadId: "thread", text: "still connected")
+        }
+        let turnValue = await outgoing.next()
+        let turnData = try XCTUnwrap(turnValue)
+        guard case let .request(turnID, method, _) = try RPCMessageCodec.decode(turnData) else {
+            return XCTFail("Expected turn/start after discovery failure")
+        }
+        XCTAssertEqual(method, "turn/start")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: turnID,
+                result: .object(["turn": .object(["id": .string("turn-1")])])
+            )
+        )
+        let turnInfo = try await turn.value
+        XCTAssertEqual(turnInfo.id, "turn-1")
+        await server.disconnect()
+    }
+
+    func testExplicitThreadTurnAndUnsubscribeAPIsUseTypedRequests() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let start = Task { try await server.startThread(cwd: "/tmp/project") }
+        let startValue = await outgoing.next()
+        let startData = try XCTUnwrap(startValue)
+        guard case let .request(startID, startMethod, _) = try RPCMessageCodec.decode(startData) else {
+            return XCTFail("Expected thread/start")
+        }
+        XCTAssertEqual(startMethod, "thread/start")
+        await transport.receive(try RPCWireEncoder.response(id: startID, result: threadResult(id: "thread-1")))
+        let info = try await start.value
+        XCTAssertEqual(info.effectiveReviewer, .user)
+
+        let steer = Task {
+            try await server.steerTurn(
+                threadId: "thread-1",
+                expectedTurnId: "turn-1",
+                text: "Narrow the scope"
+            )
+        }
+        let steerValue = await outgoing.next()
+        let steerData = try XCTUnwrap(steerValue)
+        guard case let .request(steerID, steerMethod, steerParams) = try RPCMessageCodec.decode(steerData) else {
+            return XCTFail("Expected turn/steer")
+        }
+        XCTAssertEqual(steerMethod, "turn/steer")
+        XCTAssertEqual(
+            steerParams,
+            CodexRequestFactory.steerTurnParams(
+                threadID: "thread-1",
+                expectedTurnID: "turn-1",
+                text: "Narrow the scope"
+            )
+        )
+        await transport.receive(
+            try RPCWireEncoder.response(id: steerID, result: .object(["turnId": .string("turn-1")]))
+        )
+        try await steer.value
+
+        let unsubscribe = Task { try await server.unsubscribeThread(threadId: "thread-1") }
+        let unsubscribeValue = await outgoing.next()
+        let unsubscribeData = try XCTUnwrap(unsubscribeValue)
+        guard case let .request(unsubscribeID, unsubscribeMethod, _) = try RPCMessageCodec.decode(unsubscribeData) else {
+            return XCTFail("Expected thread/unsubscribe")
+        }
+        XCTAssertEqual(unsubscribeMethod, "thread/unsubscribe")
+        await transport.receive(try RPCWireEncoder.response(id: unsubscribeID, result: .object([:])))
+        try await unsubscribe.value
+        await server.disconnect()
+    }
+
     func testResumeDoesNotFallBackForOtherServerErrors() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
@@ -501,7 +727,16 @@ final class CodexAppServerTests: XCTestCase {
         )
 
         let lateEvents = await events.values
-        XCTAssertFalse(lateEvents.contains(.agentDelta("late")))
+        XCTAssertFalse(
+            lateEvents.contains(
+                .agentDelta(
+                    threadId: "thread",
+                    turnId: "turn",
+                    itemId: "item",
+                    delta: "late"
+                )
+            )
+        )
 
         await stopGate.open()
         await disconnect.value
@@ -548,7 +783,7 @@ final class CodexAppServerTests: XCTestCase {
 
         let recordedEvents = await events.values
         let deltas = recordedEvents.compactMap { event -> String? in
-            guard case let .agentDelta(delta) = event else { return nil }
+            guard case let .agentDelta(_, _, _, delta) = event else { return nil }
             return delta
         }
         await server.disconnect()
@@ -584,13 +819,47 @@ final class CodexAppServerTests: XCTestCase {
 
     private func threadResult(id: String) -> JSONValue {
         .object([
-            "thread": .object(["id": .string(id)]),
+            "thread": threadObject(
+                id: id,
+                name: "Thread name",
+                preview: "Thread preview",
+                recencyAt: 1_700_000_000
+            ),
             "cwd": .string("/tmp/project"),
             "model": .string("gpt-5-codex"),
             "modelProvider": .string("openai"),
             "sandbox": .string("workspace-write"),
             "approvalPolicy": .string("on-request"),
             "approvalsReviewer": .string("user"),
+        ])
+    }
+
+    private func threadObject(
+        id: String,
+        cwd: String = "/tmp/project",
+        name: String? = nil,
+        preview: String,
+        recencyAt: Int64
+    ) -> JSONValue {
+        var object: [String: JSONValue] = [
+            "id": .string(id),
+            "cwd": .string(cwd),
+            "preview": .string(preview),
+            "recencyAt": .number(Double(recencyAt)),
+            "updatedAt": .number(Double(recencyAt)),
+            "status": .object(["type": .string("idle")]),
+        ]
+        object["name"] = name.map(JSONValue.string) ?? .null
+        return .object(object)
+    }
+
+    private func modelObject(id: String, model: String, isDefault: Bool) -> JSONValue {
+        .object([
+            "id": .string(id),
+            "model": .string(model),
+            "displayName": .string(model),
+            "description": .string("Model \(model)"),
+            "isDefault": .bool(isDefault),
         ])
     }
 }

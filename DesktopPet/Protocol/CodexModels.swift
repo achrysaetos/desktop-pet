@@ -7,28 +7,107 @@ struct ConnectionInfo: Equatable, Sendable {
     let warning: String?
 }
 
+struct ThreadSummary: Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String?
+    let preview: String
+    let cwd: String
+    let recencyDate: Date
+}
+
+struct ModelOption: Equatable, Identifiable, Sendable {
+    let id: String
+    let model: String
+    let displayName: String
+    let description: String
+    let isDefault: Bool
+}
+
+enum ThreadRuntimeStatus: Equatable, Sendable {
+    case notLoaded
+    case idle
+    case active
+    case systemError
+    case unknown(String)
+
+    init(_ rawValue: String) {
+        switch rawValue {
+        case "notLoaded": self = .notLoaded
+        case "idle": self = .idle
+        case "active": self = .active
+        case "systemError": self = .systemError
+        default: self = .unknown(rawValue)
+        }
+    }
+}
+
+enum ApprovalsReviewer: String, Equatable, Sendable {
+    case user
+    case autoReview = "auto_review"
+}
+
+struct TurnOverrides: Equatable, Sendable {
+    var model: String?
+    var approvalsReviewer: ApprovalsReviewer?
+
+    init(model: String? = nil, approvalsReviewer: ApprovalsReviewer? = nil) {
+        self.model = model
+        self.approvalsReviewer = approvalsReviewer
+    }
+
+    static let inherited = TurnOverrides()
+}
+
+enum PetHealthState: Equatable, Sendable {
+    case offline
+    case connecting
+    case needsFolder
+    case ready
+    case working
+    case needsApproval
+    case needsInput
+    case needsAttention
+    case unknown
+    case error(String)
+}
+
 struct ThreadInfo: Equatable, Sendable {
     let id: String
+    let name: String?
+    let preview: String
     let cwd: String
-    let model: String?
+    let recencyDate: Date
+    let runtimeStatus: ThreadRuntimeStatus
+    let effectiveModel: String?
     let sandbox: String?
     let approvalPolicy: String?
-    let approvalsReviewer: String?
+    let effectiveReviewer: ApprovalsReviewer?
+
+    var model: String? { effectiveModel }
+    var approvalsReviewer: String? { effectiveReviewer?.rawValue }
 
     init(
         id: String,
+        name: String? = nil,
+        preview: String = "",
         cwd: String,
+        recencyDate: Date = .distantPast,
+        runtimeStatus: ThreadRuntimeStatus = .notLoaded,
         model: String?,
         sandbox: String?,
         approvalPolicy: String?,
         approvalsReviewer: String? = nil
     ) {
         self.id = id
+        self.name = name
+        self.preview = preview
         self.cwd = cwd
-        self.model = model
+        self.recencyDate = recencyDate
+        self.runtimeStatus = runtimeStatus
+        effectiveModel = model
         self.sandbox = sandbox
         self.approvalPolicy = approvalPolicy
-        self.approvalsReviewer = approvalsReviewer
+        effectiveReviewer = approvalsReviewer.flatMap(ApprovalsReviewer.init(rawValue:))
     }
 }
 
@@ -55,14 +134,25 @@ enum TurnStatus: Equatable, Sendable {
 enum CodexEvent: Equatable, Sendable {
     case connected(ConnectionInfo)
     case threadReady(ThreadInfo)
-    case turnStarted(String)
-    case agentDelta(String)
-    case itemStarted(JSONValue)
-    case itemCompleted(JSONValue)
-    case turnCompleted(id: String, status: TurnStatus, message: String?)
-    case retryingError(message: String, willRetry: Bool)
+    case turnStarted(threadId: String, turnId: String)
+    case agentDelta(threadId: String, turnId: String, itemId: String, delta: String)
+    case itemStarted(threadId: String, turnId: String, item: JSONValue)
+    case itemCompleted(threadId: String, turnId: String, item: JSONValue)
+    case turnCompleted(
+        threadId: String,
+        turnId: String,
+        status: TurnStatus,
+        message: String?
+    )
+    case retryingError(
+        threadId: String,
+        turnId: String,
+        message: String,
+        willRetry: Bool
+    )
+    case threadStatusChanged(threadId: String, status: ThreadRuntimeStatus)
     case pendingRequest(PendingServerRequest)
-    case requestResolved(RPCID)
+    case requestResolved(threadId: String, requestId: RPCID)
     case compatibilityError(String)
     case disconnected(String)
 }
@@ -82,47 +172,50 @@ enum CodexEventMapper {
     static func map(method: String, params: JSONValue) throws -> CodexEvent? {
         switch method {
         case "turn/started":
-            try requireString("threadId", in: params, method: method)
+            let threadID = try requireString("threadId", in: params, method: method)
             guard let id = params["turn"]?.objectValue?["id"]?.stringValue else {
                 throw invalid(method, "turn.id must be a string")
             }
-            return .turnStarted(id)
+            return .turnStarted(threadId: threadID, turnId: id)
 
         case "item/agentMessage/delta":
-            for key in ["threadId", "turnId", "itemId"] {
-                try requireString(key, in: params, method: method)
-            }
+            let threadID = try requireString("threadId", in: params, method: method)
+            let turnID = try requireString("turnId", in: params, method: method)
+            let itemID = try requireString("itemId", in: params, method: method)
             guard let delta = params["delta"]?.stringValue else {
                 throw invalid(method, "delta must be a string")
             }
-            return .agentDelta(delta)
+            return .agentDelta(
+                threadId: threadID,
+                turnId: turnID,
+                itemId: itemID,
+                delta: delta
+            )
 
         case "item/started":
-            for key in ["threadId", "turnId"] {
-                try requireString(key, in: params, method: method)
-            }
+            let threadID = try requireString("threadId", in: params, method: method)
+            let turnID = try requireString("turnId", in: params, method: method)
             guard params["startedAtMs"]?.int64Value != nil else {
                 throw invalid(method, "startedAtMs must be an exact 64-bit integer")
             }
             guard let item = params["item"], item.objectValue != nil else {
                 throw invalid(method, "item must be an object")
             }
-            return .itemStarted(item)
+            return .itemStarted(threadId: threadID, turnId: turnID, item: item)
 
         case "item/completed":
-            for key in ["threadId", "turnId"] {
-                try requireString(key, in: params, method: method)
-            }
+            let threadID = try requireString("threadId", in: params, method: method)
+            let turnID = try requireString("turnId", in: params, method: method)
             guard params["completedAtMs"]?.int64Value != nil else {
                 throw invalid(method, "completedAtMs must be an exact 64-bit integer")
             }
             guard let item = params["item"], item.objectValue != nil else {
                 throw invalid(method, "item must be an object")
             }
-            return .itemCompleted(item)
+            return .itemCompleted(threadId: threadID, turnId: turnID, item: item)
 
         case "turn/completed":
-            try requireString("threadId", in: params, method: method)
+            let threadID = try requireString("threadId", in: params, method: method)
             guard
                 let turn = params["turn"], turn.objectValue != nil,
                 let id = turn["id"]?.stringValue,
@@ -130,15 +223,15 @@ enum CodexEventMapper {
             else { throw invalid(method, "turn.id and turn.status must be strings") }
             let message = turn["error"]?["message"]?.stringValue
             return .turnCompleted(
-                id: id,
+                threadId: threadID,
+                turnId: id,
                 status: TurnStatus(rawStatus),
                 message: message
             )
 
         case "error":
-            for key in ["threadId", "turnId"] {
-                try requireString(key, in: params, method: method)
-            }
+            let threadID = try requireString("threadId", in: params, method: method)
+            let turnID = try requireString("turnId", in: params, method: method)
             guard
                 let message = params["error"]?.objectValue?["message"]?.stringValue,
                 let willRetry = params["willRetry"]?.boolValue
@@ -146,16 +239,29 @@ enum CodexEventMapper {
                 throw invalid(method, "error.message and willRetry are required")
             }
             return .retryingError(
+                threadId: threadID,
+                turnId: turnID,
                 message: message,
                 willRetry: willRetry
             )
 
+        case "thread/status/changed":
+            let threadID = try requireString("threadId", in: params, method: method)
+            guard
+                params["status"]?.objectValue != nil,
+                let rawStatus = params["status"]?["type"]?.stringValue
+            else { throw invalid(method, "status.type must be a string") }
+            return .threadStatusChanged(
+                threadId: threadID,
+                status: ThreadRuntimeStatus(rawStatus)
+            )
+
         case "serverRequest/resolved":
-            try requireString("threadId", in: params, method: method)
+            let threadID = try requireString("threadId", in: params, method: method)
             guard let id = params["requestId"]?.rpcIDValue else {
                 throw invalid(method, "requestId must be a string or exact 64-bit integer")
             }
-            return .requestResolved(id)
+            return .requestResolved(threadId: threadID, requestId: id)
 
         default:
             return nil
@@ -166,10 +272,11 @@ enum CodexEventMapper {
         _ key: String,
         in params: JSONValue,
         method: String
-    ) throws {
-        guard params.objectValue != nil, params[key]?.stringValue != nil else {
+    ) throws -> String {
+        guard params.objectValue != nil, let value = params[key]?.stringValue else {
             throw invalid(method, "\(key) must be a string")
         }
+        return value
     }
 
     private static func invalid(_ method: String, _ detail: String) -> CodexEventMappingError {

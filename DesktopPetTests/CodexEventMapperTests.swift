@@ -13,7 +13,12 @@ final class CodexEventMapperTests: XCTestCase {
                     "delta": .string("Hello"),
                 ])
             ),
-            .agentDelta("Hello")
+            .agentDelta(
+                threadId: "thread-1",
+                turnId: "turn-1",
+                itemId: "item-1",
+                delta: "Hello"
+            )
         )
         XCTAssertEqual(
             try CodexEventMapper.map(
@@ -23,7 +28,7 @@ final class CodexEventMapperTests: XCTestCase {
                     "turn": .object(["id": .string("turn-7")]),
                 ])
             ),
-            .turnStarted("turn-7")
+            .turnStarted(threadId: "thread-1", turnId: "turn-7")
         )
     }
 
@@ -39,7 +44,12 @@ final class CodexEventMapperTests: XCTestCase {
                     ]),
                 ])
             ),
-            .turnCompleted(id: "turn-7", status: .interrupted, message: nil)
+            .turnCompleted(
+                threadId: "thread-1",
+                turnId: "turn-7",
+                status: .interrupted,
+                message: nil
+            )
         )
 
         XCTAssertEqual(
@@ -54,7 +64,12 @@ final class CodexEventMapperTests: XCTestCase {
                     ]),
                 ])
             ),
-            .turnCompleted(id: "turn-8", status: .failed, message: "boom")
+            .turnCompleted(
+                threadId: "thread-1",
+                turnId: "turn-8",
+                status: .failed,
+                message: "boom"
+            )
         )
 
         XCTAssertEqual(
@@ -68,7 +83,12 @@ final class CodexEventMapperTests: XCTestCase {
                     ]),
                 ])
             ),
-            .turnCompleted(id: "turn-9", status: .completed, message: nil)
+            .turnCompleted(
+                threadId: "thread-1",
+                turnId: "turn-9",
+                status: .completed,
+                message: nil
+            )
         )
     }
 
@@ -88,7 +108,7 @@ final class CodexEventMapperTests: XCTestCase {
                     "item": item,
                 ])
             ),
-            .itemStarted(item)
+            .itemStarted(threadId: "thread-1", turnId: "turn-1", item: item)
         )
         XCTAssertEqual(
             try CodexEventMapper.map(
@@ -100,7 +120,7 @@ final class CodexEventMapperTests: XCTestCase {
                     "item": item,
                 ])
             ),
-            .itemCompleted(item)
+            .itemCompleted(threadId: "thread-1", turnId: "turn-1", item: item)
         )
     }
 
@@ -115,7 +135,12 @@ final class CodexEventMapperTests: XCTestCase {
                     "turnId": .string("turn-1"),
                 ])
             ),
-            .retryingError(message: "temporary failure", willRetry: true)
+            .retryingError(
+                threadId: "thread-1",
+                turnId: "turn-1",
+                message: "temporary failure",
+                willRetry: true
+            )
         )
         XCTAssertEqual(
             try CodexEventMapper.map(
@@ -125,7 +150,33 @@ final class CodexEventMapperTests: XCTestCase {
                     "requestId": .string("approval-1"),
                 ])
             ),
-            .requestResolved(.string("approval-1"))
+            .requestResolved(threadId: "thread-1", requestId: .string("approval-1"))
+        )
+    }
+
+    func testThreadStatusMapsKnownAndFutureValuesWithoutDisconnecting() throws {
+        XCTAssertEqual(
+            try CodexEventMapper.map(
+                method: "thread/status/changed",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "status": .object([
+                        "type": .string("active"),
+                        "activeFlags": .array([.string("waitingOnApproval")]),
+                    ]),
+                ])
+            ),
+            .threadStatusChanged(threadId: "thread-1", status: .active)
+        )
+        XCTAssertEqual(
+            try CodexEventMapper.map(
+                method: "thread/status/changed",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "status": .object(["type": .string("futureStatus")]),
+                ])
+            ),
+            .threadStatusChanged(threadId: "thread-1", status: .unknown("futureStatus"))
         )
     }
 
@@ -156,6 +207,13 @@ final class CodexEventMapperTests: XCTestCase {
                 .object([
                     "threadId": .string("thread"),
                     "requestId": .number(Double(Int64.max)),
+                ])
+            ),
+            (
+                "thread/status/changed",
+                .object([
+                    "threadId": .string("thread"),
+                    "status": .object([:]),
                 ])
             ),
         ]

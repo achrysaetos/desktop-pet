@@ -252,15 +252,15 @@ final class PetSession: ObservableObject {
         case let .threadReady(info):
             threadInfo = info
 
-        case let .turnStarted(id):
+        case let .turnStarted(_, id):
             clearFileChangeContexts()
             activeTurnID = id
             isTurnActive = true
 
-        case let .agentDelta(delta):
+        case let .agentDelta(_, _, _, delta):
             appendResponse(delta)
 
-        case let .itemStarted(item):
+        case let .itemStarted(_, _, item):
             cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
@@ -269,7 +269,7 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .itemCompleted(item):
+        case let .itemCompleted(_, _, item):
             cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
@@ -278,7 +278,7 @@ final class PetSession: ObservableObject {
                 }
             }
 
-        case let .turnCompleted(_, status, message):
+        case let .turnCompleted(_, _, status, message):
             isTurnActive = false
             activeTurnID = nil
             turnStatus = status
@@ -286,8 +286,11 @@ final class PetSession: ObservableObject {
             clearPendingRequests()
             clearFileChangeContexts()
 
-        case let .retryingError(message, willRetry):
+        case let .retryingError(_, _, message, willRetry):
             lastError = willRetry ? "Retrying: \(message)" : message
+
+        case .threadStatusChanged:
+            break
 
         case let .pendingRequest(request):
             guard !respondingRequestIDs.contains(request.id) else { return }
@@ -296,7 +299,7 @@ final class PetSession: ObservableObject {
             pendingRequests.append(request)
             scheduleAutoResolutionIfNeeded(for: request)
 
-        case let .requestResolved(id):
+        case let .requestResolved(_, id):
             respondingRequestIDs.remove(id)
             autoResolutionTasks.removeValue(forKey: id)?.cancel()
             pendingRequests.removeAll { $0.id == id }

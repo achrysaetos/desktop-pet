@@ -35,6 +35,42 @@ final class CodexRequestFactoryTests: XCTestCase {
         )
     }
 
+    func testRecentThreadRequestUsesExactWorkspaceAndAllInteractiveSources() {
+        XCTAssertEqual(
+            CodexRequestFactory.listThreadsParams(cwd: "/tmp/project", limit: 10),
+            .object([
+                "cwd": .string("/tmp/project"),
+                "archived": .bool(false),
+                "limit": .number(10),
+                "sortKey": .string("recency_at"),
+                "sortDirection": .string("desc"),
+                "sourceKinds": .array([
+                    .string("cli"),
+                    .string("vscode"),
+                    .string("appServer"),
+                ]),
+            ])
+        )
+    }
+
+    func testModelPaginationAndThreadUnsubscribeParametersAreMinimal() {
+        XCTAssertEqual(
+            CodexRequestFactory.listModelsParams(cursor: nil),
+            .object(["includeHidden": .bool(false)])
+        )
+        XCTAssertEqual(
+            CodexRequestFactory.listModelsParams(cursor: "page-2"),
+            .object([
+                "includeHidden": .bool(false),
+                "cursor": .string("page-2"),
+            ])
+        )
+        XCTAssertEqual(
+            CodexRequestFactory.unsubscribeThreadParams(threadID: "thread-1"),
+            .object(["threadId": .string("thread-1")])
+        )
+    }
+
     func testTurnRequestContainsOnlyThreadAndTextInput() {
         XCTAssertEqual(
             CodexRequestFactory.startTurnParams(
@@ -47,6 +83,54 @@ final class CodexRequestFactoryTests: XCTestCase {
                     .object([
                         "type": .string("text"),
                         "text": .string("Hello, Codex"),
+                    ]),
+                ]),
+            ])
+        )
+    }
+
+    func testTurnRequestAddsOnlyExplicitOverrides() {
+        XCTAssertEqual(
+            CodexRequestFactory.startTurnParams(
+                threadID: "thread-1",
+                text: "Hello",
+                overrides: .init(model: "gpt-5.2-codex", approvalsReviewer: .autoReview)
+            ),
+            .object([
+                "threadId": .string("thread-1"),
+                "input": .array([
+                    .object([
+                        "type": .string("text"),
+                        "text": .string("Hello"),
+                    ]),
+                ]),
+                "model": .string("gpt-5.2-codex"),
+                "approvalsReviewer": .string("auto_review"),
+            ])
+        )
+        XCTAssertNil(
+            CodexRequestFactory.startTurnParams(
+                threadID: "thread-1",
+                text: "Hello",
+                overrides: .inherited
+            )["model"]
+        )
+    }
+
+    func testSteerRequestCarriesExpectedTurnIdentity() {
+        XCTAssertEqual(
+            CodexRequestFactory.steerTurnParams(
+                threadID: "thread-1",
+                expectedTurnID: "turn-1",
+                text: "Focus on the parser"
+            ),
+            .object([
+                "threadId": .string("thread-1"),
+                "expectedTurnId": .string("turn-1"),
+                "input": .array([
+                    .object([
+                        "type": .string("text"),
+                        "text": .string("Focus on the parser"),
                     ]),
                 ]),
             ])

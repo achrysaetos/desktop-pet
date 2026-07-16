@@ -35,10 +35,29 @@ final class PetSessionTests: XCTestCase {
         session.composerText = "Hello"
 
         await session.send()
-        await service.emit(.agentDelta("Hello"))
-        await service.emit(.agentDelta(" there"))
         await service.emit(
-            .turnCompleted(id: "turn-1", status: .completed, message: nil)
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: "Hello"
+            )
+        )
+        await service.emit(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: " there"
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
         )
 
         XCTAssertEqual(session.responseText, "Hello there")
@@ -160,7 +179,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(responsesBeforeResolution.count, 1)
         XCTAssertTrue(session.pendingRequests.isEmpty)
 
-        session.receive(.requestResolved(request.id))
+        session.receive(.requestResolved(threadId: "live-thread", requestId: request.id))
         session.receive(.pendingRequest(request))
         await session.answer(request, with: .approval(.cancel))
 
@@ -271,7 +290,7 @@ final class PetSessionTests: XCTestCase {
         let response = Task { await session.answer(request, with: .approval(.decline)) }
         await gate.waitUntilEntered()
         XCTAssertTrue(session.pendingRequests.isEmpty)
-        session.receive(.requestResolved(request.id))
+        session.receive(.requestResolved(threadId: "live-thread", requestId: request.id))
         await gate.open()
         await response.value
         XCTAssertTrue(session.pendingRequests.isEmpty)
@@ -293,14 +312,34 @@ final class PetSessionTests: XCTestCase {
             - PetSession.responseTruncationMarker.utf8.count
         let prefix = String(repeating: "a", count: contentBudget - 1)
 
-        session.receive(.agentDelta(prefix))
         session.receive(
             .agentDelta(
-                "💥" + String(repeating: "b", count: PetSession.responseTruncationMarker.utf8.count)
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: prefix
+            )
+        )
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: "💥" + String(
+                    repeating: "b",
+                    count: PetSession.responseTruncationMarker.utf8.count
+                )
             )
         )
         let truncated = session.responseText
-        session.receive(.agentDelta("ignored"))
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: "ignored"
+            )
+        )
 
         XCTAssertTrue(truncated.hasPrefix(prefix))
         XCTAssertTrue(truncated.hasSuffix(PetSession.responseTruncationMarker))
@@ -341,7 +380,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertFalse(session.isCollapsed)
         XCTAssertEqual(session.pendingRequests, [command, file])
 
-        session.receive(.requestResolved(.integer(1)))
+        session.receive(.requestResolved(threadId: "live-thread", requestId: .integer(1)))
         XCTAssertEqual(session.pendingRequests, [file])
     }
 
@@ -354,7 +393,9 @@ final class PetSessionTests: XCTestCase {
         )
         session.receive(
             .itemStarted(
-                .object([
+                threadId: "live-thread",
+                turnId: "turn-1",
+                item: .object([
                     "id": .string("change-1"),
                     "type": .string("fileChange"),
                     "changes": .array([
@@ -409,7 +450,13 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp/project"
         )
         for index in 0..<33 {
-            countSession.receive(.itemStarted(fileChangeItem(id: "change-\(index)", text: "x")))
+            countSession.receive(
+                .itemStarted(
+                    threadId: "live-thread",
+                    turnId: "turn-1",
+                    item: fileChangeItem(id: "change-\(index)", text: "x")
+                )
+            )
         }
         XCTAssertEqual(
             countSession.approvalDecisions(for: fileApproval(id: 51, itemID: "change-0")),
@@ -426,8 +473,20 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp/project"
         )
         let largeText = String(repeating: "x", count: 4 * 1024 * 1024)
-        byteSession.receive(.itemStarted(fileChangeItem(id: "large-1", text: largeText)))
-        byteSession.receive(.itemStarted(fileChangeItem(id: "large-2", text: largeText)))
+        byteSession.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                item: fileChangeItem(id: "large-1", text: largeText)
+            )
+        )
+        byteSession.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                item: fileChangeItem(id: "large-2", text: largeText)
+            )
+        )
         XCTAssertEqual(
             byteSession.approvalDecisions(for: fileApproval(id: 53, itemID: "large-1")),
             ApprovalDecision.allCases
@@ -445,10 +504,23 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp/project"
         )
         let request = fileApproval(id: 55, itemID: "change")
-        session.receive(.itemStarted(fileChangeItem(id: "change", text: "visible")))
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "turn",
+                item: fileChangeItem(id: "change", text: "visible")
+            )
+        )
         XCTAssertEqual(session.approvalDecisions(for: request), ApprovalDecision.allCases)
 
-        session.receive(.turnCompleted(id: "turn", status: .completed, message: nil))
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
 
         XCTAssertEqual(session.approvalDecisions(for: request), [.decline, .cancel])
     }

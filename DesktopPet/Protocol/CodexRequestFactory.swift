@@ -23,9 +23,60 @@ enum CodexRequestFactory {
         .object(["cwd": .string(cwd)])
     }
 
-    static func startTurnParams(threadID: String, text: String) -> JSONValue {
+    static func listThreadsParams(cwd: String, limit: Int) -> JSONValue {
+        .object([
+            "cwd": .string(cwd),
+            "archived": .bool(false),
+            "limit": .number(Double(limit)),
+            "sortKey": .string("recency_at"),
+            "sortDirection": .string("desc"),
+            "sourceKinds": .array([
+                .string("cli"),
+                .string("vscode"),
+                .string("appServer"),
+            ]),
+        ])
+    }
+
+    static func unsubscribeThreadParams(threadID: String) -> JSONValue {
+        .object(["threadId": .string(threadID)])
+    }
+
+    static func listModelsParams(cursor: String?) -> JSONValue {
+        var params: [String: JSONValue] = ["includeHidden": .bool(false)]
+        if let cursor { params["cursor"] = .string(cursor) }
+        return .object(params)
+    }
+
+    static func startTurnParams(
+        threadID: String,
+        text: String,
+        overrides: TurnOverrides = .inherited
+    ) -> JSONValue {
+        var params: [String: JSONValue] = [
+            "threadId": .string(threadID),
+            "input": .array([
+                .object([
+                    "type": .string("text"),
+                    "text": .string(text),
+                ]),
+            ]),
+        ]
+        if let model = overrides.model { params["model"] = .string(model) }
+        if let reviewer = overrides.approvalsReviewer {
+            params["approvalsReviewer"] = .string(reviewer.rawValue)
+        }
+        return .object(params)
+    }
+
+    static func steerTurnParams(
+        threadID: String,
+        expectedTurnID: String,
+        text: String
+    ) -> JSONValue {
         .object([
             "threadId": .string(threadID),
+            "expectedTurnId": .string(expectedTurnID),
             "input": .array([
                 .object([
                     "type": .string("text"),
