@@ -1530,6 +1530,157 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(details[0].value.contains("cat README.md"))
     }
 
+    func testPresentationStatePublishesOnlySafeSemanticData() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "secret prompt"
+        await session.send()
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: "secret response /Users/test/private"
+            )
+        )
+        session.receive(
+            .pendingRequest(
+                PendingServerRequest(
+                    id: .integer(42),
+                    method: "item/commandExecution/requestApproval",
+                    params: selectedRequestParams([
+                        "turnId": .string("turn-1"),
+                        "command": .string("printenv SECRET_TOKEN"),
+                    ])
+                )
+            )
+        )
+
+        let state = session.presentationState
+        XCTAssertEqual(state.health, .needsApproval)
+        XCTAssertEqual(state.taskID, "live-thread")
+        XCTAssertEqual(state.turnID, "turn-1")
+        XCTAssertTrue(state.petOwnsTurn)
+        XCTAssertEqual(state.turnStatus, nil)
+        XCTAssertEqual(state.responseRevision, 1)
+        XCTAssertEqual(
+            state.pendingAttentionRequests,
+            [PetPresentationRequest(id: .integer(42), kind: .commandApproval)]
+        )
+        let reflected = String(reflecting: state)
+        XCTAssertFalse(reflected.contains("secret prompt"))
+        XCTAssertFalse(reflected.contains("secret response"))
+        XCTAssertFalse(reflected.contains("/Users/test/private"))
+        XCTAssertFalse(reflected.contains("printenv"))
+        XCTAssertFalse(reflected.contains("SECRET_TOKEN"))
+    }
+
+    func testPresentationStateTracksUniqueActiveToolsAndResetsAtBoundaries() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        let tool: JSONValue = .object([
+            "id": .string("tool-1"),
+            "type": .string("commandExecution"),
+            "command": .string("private command"),
+        ])
+        let message: JSONValue = .object([
+            "id": .string("message-1"),
+            "type": .string("agentMessage"),
+        ])
+
+        session.receive(.itemStarted(threadId: "live-thread", turnId: "turn-1", item: tool))
+        session.receive(.itemStarted(threadId: "live-thread", turnId: "turn-1", item: tool))
+        session.receive(.itemStarted(threadId: "live-thread", turnId: "turn-1", item: message))
+        XCTAssertEqual(session.presentationState.activeToolCount, 1)
+
+        session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: tool))
+        XCTAssertEqual(session.presentationState.activeToolCount, 0)
+
+        session.receive(.itemStarted(threadId: "live-thread", turnId: "turn-1", item: tool))
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertEqual(session.presentationState.activeToolCount, 0)
+        XCTAssertEqual(session.presentationState.turnStatus, .completed)
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+
+        session.receive(.disconnected("private raw error"))
+        XCTAssertEqual(session.presentationState.activeToolCount, 0)
+        XCTAssertEqual(session.presentationState.health, .offline)
+        XCTAssertFalse(String(reflecting: session.presentationState).contains("private raw error"))
+    }
+
+    func testResponseRevisionChangesOnlyWhenVisibleResponseChanges() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        XCTAssertEqual(session.presentationState.responseRevision, 0)
+
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: ""
+            )
+        )
+        XCTAssertEqual(session.presentationState.responseRevision, 0)
+
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: "Hello"
+            )
+        )
+        XCTAssertEqual(session.presentationState.responseRevision, 1)
+
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                item: .object(["id": .string("tool-1"), "type": .string("commandExecution")])
+            )
+        )
+        XCTAssertEqual(session.presentationState.responseRevision, 1)
+
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "message-1",
+                delta: " world"
+            )
+        )
+        XCTAssertEqual(session.presentationState.responseRevision, 2)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertEqual(session.presentationState.responseRevision, 2)
+
+        session.composerText = "Next"
+        await session.send()
+        XCTAssertEqual(session.presentationState.responseRevision, 3)
+    }
+
     private func makeConnectedSession(service: FakeCodexService) -> PetSession {
         PetSession(
             serviceFactory: { service },

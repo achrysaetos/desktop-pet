@@ -96,6 +96,7 @@ final class PetSession: ObservableObject {
     @Published private(set) var operationalError: String?
     @Published private(set) var turnStatus: TurnStatus?
     @Published private(set) var isCollapsed: Bool
+    @Published private(set) var presentationState = PetPresentationState.offline
 
     private let serviceFactory: ServiceFactory
     private let preferencesStore: any PetPreferencesStoring
@@ -111,6 +112,8 @@ final class PetSession: ObservableObject {
     private var bufferedSelectionEvents: [CodexEvent] = []
     private var selectionGeneration = 0
     private var preferences: PetPreferences
+    private var responseRevision: UInt64 = 0
+    private var activeToolItemIDs: Set<String> = []
 
     init(
         serviceFactory: @escaping ServiceFactory,
@@ -125,6 +128,7 @@ final class PetSession: ObservableObject {
         }
         selectedFolderPath = preferences.selectedFolderPath
         isCollapsed = preferences.isCollapsed
+        publishPresentationState()
     }
 
     convenience init() {
@@ -159,8 +163,11 @@ final class PetSession: ObservableObject {
         isSubmittingInput = false
         activeTurnID = nil
         isTurnActive = false
+        turnStatus = nil
+        activeToolItemIDs.removeAll()
         clearPendingRequests()
         clearFileChangeContexts()
+        publishPresentationState()
         if let service {
             await service.disconnect()
         }
@@ -181,6 +188,7 @@ final class PetSession: ObservableObject {
                 }
                 connectionState = .connected
                 bufferedSelectionEvents = []
+                publishPresentationState()
                 await refreshModels(using: newService, generation: connectionGeneration)
                 return
             }
@@ -218,6 +226,7 @@ final class PetSession: ObservableObject {
             pendingOverrides = .inherited
             await newService.disconnect()
             service = nil
+            publishPresentationState()
         }
     }
 
@@ -231,6 +240,9 @@ final class PetSession: ObservableObject {
         provisionalTurnEvents = []
         bufferedSelectionEvents = []
         isSubmittingInput = false
+        turnStatus = nil
+        activeToolItemIDs.removeAll()
+        publishPresentationState()
         await connect()
     }
 
@@ -282,9 +294,12 @@ final class PetSession: ObservableObject {
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = true
+        activeToolItemIDs.removeAll()
+        publishPresentationState()
         defer {
             if isCurrentSubmission(generation: submissionGeneration, threadID: threadID) {
                 isSubmittingInput = false
+                publishPresentationState()
             }
         }
 
@@ -524,6 +539,7 @@ final class PetSession: ObservableObject {
 
         respondingRequestIDs.insert(request.id)
         autoResolutionTasks.removeValue(forKey: request.id)?.cancel()
+        publishPresentationState()
 
         do {
             try await service.respond(requestId: request.id, result: answer.result)
@@ -531,6 +547,7 @@ final class PetSession: ObservableObject {
             guard respondingRequestIDs.remove(request.id) != nil else { return }
             guard connectionState == .connected, self.service != nil else { return }
             lastError = error.localizedDescription
+            publishPresentationState()
         }
     }
 
@@ -543,7 +560,11 @@ final class PetSession: ObservableObject {
         bufferedSelectionEvents = []
         isSwitchingThread = true
         lastError = nil
-        defer { isSwitchingThread = false }
+        publishPresentationState()
+        defer {
+            isSwitchingThread = false
+            publishPresentationState()
+        }
 
         do {
             let candidate = try await operation()
@@ -580,6 +601,7 @@ final class PetSession: ObservableObject {
         clearFileChangeContexts()
         resetResponseText()
         toolActivity = []
+        activeToolItemIDs.removeAll()
         turnStatus = nil
         activeTurnID = nil
         petOwnedTurnID = nil
@@ -596,6 +618,7 @@ final class PetSession: ObservableObject {
         preferences.selectedFolderPath = folder
         preferences.threadID = thread.id
         preferencesStore.save(preferences)
+        publishPresentationState()
         for event in bufferedEvents {
             receive(event)
         }
@@ -677,6 +700,7 @@ final class PetSession: ObservableObject {
     func receive(_ event: CodexEvent) {
         if bufferSelectionEventIfNeeded(event) { return }
         if bufferProvisionalTurnEventIfNeeded(event) { return }
+        defer { publishPresentationState() }
         switch event {
         case let .connected(info):
             connectionInfo = info
@@ -687,6 +711,8 @@ final class PetSession: ObservableObject {
         case let .turnStarted(threadID, id):
             guard threadID == threadInfo?.id else { return }
             clearFileChangeContexts()
+            activeToolItemIDs.removeAll()
+            turnStatus = nil
             activeTurnID = id
             isTurnActive = true
 
@@ -703,6 +729,9 @@ final class PetSession: ObservableObject {
                 turnID == petOwnedTurnID
             else { return }
             cacheFileChange(item)
+            if let itemID = Self.activeToolItemID(from: item) {
+                activeToolItemIDs.insert(itemID)
+            }
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
@@ -716,6 +745,9 @@ final class PetSession: ObservableObject {
                 turnID == petOwnedTurnID
             else { return }
             cacheFileChange(item)
+            if let itemID = Self.activeToolItemID(from: item) {
+                activeToolItemIDs.remove(itemID)
+            }
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
@@ -746,6 +778,7 @@ final class PetSession: ObservableObject {
             guard threadID == threadInfo?.id, let threadInfo else { return }
             self.threadInfo = threadInfo.updating(runtimeStatus: status)
             isTurnActive = status == .active
+            if status != .active { activeToolItemIDs.removeAll() }
 
         case let .pendingRequest(request):
             guard
@@ -783,6 +816,8 @@ final class PetSession: ObservableObject {
             provisionalTurnEvents = []
             bufferedSelectionEvents = []
             isSubmittingInput = false
+            turnStatus = nil
+            activeToolItemIDs.removeAll()
             lastError = message
             clearPendingRequests()
             clearFileChangeContexts()
@@ -883,6 +918,7 @@ final class PetSession: ObservableObject {
         petOwnedTurnID = nil
         startingTurnID = nil
         provisionalTurnEvents = []
+        activeToolItemIDs.removeAll()
         turnStatus = status
         if let message { lastError = message }
         if status == .failed {
@@ -1021,9 +1057,11 @@ final class PetSession: ObservableObject {
     }
 
     private func resetResponseText() {
+        let changed = !responseText.isEmpty
         responseText = ""
         responseTextByteCount = 0
         responseWasTruncated = false
+        if changed { responseRevision &+= 1 }
     }
 
     private func restoreCapturedText(_ text: String) {
@@ -1037,20 +1075,21 @@ final class PetSession: ObservableObject {
 
     private func appendResponse(_ delta: String) {
         guard !responseWasTruncated else { return }
+        let previous = responseText
         let deltaByteCount = delta.utf8.count
         if responseTextByteCount + deltaByteCount <= Self.responseTextByteLimit {
             responseText.append(delta)
             responseTextByteCount += deltaByteCount
-            return
+        } else {
+            let contentLimit = Self.responseTextByteLimit - Self.responseTruncationMarker.utf8.count
+            let retained = Self.utf8Prefix(responseText, byteLimit: contentLimit)
+            let remaining = contentLimit - retained.utf8.count
+            let appended = Self.utf8Prefix(delta, byteLimit: remaining)
+            responseText = retained + appended + Self.responseTruncationMarker
+            responseTextByteCount = responseText.utf8.count
+            responseWasTruncated = true
         }
-
-        let contentLimit = Self.responseTextByteLimit - Self.responseTruncationMarker.utf8.count
-        let retained = Self.utf8Prefix(responseText, byteLimit: contentLimit)
-        let remaining = contentLimit - retained.utf8.count
-        let appended = Self.utf8Prefix(delta, byteLimit: remaining)
-        responseText = retained + appended + Self.responseTruncationMarker
-        responseTextByteCount = responseText.utf8.count
-        responseWasTruncated = true
+        if responseText != previous { responseRevision &+= 1 }
     }
 
     private static func utf8Prefix(_ value: String, byteLimit: Int) -> String {
@@ -1078,6 +1117,36 @@ final class PetSession: ObservableObject {
             title: type.replacingOccurrences(of: "_", with: " "),
             detail: detail,
             isComplete: completed
+        )
+    }
+
+    private static func activeToolItemID(from item: JSONValue) -> String? {
+        guard
+            let id = item["id"]?.stringValue,
+            let type = item["type"]?.stringValue,
+            type != "agentMessage",
+            type != "userMessage"
+        else { return nil }
+        return id
+    }
+
+    private func publishPresentationState() {
+        let requests = pendingRequests.compactMap { request -> PetPresentationRequest? in
+            guard !respondingRequestIDs.contains(request.id) else { return nil }
+            return PetPresentationRequest(
+                id: request.id,
+                kind: PetPresentationRequestKind(request.kind)
+            )
+        }
+        presentationState = PetPresentationState(
+            health: PetPresentationHealth(healthState),
+            taskID: threadInfo?.id,
+            turnID: activeTurnID,
+            petOwnsTurn: petOwnedTurnID != nil,
+            turnStatus: turnStatus.map(PetPresentationTurnStatus.init),
+            responseRevision: responseRevision,
+            activeToolCount: activeToolItemIDs.count,
+            pendingAttentionRequests: requests
         )
     }
 }
