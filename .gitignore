@@ -3,3 +3,6 @@ DerivedData/
 build/
 *.xcuserstate
 xcuserdata/
+node_modules/
+dist/
+coverage/
