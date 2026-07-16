@@ -1,0 +1,519 @@
+import AppKit
+import Foundation
+import WebKit
+
+enum CharacterWebViewHostStatus: Equatable, Sendable {
+    case loading
+    case ready
+    case fallback
+}
+
+@MainActor
+protocol CharacterWebViewHostDelegate: AnyObject {
+    func characterWebViewHost(
+        _ host: CharacterWebViewHost,
+        didChangeStatus status: CharacterWebViewHostStatus
+    )
+    func characterWebViewHost(
+        _ host: CharacterWebViewHost,
+        didReceive message: CharacterRendererMessage
+    )
+}
+
+extension CharacterWebViewHostDelegate {
+    func characterWebViewHost(
+        _ host: CharacterWebViewHost,
+        didChangeStatus status: CharacterWebViewHostStatus
+    ) {}
+
+    func characterWebViewHost(
+        _ host: CharacterWebViewHost,
+        didReceive message: CharacterRendererMessage
+    ) {}
+}
+
+struct CharacterCallbackSource: Equatable, Sendable {
+    var webViewMatches: Bool
+    var handlerMatches: Bool
+    var isMainFrame: Bool
+    var isPageWorld: Bool
+    var pageURLMatches: Bool
+    var hasCurrentRuntime: Bool
+
+    var isTrusted: Bool {
+        webViewMatches
+            && handlerMatches
+            && isMainFrame
+            && isPageWorld
+            && pageURLMatches
+            && hasCurrentRuntime
+    }
+}
+
+@MainActor
+struct CharacterBridgeInvocation {
+    let body: String
+    let arguments: [String: Any]
+
+    static func command(_ command: CharacterBridgeCommand) -> CharacterBridgeInvocation {
+        switch command {
+        case let .snapshot(snapshot, _):
+            CharacterBridgeInvocation(
+                body: "return await globalThis.desktopPetCharacter.setSnapshot(snapshot);",
+                arguments: ["snapshot": snapshot.propertyList]
+            )
+        case let .event(event):
+            CharacterBridgeInvocation(
+                body: "return await globalThis.desktopPetCharacter.dispatchEvent(event);",
+                arguments: ["event": event.propertyList]
+            )
+        case let .pointer(pointer):
+            CharacterBridgeInvocation(
+                body: "return await globalThis.desktopPetCharacter.setPointer(pointer);",
+                arguments: ["pointer": pointer?.propertyList ?? NSNull()]
+            )
+        }
+    }
+
+    static let dispose = CharacterBridgeInvocation(
+        body: "return await globalThis.desktopPetCharacter?.dispose?.();",
+        arguments: [:]
+    )
+}
+
+@MainActor
+final class CharacterWebViewHost: NSObject {
+    static let resourceSubdirectory = "Resources/Character"
+    static let resourceName = "production"
+    static let resourceExtension = "html"
+
+    let webView: WKWebView
+    let pagePolicy: CharacterPagePolicy
+    weak var delegate: (any CharacterWebViewHostDelegate)?
+
+    private(set) var status: CharacterWebViewHostStatus = .loading
+
+    private let scriptMessageHandler: CharacterWeakScriptMessageHandler
+    private let now: @MainActor () -> TimeInterval
+    private var queue = CharacterCommandQueue()
+    private var recovery: CharacterRecoveryStateMachine
+    private var currentRuntimeID: String?
+    private var timeoutTask: Task<Void, Never>?
+    private var bridgeGeneration: UInt64 = 0
+    private var disposed = false
+
+    convenience init?(
+        frame: NSRect = .zero,
+        bundle: Bundle = .main,
+        delegate: (any CharacterWebViewHostDelegate)? = nil
+    ) {
+        guard let pageURL = bundle.url(
+            forResource: Self.resourceName,
+            withExtension: Self.resourceExtension,
+            subdirectory: Self.resourceSubdirectory
+        ) else { return nil }
+        self.init(
+            frame: frame,
+            pagePolicy: CharacterPagePolicy(
+                pageURL: pageURL,
+                readAccessURL: pageURL.deletingLastPathComponent()
+            ),
+            delegate: delegate
+        )
+    }
+
+    init(
+        frame: NSRect,
+        pagePolicy: CharacterPagePolicy,
+        delegate: (any CharacterWebViewHostDelegate)? = nil,
+        now: @escaping @MainActor () -> TimeInterval = {
+            ProcessInfo.processInfo.systemUptime
+        }
+    ) {
+        let configuration = Self.makeConfiguration()
+        let scriptMessageHandler = CharacterWeakScriptMessageHandler()
+        configuration.userContentController.add(
+            scriptMessageHandler,
+            contentWorld: .page,
+            name: CharacterProtocol.handlerName
+        )
+        webView = WKWebView(frame: frame, configuration: configuration)
+        self.pagePolicy = pagePolicy
+        self.delegate = delegate
+        self.scriptMessageHandler = scriptMessageHandler
+        self.now = now
+        recovery = CharacterRecoveryStateMachine(startedAt: now())
+        super.init()
+
+        scriptMessageHandler.owner = self
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.underPageBackgroundColor = .clear
+        webView.wantsLayer = true
+        webView.layer?.backgroundColor = NSColor.clear.cgColor
+        webView.layer?.isOpaque = false
+        #if DEBUG
+        webView.isInspectable = true
+        #else
+        webView.isInspectable = false
+        #endif
+
+        loadExpectedPage()
+        scheduleRecoveryDeadline()
+    }
+
+    static func makeConfiguration() -> WKWebViewConfiguration {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.allowsAirPlayForMediaPlayback = false
+        return configuration
+    }
+
+    func replaceSnapshot(_ snapshot: CharacterSnapshot) {
+        guard !disposed else { return }
+        queue.replaceSnapshot(snapshot)
+        drainQueue()
+    }
+
+    func replacePointer(_ pointer: CharacterPointer?) {
+        guard !disposed else { return }
+        queue.replacePointer(pointer)
+        drainQueue()
+    }
+
+    func enqueue(_ event: CharacterEvent) {
+        guard !disposed else { return }
+        queue.enqueue(event)
+        drainQueue()
+    }
+
+    func retry() {
+        guard !disposed else { return }
+        queue.rendererBecameUnavailable()
+        currentRuntimeID = nil
+        perform(recovery.retry(at: now()))
+    }
+
+    func dispose() {
+        guard !disposed else { return }
+        disposed = true
+        bridgeGeneration &+= 1
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        queue.dispose()
+
+        let invocation = CharacterBridgeInvocation.dispose
+        let disposingWebView = webView
+        Task { @MainActor in
+            _ = try? await disposingWebView.callAsyncJavaScript(
+                invocation.body,
+                arguments: invocation.arguments,
+                in: nil,
+                contentWorld: .page
+            )
+        }
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: CharacterProtocol.handlerName,
+            contentWorld: .page
+        )
+        scriptMessageHandler.owner = nil
+        delegate = nil
+    }
+
+    private func loadExpectedPage() {
+        guard !disposed else { return }
+        bridgeGeneration &+= 1
+        queue.rendererBecameUnavailable()
+        currentRuntimeID = nil
+        setStatus(.loading)
+        webView.loadFileURL(
+            pagePolicy.pageURL,
+            allowingReadAccessTo: pagePolicy.readAccessURL
+        )
+    }
+
+    private func receive(_ message: WKScriptMessage) {
+        guard !disposed else { return }
+        let result = CharacterRendererMessageValidator.validate(message.body)
+        guard case let .success(rendererMessage) = result else { return }
+        let isReadyMessage: Bool
+        if case .ready = rendererMessage {
+            isReadyMessage = true
+        } else {
+            isReadyMessage = false
+        }
+        let source = CharacterCallbackSource(
+            webViewMatches: message.webView === webView,
+            handlerMatches: message.name == CharacterProtocol.handlerName,
+            isMainFrame: message.frameInfo.isMainFrame,
+            isPageWorld: message.world.name == WKContentWorld.page.name,
+            pageURLMatches: pagePolicy.allowsNavigation(
+                to: message.frameInfo.request.url,
+                targetFrameIsMain: message.frameInfo.isMainFrame
+            ),
+            hasCurrentRuntime: currentRuntimeID != nil || isReadyMessage
+        )
+        guard source.isTrusted else { return }
+
+        switch rendererMessage {
+        case let .ready(runtimeID):
+            guard currentRuntimeID == nil else { return }
+            currentRuntimeID = runtimeID
+            recovery.receivedReady(at: now())
+            queue.rendererBecameReady()
+            scheduleRecoveryDeadline()
+            delegate?.characterWebViewHost(self, didReceive: rendererMessage)
+            drainQueue()
+        case .loadFailed:
+            delegate?.characterWebViewHost(self, didReceive: rendererMessage)
+            perform(recovery.webProcessTerminated(at: now()))
+        case .contextLost:
+            queue.rendererBecameUnavailable()
+            recovery.contextLost(at: now())
+            scheduleRecoveryDeadline()
+            delegate?.characterWebViewHost(self, didReceive: rendererMessage)
+        case .contextRestored:
+            let actions = recovery.contextRestored(at: now())
+            guard !actions.isEmpty else { return }
+            queue.rendererBecameReady()
+            delegate?.characterWebViewHost(self, didReceive: rendererMessage)
+            perform(actions)
+        case .reactionCompleted:
+            delegate?.characterWebViewHost(self, didReceive: rendererMessage)
+        }
+    }
+
+    private func drainQueue() {
+        guard !disposed, let command = queue.nextCommand() else { return }
+        let generation = bridgeGeneration
+        let invocation = CharacterBridgeInvocation.command(command)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.webView.callAsyncJavaScript(
+                    invocation.body,
+                    arguments: invocation.arguments,
+                    in: nil,
+                    contentWorld: .page
+                )
+                self.complete(command, generation: generation, succeeded: true)
+            } catch {
+                self.complete(command, generation: generation, succeeded: false)
+            }
+        }
+    }
+
+    private func complete(
+        _ command: CharacterBridgeCommand,
+        generation: UInt64,
+        succeeded: Bool
+    ) {
+        guard !disposed, bridgeGeneration == generation else { return }
+        queue.commandCompleted(succeeded: succeeded)
+        guard succeeded else {
+            perform(recovery.bridgeRejected(at: now()))
+            return
+        }
+        if case .snapshot = command, recovery.phase == .synchronizing {
+            recovery.snapshotSynchronized(at: now())
+            scheduleRecoveryDeadline()
+        }
+        if queue.isUsable, recovery.phase == .ready {
+            setStatus(.ready)
+        }
+        drainQueue()
+    }
+
+    private func scheduleRecoveryDeadline() {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard !disposed, let deadline = recovery.deadline else { return }
+        let epoch = recovery.epoch
+        let delay = max(deadline - now(), 0)
+        timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled, self.recovery.epoch == epoch else { return }
+            self.timeoutTask = nil
+            self.perform(self.recovery.tick(at: self.now()))
+        }
+    }
+
+    private func perform(_ actions: [CharacterRecoveryAction]) {
+        for action in actions {
+            switch action {
+            case .reloadPage, .replaceWebProcess:
+                loadExpectedPage()
+            case .resyncSnapshot:
+                queue.requestSnapshotResync()
+                drainQueue()
+            case .resetReplacementBudget:
+                break
+            case .enterFallback:
+                queue.rendererBecameUnavailable()
+                currentRuntimeID = nil
+                setStatus(.fallback)
+            }
+        }
+        scheduleRecoveryDeadline()
+    }
+
+    private func setStatus(_ status: CharacterWebViewHostStatus) {
+        guard self.status != status else { return }
+        self.status = status
+        delegate?.characterWebViewHost(self, didChangeStatus: status)
+    }
+}
+
+extension CharacterWebViewHost: WKScriptMessageHandler {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        receive(message)
+    }
+}
+
+extension CharacterWebViewHost: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        let allowed = self.webView === webView
+            && pagePolicy.allowsNavigation(
+                to: navigationAction.request.url,
+                targetFrameIsMain: navigationAction.targetFrame?.isMainFrame == true
+            )
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
+    ) {
+        let allowed = self.webView === webView
+            && navigationResponse.canShowMIMEType
+            && pagePolicy.allowsNavigation(
+                to: navigationResponse.response.url,
+                targetFrameIsMain: navigationResponse.isForMainFrame
+            )
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @MainActor @Sendable (
+            URLSession.AuthChallengeDisposition,
+            URLCredential?
+        ) -> Void
+    ) {
+        completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard self.webView === webView, !disposed else { return }
+        queue.rendererBecameUnavailable()
+        currentRuntimeID = nil
+        perform(recovery.webProcessTerminated(at: now()))
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFail navigation: WKNavigation!,
+        withError error: any Error
+    ) {
+        handleNavigationFailure(from: webView)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: any Error
+    ) {
+        handleNavigationFailure(from: webView)
+    }
+
+    private func handleNavigationFailure(from webView: WKWebView) {
+        guard self.webView === webView, !disposed else { return }
+        queue.rendererBecameUnavailable()
+        currentRuntimeID = nil
+        perform(recovery.webProcessTerminated(at: now()))
+    }
+}
+
+extension CharacterWebViewHost: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(.deny)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable () -> Void
+    ) {
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
+        completionHandler(false)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable (String?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+private final class CharacterWeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var owner: CharacterWebViewHost?
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        owner?.userContentController(userContentController, didReceive: message)
+    }
+}
