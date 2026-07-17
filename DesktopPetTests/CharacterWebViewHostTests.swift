@@ -305,6 +305,7 @@ struct CharacterWebViewHostTests {
             reduceMotion: true,
             maximumPixelRatio: 1.25
         ))
+        try await Task.sleep(for: .milliseconds(100))
 
         #expect(host.state == .ready)
         #expect(host.loadGeneration == activeGeneration)
@@ -481,6 +482,13 @@ private struct HostedRuntimeFixture {
         globalThis.desktopPetCharacter = Object.freeze({
           receive: async (operation, payload) => {
             if (operation === "configure" && payload.avatar === \(rejectedAvatarLiteral)) {
+              window.webkit.messageHandlers.desktopPetRenderer.postMessage({
+                type: "error",
+                protocolVersion: 1,
+                code: "avatar_configuration_failed",
+                message: "avatar unusable",
+                recoverable: true
+              });
               throw new Error("avatar unusable");
             }
             const command = JSON.parse(JSON.stringify({ operation, payload }));
@@ -519,4 +527,4 @@ private struct HostedRuntimeFixture {
     }
 }
 
-private let lockedCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'"
+private let lockedCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' desktop-pet-asset:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'"

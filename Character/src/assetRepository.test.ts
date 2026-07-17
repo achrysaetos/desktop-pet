@@ -4,7 +4,11 @@ import { VRMAnimation } from "@pixiv/three-vrm-animation";
 import { describe, expect, it, vi } from "vitest";
 
 import { MOTIONS } from "./catalog";
-import { AssetRepository, type LoadedAsset } from "./assetRepository";
+import {
+  AssetRepository,
+  runtimeAssetBaseUrl,
+  type LoadedAsset,
+} from "./assetRepository";
 
 function fakeVrm(): VRM {
   return {
@@ -14,6 +18,14 @@ function fakeVrm(): VRM {
 }
 
 describe("AssetRepository", () => {
+  it("uses the native root-confined asset scheme only for bundled file pages", () => {
+    expect(runtimeAssetBaseUrl("file:", "./")).toBe(
+      "desktop-pet-asset://runtime/",
+    );
+    expect(runtimeAssetBaseUrl("https:", "./")).toBe("./");
+    expect(runtimeAssetBaseUrl("http:", "/character/")).toBe("/character/");
+  });
+
   it("loads each motion once and reuses one shared result", async () => {
     const loadAsync = vi.fn(async (_url: string): Promise<LoadedAsset> => ({
       userData: { vrmAnimations: [new VRMAnimation()] },

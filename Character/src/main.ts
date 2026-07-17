@@ -1,7 +1,11 @@
 import "./styles.css";
 
 import { AnimationController } from "./animationController";
-import { AssetRepository, createAssetLoader } from "./assetRepository";
+import {
+  AssetRepository,
+  createAssetLoader,
+  runtimeAssetBaseUrl,
+} from "./assetRepository";
 import {
   RuntimeRootMismatchError,
   classifyBootstrapFailure,
@@ -85,7 +89,7 @@ try {
   const life = new ProceduralLife();
   const repository = new AssetRepository(
     createAssetLoader(),
-    import.meta.env.BASE_URL,
+    runtimeAssetBaseUrl(window.location.protocol, import.meta.env.BASE_URL),
   );
   controller = new AnimationController({
     scene: renderer.scene,

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import html from "../index.html?raw";
-import { CHARACTER_VITE_CONFIG } from "../vite.config";
+import {
+  CHARACTER_VITE_CONFIG,
+  classicFileEntry,
+} from "../vite.config";
 import mainSource from "./main.ts?raw";
 
 describe("production character entry", () => {
@@ -10,6 +13,11 @@ describe("production character entry", () => {
       base: "./",
       build: { sourcemap: false },
     });
+    expect(
+      classicFileEntry(
+        '<script type="module" crossorigin src="./assets/index-hash.js"></script>',
+      ),
+    ).toBe('<script defer src="./assets/index-hash.js"></script>');
   });
 
   it("contains only the render canvas and a strict local-only policy", () => {
@@ -17,6 +25,7 @@ describe("production character entry", () => {
     expect(html).toContain('src="./src/main.ts"');
     expect(html).toContain("default-src 'none'");
     expect(html).toContain("connect-src 'self'");
+    expect(html).toContain("desktop-pet-asset:");
     expect(html).not.toContain("<select");
     expect(html).not.toContain("<button");
     expect(html).not.toContain('id="controls"');

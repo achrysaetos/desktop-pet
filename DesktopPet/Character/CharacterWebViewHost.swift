@@ -62,7 +62,7 @@ struct CharacterRuntimeResource: Equatable {
         "script-src": ["'self'"],
         "style-src": ["'self'"],
         "img-src": ["'self'", "data:", "blob:"],
-        "connect-src": ["'self'"],
+        "connect-src": ["'self'", "desktop-pet-asset:"],
         "object-src": ["'none'"],
         "base-uri": ["'none'"],
         "form-action": ["'none'"],
@@ -246,6 +246,7 @@ final class CharacterWebViewHost: NSObject {
 
     private let runtime: CharacterRuntimeResource
     private let navigationPolicy: CharacterNavigationPolicy
+    private let assetSchemeHandler: CharacterRuntimeAssetSchemeHandler
     private let caller: WKCharacterJavaScriptCaller
     private let webViewFactory: (WKWebViewConfiguration) -> WKWebView
     private let automaticallyLoad: Bool
@@ -275,6 +276,7 @@ final class CharacterWebViewHost: NSObject {
     ) {
         self.runtime = runtime
         navigationPolicy = CharacterNavigationPolicy(runtime: runtime)
+        assetSchemeHandler = CharacterRuntimeAssetSchemeHandler(rootURL: runtime.rootURL)
         caller = WKCharacterJavaScriptCaller()
         commandBridge = CharacterCommandBridge(caller: caller)
         self.webViewFactory = webViewFactory
@@ -334,6 +336,10 @@ final class CharacterWebViewHost: NSObject {
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.setURLSchemeHandler(
+            assetSchemeHandler,
+            forURLScheme: CharacterRuntimeAssetResolver.scheme
+        )
 
         let proxy = CharacterScriptMessageProxy(
             target: self,
@@ -423,6 +429,9 @@ final class CharacterWebViewHost: NSObject {
                 await self.completeHandshake(generation: generation)
             }
         case let .error(error):
+            if Self.configurationResultErrorCodes.contains(error.code) {
+                return
+            }
             if error.recoverable {
                 handleRecoverableFailure(
                     error.code == "context_lost"
@@ -501,6 +510,11 @@ final class CharacterWebViewHost: NSObject {
         false
         #endif
     }
+
+    private static let configurationResultErrorCodes: Set<String> = [
+        "avatar_configuration_failed",
+        "avatar_configuration_superseded",
+    ]
 }
 
 @MainActor
