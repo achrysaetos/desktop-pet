@@ -16,7 +16,7 @@ const REQUIRED_CSP_DIRECTIVES = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' desktop-pet-asset:",
   "img-src 'self' blob: data:",
   "font-src 'none'",
   "media-src 'none'",

@@ -36,12 +36,29 @@ describe("production bundle verifier", () => {
     );
     await writeFile(
       join(fixture.output, "production.html"),
-      '<link rel="stylesheet" href="./assets/production.css"><script type="module" src="./assets/character.js"></script>',
+      '<link rel="stylesheet" href="./assets/production.css"><script defer src="./assets/character.js"></script>',
     );
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
     expect(result).toEqual({ files: 11, models: 2, motions: 6 });
+  });
+
+  it.each([
+    ["module entry", '<link rel="stylesheet" href="./assets/production-fixture.css"><script type="module" src="./assets/character-fixture.js"></script>'],
+    ["script crossorigin", '<link rel="stylesheet" href="./assets/production-fixture.css"><script defer crossorigin src="./assets/character-fixture.js"></script>'],
+    ["stylesheet crossorigin", '<link rel="stylesheet" crossorigin href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>'],
+    ["non-deferred entry", '<link rel="stylesheet" href="./assets/production-fixture.css"><script src="./assets/character-fixture.js"></script>'],
+    ["missing entry", '<link rel="stylesheet" href="./assets/production-fixture.css">'],
+    ["duplicate entry", '<link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script><script defer src="./assets/character-fixture.js"></script>'],
+    ["inline entry", '<link rel="stylesheet" href="./assets/production-fixture.css"><script defer>globalThis.desktopPetCharacter={}</script>'],
+  ])("rejects a %s in production HTML", async (_label, html) => {
+    const fixture = await createFixture();
+    await writeFile(join(fixture.output, "production.html"), html);
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow("file-compatible");
   });
 
   it.each([
@@ -122,12 +139,12 @@ async function createFixture() {
   await cp(publicRoot, output, { recursive: true });
   await writeFile(
     join(output, "production.html"),
-    '<link rel="stylesheet" href="./assets/production-fixture.css"><script type="module" src="./assets/character-fixture.js"></script>',
+    '<link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>',
   );
   await writeFile(
     join(output, "assets/production-fixture.css"),
     "body{background:url(../models/female.vrm)}",
   );
-  await writeFile(join(output, "assets/character-fixture.js"), "export{};");
+  await writeFile(join(output, "assets/character-fixture.js"), "globalThis.character=true;");
   return { output, publicRoot };
 }

@@ -21,6 +21,15 @@ export interface AssetLoader {
   loadAsync(url: string): Promise<LoadedAsset>;
 }
 
+export const BUNDLED_ASSET_BASE_URL = "desktop-pet-asset://runtime/";
+
+export function runtimeAssetBaseUrl(
+  pageProtocol: string,
+  webBaseUrl: string,
+): string {
+  return pageProtocol === "file:" ? BUNDLED_ASSET_BASE_URL : webBaseUrl;
+}
+
 export function createAssetLoader(): AssetLoader {
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));

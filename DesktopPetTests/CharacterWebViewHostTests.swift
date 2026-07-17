@@ -5,12 +5,22 @@ import XCTest
 @MainActor
 final class CharacterWebViewHostTests: XCTestCase {
     func testConfigurationIsEphemeralAndDisablesAmbientCapabilities() {
-        let configuration = CharacterWebViewHost.makeConfiguration()
+        let assetSchemeHandler = CharacterRuntimeAssetSchemeHandler(
+            rootURL: FileManager.default.temporaryDirectory
+        )
+        let configuration = CharacterWebViewHost.makeConfiguration(
+            assetSchemeHandler: assetSchemeHandler
+        )
 
         XCTAssertFalse(configuration.websiteDataStore.isPersistent)
         XCTAssertFalse(configuration.preferences.javaScriptCanOpenWindowsAutomatically)
         XCTAssertEqual(configuration.mediaTypesRequiringUserActionForPlayback, .all)
         XCTAssertFalse(configuration.allowsAirPlayForMediaPlayback)
+        XCTAssertTrue(
+            configuration.urlSchemeHandler(
+                forURLScheme: CharacterRuntimeAssetResolver.scheme
+            ) === assetSchemeHandler
+        )
     }
 
     func testProductionPageUsesBundleRelativeCharacterSubdirectory() {
@@ -144,6 +154,11 @@ final class CharacterWebViewHostTests: XCTestCase {
         )
         let container = host.view
         let original = host.webView
+        let originalAssetHandler = try XCTUnwrap(
+            original.configuration.urlSchemeHandler(
+                forURLScheme: "desktop-pet-asset"
+            )
+        )
 
         host.webViewWebContentProcessDidTerminate(original)
 
@@ -151,6 +166,11 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertFalse(original === host.webView)
         XCTAssertEqual(host.view.subviews.count, 1)
         XCTAssertTrue(host.view.subviews.first === host.webView)
+        XCTAssertTrue(
+            originalAssetHandler === host.webView.configuration.urlSchemeHandler(
+                forURLScheme: "desktop-pet-asset"
+            )
+        )
         XCTAssertNil(original.navigationDelegate)
         XCTAssertNil(original.uiDelegate)
         host.dispose()

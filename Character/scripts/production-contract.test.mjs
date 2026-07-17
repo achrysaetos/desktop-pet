@@ -9,7 +9,7 @@ describe("production character build contract", () => {
     expect(html).toContain("default-src 'none'");
     expect(html).toContain("script-src 'self'");
     expect(html).toContain("style-src 'self'");
-    expect(html).toContain("connect-src 'self'");
+    expect(html).toContain("connect-src 'self' desktop-pet-asset:");
     expect(html).toContain("img-src 'self' blob: data:");
     expect(html).toContain("font-src 'none'");
     expect(html).toContain("media-src 'none'");
@@ -62,6 +62,8 @@ describe("production character build contract", () => {
     expect(config).not.toContain("rollupOptions:");
     expect(config).not.toContain("scrubForbiddenOutputLiterals");
     expect(config).not.toContain("replaceAll");
+    expect(config).toContain('import { classicFileEntryPlugin } from "./vite.file-entry.ts"');
+    expect(config).toContain("plugins: [classicFileEntryPlugin]");
 
   });
 
@@ -82,6 +84,8 @@ describe("production character build contract", () => {
     expect(config).toContain("sourcemap: false");
     expect(config).toContain('entryFileNames: "assets/character.js"');
     expect(config).toContain('assetFileNames: "assets/[name][extname]"');
+    expect(config).toContain('import { classicFileEntryPlugin } from "./vite.file-entry.ts"');
+    expect(config).toContain("plugins: [classicFileEntryPlugin]");
   });
 
   it("checks embedded freshness in a temporary directory with pinned tools", async () => {

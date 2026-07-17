@@ -197,6 +197,7 @@ final class CharacterWebViewHost: NSObject {
     private(set) var status: CharacterWebViewHostStatus = .loading
 
     private var scriptMessageHandler: CharacterWeakScriptMessageHandler
+    private let assetSchemeHandler: CharacterRuntimeAssetSchemeHandler
     private let now: @MainActor () -> TimeInterval
     private let commandTimeoutMilliseconds: Int
     private var queue = CharacterCommandQueue()
@@ -255,7 +256,12 @@ final class CharacterWebViewHost: NSObject {
             ProcessInfo.processInfo.systemUptime
         }
     ) {
-        let configuration = Self.makeConfiguration()
+        let assetSchemeHandler = CharacterRuntimeAssetSchemeHandler(
+            rootURL: pagePolicy.readAccessURL
+        )
+        let configuration = Self.makeConfiguration(
+            assetSchemeHandler: assetSchemeHandler
+        )
         let scriptMessageHandler = CharacterWeakScriptMessageHandler(documentGeneration: 1)
         configuration.userContentController.add(
             scriptMessageHandler,
@@ -269,6 +275,7 @@ final class CharacterWebViewHost: NSObject {
         self.pagePolicy = pagePolicy
         self.delegate = delegate
         self.scriptMessageHandler = scriptMessageHandler
+        self.assetSchemeHandler = assetSchemeHandler
         self.commandTimeoutMilliseconds = max(commandTimeoutMilliseconds, 1)
         self.now = now
         recovery = CharacterRecoveryStateMachine(startedAt: now())
@@ -298,12 +305,18 @@ final class CharacterWebViewHost: NSObject {
         )
     }
 
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    static func makeConfiguration(
+        assetSchemeHandler: CharacterRuntimeAssetSchemeHandler
+    ) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.allowsAirPlayForMediaPlayback = false
+        configuration.setURLSchemeHandler(
+            assetSchemeHandler,
+            forURLScheme: CharacterRuntimeAssetResolver.scheme
+        )
         return configuration
     }
 
@@ -391,7 +404,9 @@ final class CharacterWebViewHost: NSObject {
         let handler = CharacterWeakScriptMessageHandler(
             documentGeneration: documentGeneration
         )
-        let configuration = Self.makeConfiguration()
+        let configuration = Self.makeConfiguration(
+            assetSchemeHandler: assetSchemeHandler
+        )
         configuration.userContentController.add(
             handler,
             contentWorld: .page,

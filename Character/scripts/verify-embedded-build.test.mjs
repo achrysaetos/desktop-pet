@@ -10,7 +10,7 @@ const validPolicy = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' desktop-pet-asset:",
   "img-src 'self' blob: data:",
   "font-src 'none'",
   "media-src 'none'",
@@ -22,7 +22,7 @@ const validPolicy = [
 ].join("; ");
 const executableTags = [
   '<link rel="stylesheet" href="./assets/production.css">',
-  '<script type="module" src="./assets/character.js"></script>',
+  '<script defer src="./assets/character.js"></script>',
 ].join("");
 
 afterEach(async () => {
@@ -56,7 +56,7 @@ describe("embedded character bundle verifier", () => {
     ["remote URL", async (fixture) => writeFile(join(fixture.output, "assets/character.js"), 'fetch("https://example.com")')],
     ["escaped remote URL", async (fixture) => writeFile(join(fixture.output, "assets/character.js"), 'fetch("https\\x3a//example.com")')],
     ["development controls", async (fixture) => writeFile(join(fixture.output, "production.html"), '<div id="controls"></div>')],
-    ["missing CSP", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script type="module" src="./assets/character.js"></script>')],
+    ["missing CSP", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script defer src="./assets/character.js"></script>')],
   ])("rejects a %s", async (_label, mutate) => {
     const fixture = await createFixture();
     await mutate(fixture);
@@ -64,6 +64,26 @@ describe("embedded character bundle verifier", () => {
     await expect(
       verifier.verifyEmbeddedBuild(fixture.output),
     ).rejects.toThrow();
+  });
+
+  it.each([
+    ["module entry", '<link rel="stylesheet" href="./assets/production.css"><script type="module" src="./assets/character.js"></script>'],
+    ["script crossorigin", '<link rel="stylesheet" href="./assets/production.css"><script defer crossorigin src="./assets/character.js"></script>'],
+    ["stylesheet crossorigin", '<link rel="stylesheet" crossorigin href="./assets/production.css"><script defer src="./assets/character.js"></script>'],
+    ["non-deferred entry", '<link rel="stylesheet" href="./assets/production.css"><script src="./assets/character.js"></script>'],
+    ["missing entry", '<link rel="stylesheet" href="./assets/production.css">'],
+    ["duplicate entry", '<link rel="stylesheet" href="./assets/production.css"><script defer src="./assets/character.js"></script><script defer src="./assets/character.js"></script>'],
+    ["inline entry", '<link rel="stylesheet" href="./assets/production.css"><script defer>globalThis.desktopPetCharacter={}</script>'],
+  ])("rejects a %s", async (_label, executableHtml) => {
+    const fixture = await createFixture();
+    await writeFile(
+      join(fixture.output, "production.html"),
+      `<meta http-equiv="Content-Security-Policy" content="${validPolicy}">${executableHtml}`,
+    );
+
+    await expect(
+      verifier.verifyEmbeddedBuild(fixture.output),
+    ).rejects.toThrow("file-compatible");
   });
 
   it("rejects a symlink", async () => {
@@ -122,7 +142,7 @@ async function createFixture() {
     `<meta http-equiv="Content-Security-Policy" content="${validPolicy}">${executableTags}`,
   );
   await writeFile(join(output, "assets/production.css"), "html{background:transparent}");
-  await writeFile(join(output, "assets/character.js"), "export{};");
+  await writeFile(join(output, "assets/character.js"), "globalThis.character=true;");
   await cp(output, reference, { recursive: true });
   return { output, reference };
 }

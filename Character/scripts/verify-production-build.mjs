@@ -118,11 +118,78 @@ export async function validateCharacterWebFiles(outputDirectory, files, errors) 
       }
       if (extname(name) === ".html") {
         validateHtmlUrls(path, content, errors);
+        validateFileCompatibleEntry(path, content, errors);
       } else if (extname(name) === ".css") {
         validateCssUrls(path, content, errors);
       }
     }
   }
+}
+
+function validateFileCompatibleEntry(path, content, errors) {
+  const activeHtml = content.replace(/<!--[\s\S]*?-->/g, "");
+  const scripts = [...activeHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)];
+  const script = scripts.length === 1
+    ? parseTagAttributes(scripts[0][0].match(/^<script\b[^>]*>/i)?.[0], "script")
+    : null;
+  const expectedScript = script !== null
+    && script.size === 2
+    && script.get("defer") === null
+    && CHARACTER_SCRIPT.test(stripRelativePrefix(script.get("src")));
+
+  const stylesheets = [];
+  for (const match of activeHtml.matchAll(/<link\b[^>]*>/gi)) {
+    const attributes = parseTagAttributes(match[0], "link");
+    if (attributes?.get("rel")?.toLowerCase() === "stylesheet") {
+      stylesheets.push(attributes);
+    }
+  }
+  const stylesheet = stylesheets.length === 1 ? stylesheets[0] : null;
+  const expectedStylesheet = stylesheet !== null
+    && stylesheet.size === 2
+    && PRODUCTION_STYLE.test(stripRelativePrefix(stylesheet.get("href")));
+
+  if (
+    scripts.length !== 1
+    || scripts[0][1].trim().length !== 0
+    || !expectedScript
+    || !expectedStylesheet
+  ) {
+    errors.push(
+      `${path}: expected exactly one file-compatible deferred script and stylesheet`,
+    );
+  }
+}
+
+function parseTagAttributes(tag, tagName) {
+  if (tag === undefined) {
+    return null;
+  }
+  let source = tag.slice(tagName.length + 1, -1);
+  const attributes = new Map();
+  const attribute = /^\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/;
+  while (source.length > 0) {
+    const match = source.match(attribute);
+    if (match === null) {
+      return source.trim().length === 0 ? attributes : null;
+    }
+    const name = match[1].toLowerCase();
+    if (attributes.has(name)) {
+      return null;
+    }
+    const hasValue = match[2] !== undefined
+      || match[3] !== undefined
+      || match[4] !== undefined;
+    attributes.set(name, hasValue ? match[2] ?? match[3] ?? match[4] : null);
+    source = source.slice(match[0].length);
+  }
+  return attributes;
+}
+
+function stripRelativePrefix(value) {
+  return typeof value === "string" && value.startsWith("./")
+    ? value.slice(2)
+    : "";
 }
 
 function stripKnownInertReferences(content) {

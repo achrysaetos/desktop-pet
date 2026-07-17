@@ -122,6 +122,14 @@ final class CharacterProtocolTests: XCTestCase {
         )
         XCTAssertEqual(
             CharacterRendererMessageValidator.validate([
+                "kind": "ready",
+                "runtimeID": "runtime-javascript",
+                "protocolVersion": NSNumber(value: 1),
+            ]),
+            .success(.ready(runtimeID: "runtime-javascript"))
+        )
+        XCTAssertEqual(
+            CharacterRendererMessageValidator.validate([
                 "kind": "loadFailed",
                 "category": "asset",
                 "diagnostic": String(repeating: "x", count: 128),
@@ -146,6 +154,7 @@ final class CharacterProtocolTests: XCTestCase {
 
         let rejected: [Any] = [
             ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": 2],
+            ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": NSNumber(value: true)],
             ["kind": "ready", "runtimeID": "", "protocolVersion": 1],
             ["kind": "contextLost", "extra": "secret"],
             ["kind": "loadFailed", "category": "rawError", "diagnostic": "x"],

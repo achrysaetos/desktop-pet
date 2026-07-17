@@ -1,7 +1,9 @@
 import { defineConfig } from "vite";
+import { classicFileEntryPlugin } from "./vite.file-entry.ts";
 
 export default defineConfig({
   base: "./",
+  plugins: [classicFileEntryPlugin],
   publicDir: false,
   build: {
     assetsInlineLimit: 0,
