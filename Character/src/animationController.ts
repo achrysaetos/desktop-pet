@@ -52,6 +52,7 @@ export interface AnimationControllerOptions {
   adapters: PlaybackAdapters;
   onStateChange?: (snapshot: ControllerSnapshot) => void;
   onAvatarCommitted?: (vrm: VRM) => void;
+  onProceduralUpdate?: (vrm: VRM, delta: number) => void;
 }
 
 interface PlaybackBundle {
@@ -198,12 +199,36 @@ export class AnimationController {
     this.startTransition(id);
   }
 
+  public replaceMotion(id: MotionId): void {
+    if (this.bundle === null || this.state.motion === null) {
+      return;
+    }
+
+    if (this.fade !== null) {
+      this.fade.source.stop();
+      this.fade = null;
+    }
+    this.pendingMotion = null;
+    this.queuedReturn = null;
+    this.playbackGeneration += 1;
+
+    if (id !== this.state.motion) {
+      this.startTransition(id);
+      return;
+    }
+
+    const { action, looping } = this.prepareAction(id);
+    this.recordActiveMotion(id, action, looping);
+    this.updateState({ motion: id });
+  }
+
   public update(delta: number): void {
     if (this.bundle === null) {
       return;
     }
 
     this.bundle.mixer.update(delta);
+    this.options.onProceduralUpdate?.(this.bundle.vrm, delta);
     this.bundle.vrm.update(delta);
 
     if (this.fade !== null) {
@@ -393,29 +418,11 @@ export class AnimationController {
       throw new Error(`Missing action for transition to ${id}`);
     }
 
-    const looping = isLoopingMotion(id);
-    target
-      .reset()
-      .setLoop(
-        looping ? LoopRepeat : LoopOnce,
-        looping ? Number.POSITIVE_INFINITY : 1,
-      )
-      .setEffectiveTimeScale(1)
-      .setEffectiveWeight(1);
-    target.clampWhenFinished = !looping;
-    target.play();
+    const prepared = this.prepareAction(id);
+    const looping = prepared.looping;
     source.crossFadeTo(target, FADE_DURATION, false);
 
-    if (looping) {
-      this.persistentMotion = id;
-      this.oneShot = null;
-    } else {
-      this.oneShot = {
-        action: target,
-        generation: this.playbackGeneration,
-        returnTo: this.persistentMotion,
-      };
-    }
+    this.recordActiveMotion(id, target, looping);
     this.fade = {
       source,
       target,
@@ -423,6 +430,45 @@ export class AnimationController {
       remaining: FADE_DURATION,
     };
     this.updateState({ motion: id });
+  }
+
+  private prepareAction(id: MotionId): {
+    action: AnimationAction;
+    looping: boolean;
+  } {
+    const action = this.bundle?.actions.get(id);
+    if (action === undefined) {
+      throw new Error(`Missing action: ${id}`);
+    }
+    const looping = isLoopingMotion(id);
+    action
+      .reset()
+      .setLoop(
+        looping ? LoopRepeat : LoopOnce,
+        looping ? Number.POSITIVE_INFINITY : 1,
+      )
+      .setEffectiveTimeScale(1)
+      .setEffectiveWeight(1);
+    action.clampWhenFinished = !looping;
+    action.play();
+    return { action, looping };
+  }
+
+  private recordActiveMotion(
+    id: MotionId,
+    action: AnimationAction,
+    looping: boolean,
+  ): void {
+    if (looping) {
+      this.persistentMotion = id;
+      this.oneShot = null;
+    } else {
+      this.oneShot = {
+        action,
+        generation: this.playbackGeneration,
+        returnTo: this.persistentMotion,
+      };
+    }
   }
 
   private disposeBundle(bundle: PlaybackBundle): void {

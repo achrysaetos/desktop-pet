@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AnimationController,
   type AnimationAssets,
+  type ControllerSnapshot,
   type PlaybackAdapters,
 } from "./animationController";
 import { MOTIONS, type AvatarId, type MotionId } from "./catalog";
@@ -98,13 +99,16 @@ function createHarness() {
   const scene = new Scene();
   const snapshots: unknown[] = [];
   const committed: VRM[] = [];
-  const controller = new AnimationController({
+  const proceduralUpdate = vi.fn((_vrm: VRM, _delta: number) => undefined);
+  const options = {
     scene,
     assets,
     adapters,
-    onStateChange: (snapshot) => snapshots.push(snapshot),
-    onAvatarCommitted: (vrm) => committed.push(vrm),
-  });
+    onStateChange: (snapshot: ControllerSnapshot) => snapshots.push(snapshot),
+    onAvatarCommitted: (vrm: VRM) => committed.push(vrm),
+    onProceduralUpdate: proceduralUpdate,
+  };
+  const controller = new AnimationController(options);
 
   return {
     adapters,
@@ -122,6 +126,7 @@ function createHarness() {
     mixers,
     motions,
     prepareVrm,
+    proceduralUpdate,
     scene,
     snapshots,
   };
@@ -316,6 +321,26 @@ describe("AnimationController", () => {
     expect(arms_hip_hop_dance.getEffectiveWeight()).toBeCloseTo(1, 5);
   });
 
+  it("updates mixer, procedural overlays, then the VRM in order", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    const order: string[] = [];
+    vi.spyOn(harness.mixers[0]!, "update").mockImplementation(() => {
+      order.push("mixer");
+      return harness.mixers[0]!;
+    });
+    harness.proceduralUpdate.mockImplementation(() => {
+      order.push("procedural");
+    });
+    vi.mocked(harness.avatars.female.update).mockImplementation(() => {
+      order.push("vrm");
+    });
+
+    harness.controller.update(0.1);
+
+    expect(order).toEqual(["mixer", "procedural", "vrm"]);
+  });
+
   it("keeps the explicit talking role looping until intent changes", async () => {
     const harness = createHarness();
     harness.durations.set("talking", 0.5);
@@ -358,6 +383,33 @@ describe("AnimationController", () => {
     expect(arms_hip_hop_dance.isRunning()).toBe(false);
     expect(talking.isRunning()).toBe(false);
     expect(snake_hip_hop_dance.isRunning()).toBe(true);
+  });
+
+  it("replaces an in-flight reaction without queuing behind its fade", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    harness.controller.requestMotion("arms_hip_hop_dance");
+    harness.controller.update(0.125);
+    const controller = harness.controller as AnimationController & {
+      replaceMotion?: (id: MotionId) => void;
+    };
+
+    expect(controller.replaceMotion).toBeTypeOf("function");
+    controller.replaceMotion?.("thoughtful_head_shake");
+
+    expect(harness.controller.snapshot.motion).toBe(
+      "thoughtful_head_shake",
+    );
+    harness.controller.update(0.25);
+    const mixer = harness.mixers[0]!;
+    expect(
+      mixer.existingAction(harness.clips.get("arms_hip_hop_dance")!)
+        ?.isRunning(),
+    ).toBe(false);
+    expect(
+      mixer.existingAction(harness.clips.get("thoughtful_head_shake")!)
+        ?.isRunning(),
+    ).toBe(true);
   });
 
   it("coalesces a duplicate request for the active one-shot", async () => {
