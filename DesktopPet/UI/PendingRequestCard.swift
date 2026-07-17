@@ -4,6 +4,7 @@ import SwiftUI
 struct PendingRequestCard: View {
     @ObservedObject var session: PetSession
     let request: PendingServerRequest
+    let onAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -18,13 +19,13 @@ struct PendingRequestCard: View {
             Group {
                 switch request.kind {
                 case .commandApproval, .fileApproval:
-                    ApprovalRequestCard(session: session, request: request)
+                    ApprovalRequestCard(session: session, request: request, onAnswer: onAnswer)
                 case .permissionApproval:
-                    PermissionRequestCard(session: session, request: request)
+                    PermissionRequestCard(session: session, request: request, onAnswer: onAnswer)
                 case .userInput:
-                    UserInputRequestCard(session: session, request: request)
+                    UserInputRequestCard(session: session, request: request, onAnswer: onAnswer)
                 case .mcpElicitation:
-                    MCPRequestCard(session: session, request: request)
+                    MCPRequestCard(session: session, request: request, onAnswer: onAnswer)
                 case .unsupported:
                     EmptyView()
                 }
@@ -47,6 +48,7 @@ struct PendingRequestCard: View {
 private struct ApprovalRequestCard: View {
     @ObservedObject var session: PetSession
     let request: PendingServerRequest
+    let onAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -110,13 +112,14 @@ private struct ApprovalRequestCard: View {
     }
 
     private func answer(_ decision: ApprovalDecision) {
-        Task { await session.answer(request, with: .approval(decision)) }
+        onAnswer(request, .approval(decision))
     }
 }
 
 private struct PermissionRequestCard: View {
     @ObservedObject var session: PetSession
     let request: PendingServerRequest
+    let onAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -146,24 +149,20 @@ private struct PermissionRequestCard: View {
 
             HStack {
                 Button("Grant turn") {
-                    Task {
-                        await session.answer(
-                            request,
-                            with: .grantPermissions(request.requestedPermissions, scope: .turn)
-                        )
-                    }
+                    onAnswer(
+                        request,
+                        .grantPermissions(request.requestedPermissions, scope: .turn)
+                    )
                 }
                 .buttonStyle(.borderedProminent)
                 Button("Grant session") {
-                    Task {
-                        await session.answer(
-                            request,
-                            with: .grantPermissions(request.requestedPermissions, scope: .session)
-                        )
-                    }
+                    onAnswer(
+                        request,
+                        .grantPermissions(request.requestedPermissions, scope: .session)
+                    )
                 }
                 Button("Deny", role: .destructive) {
-                    Task { await session.answer(request, with: .denyPermissions) }
+                    onAnswer(request, .denyPermissions)
                 }
             }
             .controlSize(.small)
@@ -196,14 +195,20 @@ private struct UserInputQuestion: Identifiable {
 private struct UserInputRequestCard: View {
     @ObservedObject var session: PetSession
     let request: PendingServerRequest
+    let onAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
     let questions: [UserInputQuestion]
 
     @State private var selections: [String: String]
     @State private var freeText: [String: String]
 
-    init(session: PetSession, request: PendingServerRequest) {
+    init(
+        session: PetSession,
+        request: PendingServerRequest,
+        onAnswer: @escaping (PendingServerRequest, ServerRequestAnswer) -> Void
+    ) {
         self.session = session
         self.request = request
+        self.onAnswer = onAnswer
         questions = request.params["questions"]?.arrayValue?.compactMap(UserInputQuestion.init) ?? []
         _selections = State(
             initialValue: Dictionary(
@@ -265,11 +270,11 @@ private struct UserInputRequestCard: View {
                         let answer = typed.isEmpty ? selections[question.id, default: ""] : typed
                         answers[question.id] = answer.isEmpty ? [] : [answer]
                     }
-                    Task { await session.answer(request, with: .userInput(answers)) }
+                    onAnswer(request, .userInput(answers))
                 }
                 .buttonStyle(.borderedProminent)
                 Button("Cancel", role: .destructive) {
-                    Task { await session.answer(request, with: .userInput([:])) }
+                    onAnswer(request, .userInput([:]))
                 }
             }
             .controlSize(.small)
@@ -290,15 +295,21 @@ private struct UserInputRequestCard: View {
 private struct MCPRequestCard: View {
     @ObservedObject var session: PetSession
     let request: PendingServerRequest
+    let onAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
     let descriptor: MCPFormDescriptor
 
     @State private var values: [String: String]
     @State private var rawJSON = "{}"
     @State private var validationError: String?
 
-    init(session: PetSession, request: PendingServerRequest) {
+    init(
+        session: PetSession,
+        request: PendingServerRequest,
+        onAnswer: @escaping (PendingServerRequest, ServerRequestAnswer) -> Void
+    ) {
         self.session = session
         self.request = request
+        self.onAnswer = onAnswer
         descriptor = MCPFormDescriptor(schema: request.params["requestedSchema"] ?? .object([:]))
         _values = State(initialValue: descriptor.initialValues)
     }
@@ -417,6 +428,6 @@ private struct MCPRequestCard: View {
     }
 
     private func answer(action: MCPElicitationAction, content: JSONValue?) {
-        Task { await session.answer(request, with: .mcp(action: action, content: content)) }
+        onAnswer(request, .mcp(action: action, content: content))
     }
 }

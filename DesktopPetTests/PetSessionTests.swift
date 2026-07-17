@@ -920,7 +920,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(responsesWhileBlocked.count, 1)
 
         await gate.open()
-        await first.value
+        _ = await first.value
         let finalResponses = await service.responses
         XCTAssertEqual(finalResponses.count, 1)
     }
@@ -1005,7 +1005,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.respondingRequestIDs, [requests[1].id])
 
         await gate.open()
-        await response.value
+        _ = await response.value
         XCTAssertEqual(session.pendingRequests, requests)
         XCTAssertTrue(session.respondingRequestIDs.isEmpty)
         XCTAssertEqual(session.lastError, "Response failed.")
@@ -1035,7 +1035,7 @@ final class PetSessionTests: XCTestCase {
         let response = Task { await session.answer(request, with: .userInput([:])) }
         await gate.waitUntilEntered()
         await gate.open()
-        await response.value
+        _ = await response.value
         try await Task.sleep(for: .milliseconds(80))
 
         let responses = await service.responses
@@ -1062,7 +1062,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.respondingRequestIDs, [request.id])
         session.receive(.requestResolved(threadId: "live-thread", requestId: request.id))
         await gate.open()
-        await response.value
+        _ = await response.value
         XCTAssertTrue(session.pendingRequests.isEmpty)
 
         session.receive(.pendingRequest(request))
@@ -1148,7 +1148,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.healthState, .needsInput)
 
         await gate.open()
-        await response.value
+        _ = await response.value
         XCTAssertEqual(session.pendingRequests, [approval, input])
         XCTAssertEqual(session.respondingRequestIDs, [approval.id])
         session.receive(.requestResolved(threadId: "live-thread", requestId: approval.id))
@@ -1179,7 +1179,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertNil(session.effectiveReviewer)
 
         await gate.open()
-        await response.value
+        _ = await response.value
     }
 
     func testTurnCompletionAndThreadReplacementClearRequestLifecycle() async {
@@ -1447,6 +1447,60 @@ final class PetSessionTests: XCTestCase {
         XCTAssertFalse(failed)
         XCTAssertTrue(succeeded)
         XCTAssertFalse(duplicate)
+    }
+
+    func testSuccessfulAnswerRetryClearsRecoverableErrorFromCharacterSnapshot() async {
+        let service = FakeCodexService(failFirstResponse: true)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        let request = PendingServerRequest(
+            id: .integer(92),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams()
+        )
+        session.receive(.pendingRequest(request))
+
+        let failed = await session.answer(request, with: .approval(.decline))
+        XCTAssertFalse(failed)
+        XCTAssertEqual(session.characterSourceSnapshot.visibleError, "Response failed.")
+
+        let succeeded = await session.answer(request, with: .approval(.cancel))
+        XCTAssertTrue(succeeded)
+        XCTAssertNil(session.lastError)
+        XCTAssertNil(session.characterSourceSnapshot.visibleError)
+    }
+
+    func testSuccessfulTurnRecoveryClearsRetryingErrorFromCharacterSnapshot() async {
+        let session = makeConnectedSession(service: FakeCodexService())
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        session.receive(
+            .retryingError(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                message: "Temporary failure",
+                willRetry: true
+            )
+        )
+        XCTAssertEqual(
+            session.characterSourceSnapshot.visibleError,
+            "Retrying: Temporary failure"
+        )
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        XCTAssertNil(session.lastError)
+        XCTAssertNil(session.characterSourceSnapshot.visibleError)
+        XCTAssertEqual(session.healthState, .ready)
     }
 
     func testTerminalSnapshotStillReactsWhenIdleStatusArrivesBeforeCompletion() async {

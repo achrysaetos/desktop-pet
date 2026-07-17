@@ -2,6 +2,25 @@ import XCTest
 @testable import DesktopPet
 
 final class ServerRequestAnswerTests: XCTestCase {
+    func testNegativeAnswersExposeOnlySemanticCharacterReactions() {
+        XCTAssertEqual(
+            ServerRequestAnswer.approval(.decline).characterReaction,
+            .rejection
+        )
+        XCTAssertEqual(
+            ServerRequestAnswer.approval(.cancel).characterReaction,
+            .interruption
+        )
+        XCTAssertEqual(ServerRequestAnswer.denyPermissions.characterReaction, .rejection)
+        XCTAssertEqual(ServerRequestAnswer.userInput([:]).characterReaction, .rejection)
+        XCTAssertEqual(
+            ServerRequestAnswer.mcp(action: .cancel, content: nil).characterReaction,
+            .interruption
+        )
+        XCTAssertNil(ServerRequestAnswer.approval(.accept).characterReaction)
+        XCTAssertNil(ServerRequestAnswer.userInput(["name": ["Mochi"]]).characterReaction)
+    }
+
     func testApprovalDecisionsUseProtocolDecisionPayload() {
         XCTAssertEqual(
             ServerRequestAnswer.approval(.acceptForSession).result,

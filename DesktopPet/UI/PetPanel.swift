@@ -13,10 +13,13 @@ final class CompanionWindowController: NSObject {
     private let preferencesController: PetPreferencesController
     private let host: CharacterWebViewHost?
     private let surfaceView = CharacterSurfaceView()
+    private let navigationController = CharacterNavigationController()
+    private let behaviorCoordinator = CharacterBehaviorCoordinator()
     private let visibleFramesProvider: @MainActor () -> [NSRect]
     private let fallbackVisibleFrameProvider: @MainActor () -> NSRect
 
     private var preferencesCancellable: AnyCancellable?
+    private var sessionCancellable: AnyCancellable?
     private var notificationTokens: [NSObjectProtocol] = []
     private var currentPreferences: PetPreferences
     private var visibilityTracker = CharacterRenderVisibilityTracker()
@@ -29,6 +32,8 @@ final class CompanionWindowController: NSObject {
     )
     private var isShuttingDown = false
     private var didShutdown = false
+    private var sessionUpdateScheduled = false
+    private var currentSpeechBubble: CharacterSpeechBubble?
 
     init(
         session: PetSession,
@@ -79,9 +84,12 @@ final class CompanionWindowController: NSObject {
         controlsPanel.contentViewController = NSHostingController(
             rootView: PetRootView(
                 session: session,
-                preferencesController: preferencesController
+                preferencesController: preferencesController,
+                navigationController: navigationController
             ) { [weak self] hidden in
                 self?.applyControlsVisibility(hidden: hidden, activate: false)
+            } onRequestAnswer: { [weak self] request, answer in
+                self?.answer(request, with: answer)
             }
         )
         controlsPanel.setFrame(layout.controlsFrame, display: false)
@@ -98,6 +106,11 @@ final class CompanionWindowController: NSObject {
         surfaceView.onRetry = { [weak self] in
             self?.retryRenderer()
         }
+        surfaceView.onBubbleClick = { [weak self] target in
+            self?.openControls(for: target)
+        }
+
+        connectBehaviorCoordinator()
 
         if let host {
             host.onStateChange = { [weak self] state in
@@ -107,10 +120,16 @@ final class CompanionWindowController: NSObject {
             configureHost()
         } else {
             surfaceView.showFallback(canRetry: false)
+            behaviorCoordinator.setRendererFailed(true)
         }
 
         observePreferences()
+        observeSession()
         installEnvironmentObservers()
+        behaviorCoordinator.update(
+            snapshot: session.characterSourceSnapshot,
+            ambient: .greeting
+        )
     }
 
     func show() {
@@ -131,6 +150,7 @@ final class CompanionWindowController: NSObject {
 
     func handleCharacterClick() {
         guard !isShuttingDown else { return }
+        behaviorCoordinator.react(.click)
         let shouldHide = !preferencesController.preferences.controlsHidden
         preferencesController.update { $0.controlsHidden = shouldHide }
         applyControlsVisibility(hidden: shouldHide, activate: !shouldHide)
@@ -144,6 +164,9 @@ final class CompanionWindowController: NSObject {
         removeEnvironmentObservers()
         preferencesCancellable?.cancel()
         preferencesCancellable = nil
+        sessionCancellable?.cancel()
+        sessionCancellable = nil
+        behaviorCoordinator.shutdown()
 
         if let host {
             await host.commandBridge.setVisibility(false)
@@ -184,6 +207,11 @@ final class CompanionWindowController: NSObject {
         }
         if preferences.avatar != previous.avatar {
             configureHost()
+        }
+        if preferences.showsResponsePreviews != previous.showsResponsePreviews
+            || preferences.showsNonActionableBubbles != previous.showsNonActionableBubbles
+        {
+            refreshSpeechVisibility()
         }
         applyControlsVisibility(hidden: preferences.controlsHidden, activate: false)
     }
@@ -264,14 +292,17 @@ final class CompanionWindowController: NSObject {
         guard !isShuttingDown else { return }
         switch state {
         case .loading:
+            behaviorCoordinator.setRendererFailed(false)
             surfaceView.showLoading()
         case .ready:
+            behaviorCoordinator.setRendererFailed(false)
             guard let webView = host?.webView else {
                 surfaceView.showFallback(canRetry: true)
                 return
             }
             surfaceView.showRenderer(webView)
         case .nativeFallback:
+            behaviorCoordinator.setRendererFailed(true)
             surfaceView.showFallback(canRetry: true)
         case .disposed:
             surfaceView.showFallback(canRetry: false)
@@ -282,6 +313,87 @@ final class CompanionWindowController: NSObject {
         guard let host, !isShuttingDown else { return }
         surfaceView.showLoading()
         host.retry()
+    }
+
+    private func connectBehaviorCoordinator() {
+        behaviorCoordinator.onIntent = { [weak host] intent in
+            Task { @MainActor [weak host] in
+                await host?.commandBridge.setIntent(intent)
+            }
+        }
+        behaviorCoordinator.onReaction = { [weak host] reaction in
+            Task { @MainActor [weak host] in
+                await host?.commandBridge.react(reaction)
+            }
+        }
+        behaviorCoordinator.onSpeech = { [weak self] directive in
+            self?.applySpeech(directive)
+        }
+    }
+
+    private func observeSession() {
+        sessionCancellable = session.objectWillChange.sink { [weak self] _ in
+            guard let self, !self.sessionUpdateScheduled else { return }
+            self.sessionUpdateScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.sessionUpdateScheduled = false
+                guard !self.isShuttingDown else { return }
+                self.behaviorCoordinator.update(snapshot: self.session.characterSourceSnapshot)
+            }
+        }
+    }
+
+    private func answer(
+        _ request: PendingServerRequest,
+        with answer: ServerRequestAnswer
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self, await session.answer(request, with: answer) else { return }
+            behaviorCoordinator.update(snapshot: session.characterSourceSnapshot)
+            if let reaction = answer.characterReaction {
+                behaviorCoordinator.react(reaction)
+            }
+        }
+    }
+
+    private func applySpeech(_ directive: CharacterSpeechDirective) {
+        switch directive {
+        case .none:
+            break
+        case let .present(bubble):
+            currentSpeechBubble = bubble
+            refreshSpeechVisibility()
+        case .dismiss:
+            currentSpeechBubble = nil
+            surfaceView.dismissBubble()
+        }
+    }
+
+    private func refreshSpeechVisibility() {
+        guard let bubble = currentSpeechBubble, shouldShow(bubble) else {
+            surfaceView.dismissBubble()
+            return
+        }
+        surfaceView.showBubble(bubble)
+    }
+
+    private func shouldShow(_ bubble: CharacterSpeechBubble) -> Bool {
+        switch bubble.target {
+        case .request, .error:
+            true
+        case .response:
+            currentPreferences.showsResponsePreviews
+        case .tool, .ambient:
+            currentPreferences.showsNonActionableBubbles
+        }
+    }
+
+    private func openControls(for target: CharacterSpeechTarget) {
+        guard !isShuttingDown else { return }
+        preferencesController.update { $0.controlsHidden = false }
+        applyControlsVisibility(hidden: false, activate: true)
+        navigationController.navigate(to: target)
     }
 
     private func installEnvironmentObservers() {
@@ -379,6 +491,9 @@ private final class CharacterSurfaceView: NSView {
     var onRetry: (() -> Void)? {
         didSet { fallbackView.onRetry = onRetry }
     }
+    var onBubbleClick: ((CharacterSpeechTarget) -> Void)? {
+        didSet { bubbleView.onClick = onBubbleClick }
+    }
 
     var isInteractionEnabled: Bool {
         get { interactionView.isInteractionEnabled }
@@ -387,6 +502,7 @@ private final class CharacterSurfaceView: NSView {
 
     private let interactionView = CharacterInteractionView()
     private let fallbackView = NativeCharacterFallbackView()
+    private let bubbleView = CharacterBubbleView()
     private weak var rendererView: NSView?
 
     override init(frame frameRect: NSRect) {
@@ -401,6 +517,16 @@ private final class CharacterSurfaceView: NSView {
 
         addFillingSubview(interactionView)
         addFillingSubview(fallbackView)
+        bubbleView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(bubbleView)
+        NSLayoutConstraint.activate([
+            bubbleView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
+            bubbleView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            bubbleView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            bubbleView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            bubbleView.widthAnchor.constraint(lessThanOrEqualToConstant: 224),
+        ])
+        bubbleView.isHidden = true
     }
 
     required init?(coder: NSCoder) {
@@ -426,6 +552,15 @@ private final class CharacterSurfaceView: NSView {
         fallbackView.isHidden = true
     }
 
+    func showBubble(_ bubble: CharacterSpeechBubble) {
+        bubbleView.present(bubble)
+        bubbleView.isHidden = false
+    }
+
+    func dismissBubble() {
+        bubbleView.isHidden = true
+    }
+
     private func removeRenderer() {
         rendererView?.removeFromSuperview()
         rendererView = nil
@@ -444,6 +579,65 @@ private final class CharacterSurfaceView: NSView {
             view.topAnchor.constraint(equalTo: topAnchor),
             view.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+    }
+}
+
+@MainActor
+private final class CharacterBubbleView: NSVisualEffectView {
+    var onClick: ((CharacterSpeechTarget) -> Void)?
+
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private let button = NSButton()
+    private var target: CharacterSpeechTarget?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = .popover
+        blendingMode = .withinWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.masksToBounds = true
+
+        label.alignment = .center
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.maximumNumberOfLines = 5
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        button.isBordered = false
+        button.title = ""
+        button.target = self
+        button.action = #selector(clicked)
+        button.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(label)
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            button.leadingAnchor.constraint(equalTo: leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: trailingAnchor),
+            button.topAnchor.constraint(equalTo: topAnchor),
+            button.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        setAccessibilityLabel("Character speech bubble")
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    func present(_ bubble: CharacterSpeechBubble) {
+        target = bubble.target
+        label.stringValue = bubble.text
+        button.setAccessibilityLabel(bubble.text)
+    }
+
+    @objc private func clicked() {
+        guard let target else { return }
+        onClick?(target)
     }
 }
 

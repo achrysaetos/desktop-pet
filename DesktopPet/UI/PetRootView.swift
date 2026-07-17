@@ -4,7 +4,9 @@ import SwiftUI
 struct PetRootView: View {
     @ObservedObject var session: PetSession
     @ObservedObject var preferencesController: PetPreferencesController
+    @ObservedObject var navigationController: CharacterNavigationController
     let onControlsHiddenChanged: (Bool) -> Void
+    let onRequestAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
 
     var body: some View {
         expandedView
@@ -62,6 +64,16 @@ struct PetRootView: View {
                             .frame(maxWidth: .infinity, minHeight: 130)
                         }
 
+                        if let error = session.operationalError ?? session.lastError {
+                            Label(error, systemImage: "xmark.octagon.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                                .id(CharacterSpeechTarget.error)
+                        }
+
                         if !session.responseText.isEmpty {
                             Text(session.responseText)
                                 .font(.body)
@@ -69,7 +81,7 @@ struct PetRootView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                                 .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                                .id("response-bottom")
+                                .id(CharacterSpeechTarget.response)
                         }
 
                         ForEach(session.toolActivity) { activity in
@@ -86,17 +98,34 @@ struct PetRootView: View {
                                     }
                                 }
                             }
+                            .id(CharacterSpeechTarget.tool(activity.id))
                         }
 
                         ForEach(session.pendingRequests) { request in
-                            PendingRequestCard(session: session, request: request)
+                            PendingRequestCard(
+                                session: session,
+                                request: request,
+                                onAnswer: onRequestAnswer
+                            )
+                            .id(CharacterSpeechTarget.request(request.id))
                         }
                     }
                     .padding(12)
                 }
                 .onChange(of: session.responseText) {
                     withAnimation(.easeOut(duration: 0.12)) {
-                        proxy.scrollTo("response-bottom", anchor: .bottom)
+                        proxy.scrollTo(CharacterSpeechTarget.response, anchor: .bottom)
+                    }
+                }
+                .onChange(of: navigationController.request) { _, request in
+                    guard let request else { return }
+                    switch request.target {
+                    case .request, .error, .response, .tool:
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(request.target, anchor: .center)
+                        }
+                    case .ambient:
+                        break
                     }
                 }
             }
@@ -175,13 +204,6 @@ struct PetRootView: View {
                     .font(.caption2)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let error = session.lastError {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(3)
             }
             if let warning = session.discoveryWarning {
                 Text(warning)

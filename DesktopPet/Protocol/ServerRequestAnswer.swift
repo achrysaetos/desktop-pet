@@ -53,6 +53,29 @@ enum ServerRequestAnswer: Equatable, Sendable {
             ])
         }
     }
+
+    var characterReaction: CharacterReaction? {
+        switch self {
+        case let .approval(decision):
+            switch decision {
+            case .decline: .rejection
+            case .cancel: .interruption
+            case .accept, .acceptForSession: nil
+            }
+        case .denyPermissions:
+            .rejection
+        case let .userInput(answers):
+            answers.isEmpty ? .rejection : nil
+        case let .mcp(action, _):
+            switch action {
+            case .decline: .rejection
+            case .cancel: .interruption
+            case .accept: nil
+            }
+        case .grantPermissions:
+            nil
+        }
+    }
 }
 
 extension PendingServerRequest {

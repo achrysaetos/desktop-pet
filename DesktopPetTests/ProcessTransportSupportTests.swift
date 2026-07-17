@@ -186,8 +186,7 @@ final class ProcessTransportSupportTests: XCTestCase {
         try await waitForTransportFile(at: termFileURL, for: .seconds(1))
 
         let stopping = Task { await transport.stop() }
-        try await waitForTransportLineCount(2, in: termFileURL, for: .seconds(1))
-        try await transport.start { _ in }
+        try await startTransportWhenAvailable(transport, for: .seconds(1))
 
         do {
             try await firstStart.value
@@ -498,23 +497,23 @@ private func waitForTransportFile(at url: URL, for duration: Duration) async thr
     throw TransportPIDPollingError.pidFileNotReady(url.path)
 }
 
-private func waitForTransportLineCount(
-    _ expectedCount: Int,
-    in url: URL,
+private func startTransportWhenAvailable(
+    _ transport: ProcessRPCTransport,
     for duration: Duration
 ) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: duration)
     while clock.now < deadline {
-        if
-            let contents = try? String(contentsOf: url, encoding: .utf8),
-            contents.split(whereSeparator: { $0.isNewline }).count >= expectedCount
-        {
+        do {
+            try await transport.start { _ in }
             return
+        } catch ProcessTransportError.alreadyRunning {
+            try await Task.sleep(for: .milliseconds(10))
+        } catch {
+            throw error
         }
-        try await Task.sleep(for: .milliseconds(10))
     }
-    throw TransportPIDPollingError.pidFileNotReady(url.path)
+    throw TransportPIDPollingError.pidFileNotReady("transport restart")
 }
 
 private func waitForTransportPIDToExit(_ pid: pid_t, for duration: Duration) async -> Bool {

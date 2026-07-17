@@ -539,6 +539,7 @@ final class PetSession: ObservableObject {
 
         do {
             try await service.respond(requestId: request.id, result: answer.result)
+            lastError = nil
             return true
         } catch {
             guard respondingRequestIDs.remove(request.id) != nil else { return false }
@@ -906,7 +907,11 @@ final class PetSession: ObservableObject {
         provisionalTurnEvents = []
         terminalTurnID = turnID
         turnStatus = status
-        if let message { lastError = message }
+        if let message {
+            lastError = message
+        } else if status != .failed {
+            lastError = nil
+        }
         if status == .failed {
             operationalError = message ?? "Codex turn failed."
         } else {
