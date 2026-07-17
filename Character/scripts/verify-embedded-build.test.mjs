@@ -6,6 +6,24 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as verifier from "./verify-embedded-build.mjs";
 
 const temporaryDirectories = [];
+const validPolicy = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "img-src 'self' blob: data:",
+  "font-src 'none'",
+  "media-src 'none'",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "worker-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+const executableTags = [
+  '<link rel="stylesheet" href="./assets/production.css">',
+  '<script type="module" src="./assets/character.js"></script>',
+].join("");
 
 afterEach(async () => {
   await Promise.all(
@@ -60,6 +78,29 @@ describe("embedded character bundle verifier", () => {
     ).rejects.toThrow("symlink");
   });
 
+  it.each([
+    [
+      "commented-out policy",
+      `<!-- <meta http-equiv="Content-Security-Policy" content="${validPolicy}"> -->${executableTags}`,
+    ],
+    ["policy text outside meta", `<p hidden>${validPolicy}</p>${executableTags}`],
+    [
+      "duplicate active policies",
+      `<meta http-equiv="Content-Security-Policy" content="${validPolicy}"><meta http-equiv="Content-Security-Policy" content="${validPolicy}">${executableTags}`,
+    ],
+    [
+      "widened policy directive",
+      `<meta http-equiv="Content-Security-Policy" content="${validPolicy.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")}">${executableTags}`,
+    ],
+  ])("rejects %s", async (_label, html) => {
+    const fixture = await createFixture();
+    await writeFile(join(fixture.output, "production.html"), html);
+
+    await expect(
+      verifier.verifyEmbeddedBuild(fixture.output),
+    ).rejects.toThrow("CSP");
+  });
+
   it("rejects output that differs from the tracked reference", async () => {
     const fixture = await createFixture();
     await writeFile(join(fixture.reference, "assets/character.js"), "export{const stale=true};");
@@ -78,7 +119,7 @@ async function createFixture() {
   await mkdir(join(output, "assets"), { recursive: true });
   await writeFile(
     join(output, "production.html"),
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\'; connect-src \'self\'; img-src \'self\' blob: data:; font-src \'none\'; media-src \'none\'; object-src \'none\'; frame-src \'none\'; worker-src \'none\'; base-uri \'none\'; form-action \'none\'"><link rel="stylesheet" href="./assets/production.css"><script type="module" src="./assets/character.js"></script>',
+    `<meta http-equiv="Content-Security-Policy" content="${validPolicy}">${executableTags}`,
   );
   await writeFile(join(output, "assets/production.css"), "html{background:transparent}");
   await writeFile(join(output, "assets/character.js"), "export{};");

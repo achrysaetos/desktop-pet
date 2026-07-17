@@ -36,11 +36,7 @@ export async function verifyEmbeddedBuild(outputDirectory, referenceDirectory) {
   await validateCharacterWebFiles(output, files, errors);
   if (files.includes("production.html")) {
     const html = await readFile(join(output, "production.html"), "utf8");
-    for (const directive of REQUIRED_CSP_DIRECTIVES) {
-      if (!html.includes(directive)) {
-        errors.push(`production.html: CSP directive is missing (${directive})`);
-      }
-    }
+    validateCSPMeta(html, errors);
   }
 
   if (referenceDirectory !== undefined) {
@@ -74,6 +70,66 @@ function compareInventory(label, actual, errors) {
 
 function samePaths(left, right) {
   return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+}
+
+function validateCSPMeta(html, errors) {
+  const activeHtml = html.replace(/<!--[\s\S]*?-->/g, "");
+  const policies = [];
+  for (const match of activeHtml.matchAll(/<meta\b[^>]*>/gi)) {
+    const attributes = parseAttributes(match[0]);
+    if (attributes === null) {
+      errors.push("production.html: CSP meta contains duplicate attributes");
+      continue;
+    }
+    if (attributes.get("http-equiv")?.trim().toLowerCase() === "content-security-policy") {
+      policies.push(attributes.get("content"));
+    }
+  }
+
+  if (policies.length !== 1 || policies[0] === undefined) {
+    errors.push("production.html: expected exactly one active CSP meta policy");
+    return;
+  }
+
+  const actual = normalizePolicy(policies[0]);
+  const expected = [...REQUIRED_CSP_DIRECTIVES].sort();
+  if (actual === null || JSON.stringify(actual) !== JSON.stringify(expected)) {
+    errors.push("production.html: active CSP policy does not match the required directives");
+  }
+}
+
+function parseAttributes(tag) {
+  const attributes = new Map();
+  const pattern = /\b([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  for (const match of tag.matchAll(pattern)) {
+    const name = match[1].toLowerCase();
+    if (attributes.has(name)) {
+      return null;
+    }
+    attributes.set(name, match[2] ?? match[3] ?? match[4]);
+  }
+  return attributes;
+}
+
+function normalizePolicy(policy) {
+  const directives = [];
+  const names = new Set();
+  for (const rawDirective of policy.split(";")) {
+    const normalized = rawDirective.trim().replace(/\s+/g, " ");
+    if (normalized.length === 0) {
+      continue;
+    }
+    const separator = normalized.indexOf(" ");
+    const name = (
+      separator === -1 ? normalized : normalized.slice(0, separator)
+    ).toLowerCase();
+    if (names.has(name)) {
+      return null;
+    }
+    names.add(name);
+    directives.push(separator === -1 ? name : `${name}${normalized.slice(separator)}`);
+  }
+  return directives.sort();
 }
 
 const invokedPath = process.argv[1] === undefined ? "" : resolve(process.argv[1]);
