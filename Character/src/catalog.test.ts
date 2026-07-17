@@ -23,7 +23,10 @@ describe("asset catalog", () => {
         label: "Standing Idle",
         path: "motions/standing_idle.vrma",
         role: "idleLoop",
-        seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
+        seam: {
+          maximumPositionDelta: 0.02,
+          maximumRotationRadians: 0.1,
+        },
       },
       {
         id: "arms_hip_hop_dance",
@@ -42,7 +45,10 @@ describe("asset catalog", () => {
         label: "Talking",
         path: "motions/talking.vrma",
         role: "talkingLoop",
-        seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
+        seam: {
+          maximumPositionDelta: 0.02,
+          maximumRotationRadians: 0.1,
+        },
       },
       {
         id: "thoughtful_head_nod",

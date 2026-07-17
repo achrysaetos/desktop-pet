@@ -29,6 +29,10 @@ export function createAssetLoader(): AssetLoader {
 }
 
 export class AssetRepository {
+  private readonly motionRequests = new Map<
+    MotionId,
+    Promise<VRMAnimation>
+  >();
   private motionRequest: Promise<ReadonlyMap<MotionId, VRMAnimation>> | null =
     null;
 
@@ -43,22 +47,9 @@ export class AssetRepository {
     }
 
     const request = Promise.all(
-      MOTIONS.map(async ({ id, path }) => {
-        const asset = await this.load(path);
-        const animations = asset.userData.vrmAnimations;
-
-        if (
-          !Array.isArray(animations) ||
-          animations.length !== 1 ||
-          !(animations[0] instanceof VRMAnimation)
-        ) {
-          throw new Error(
-            `${path} did not contain exactly one VRM animation`,
-          );
-        }
-
-        return [id, animations[0]] as const;
-      }),
+      MOTIONS.map(async ({ id, path }) =>
+        [id, await this.loadMotion(id, path)] as const,
+      ),
     )
       .then((entries) => new Map<MotionId, VRMAnimation>(entries))
       .catch((error: unknown) => {
@@ -83,6 +74,36 @@ export class AssetRepository {
     }
 
     return vrm;
+  }
+
+  private loadMotion(id: MotionId, path: string): Promise<VRMAnimation> {
+    const cached = this.motionRequests.get(id);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const request = this.load(path)
+      .then((asset) => {
+        const animations = asset.userData.vrmAnimations;
+        if (
+          !Array.isArray(animations) ||
+          animations.length !== 1 ||
+          !(animations[0] instanceof VRMAnimation)
+        ) {
+          throw new Error(
+            `${path} did not contain exactly one VRM animation`,
+          );
+        }
+        return animations[0];
+      })
+      .catch((error: unknown) => {
+        if (this.motionRequests.get(id) === request) {
+          this.motionRequests.delete(id);
+        }
+        throw error;
+      });
+    this.motionRequests.set(id, request);
+    return request;
   }
 
   private async load(path: string): Promise<LoadedAsset> {

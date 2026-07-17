@@ -14,6 +14,8 @@ import {
   MOTIONS,
   PERSISTENT_MOTION_ID,
   isLoopingMotion,
+  loopSeamMetadata,
+  type LoopSeamMetadata,
   type AvatarId,
   type MotionId,
 } from "./catalog";
@@ -26,6 +28,7 @@ export interface AnimationAssets {
 }
 
 export interface PlaybackAdapters {
+  prepareVrm(vrm: VRM): void;
   createMixer(root: Object3D): AnimationMixer;
   createClip(
     id: MotionId,
@@ -269,6 +272,7 @@ export class AnimationController {
         return "superseded";
       }
 
+      this.options.adapters.prepareVrm(vrm);
       const replacement = this.buildBundle(vrm);
       vrm = null;
       const previous = this.bundle;
@@ -332,6 +336,10 @@ export class AnimationController {
         clip.tracks.length === 0
       ) {
         throw new Error(`Motion ${id} produced an empty animation clip`);
+      }
+      const seam = loopSeamMetadata(id);
+      if (seam !== null && !hasContinuousLoopSeam(clip, seam)) {
+        throw new Error(`${id} loop seam exceeds its catalog tolerance`);
       }
 
       clip.name = id;
@@ -429,4 +437,60 @@ export class AnimationController {
     this.state = { ...this.state, ...changes };
     this.options.onStateChange?.(this.snapshot);
   }
+}
+
+function hasContinuousLoopSeam(
+  clip: AnimationClip,
+  tolerance: LoopSeamMetadata,
+): boolean {
+  return clip.tracks.every((track) => {
+    const valueSize = track.getValueSize();
+    const keyframeCount = track.times.length;
+    if (keyframeCount === 0 || valueSize <= 0) {
+      return false;
+    }
+    const lastOffset = (keyframeCount - 1) * valueSize;
+    if (track.name.includes(".position")) {
+      let squaredDistance = 0;
+      for (let index = 0; index < valueSize; index += 1) {
+        const first = track.values[index];
+        const last = track.values[lastOffset + index];
+        if (first === undefined || last === undefined) {
+          return false;
+        }
+        const delta = last - first;
+        squaredDistance += delta * delta;
+      }
+      return Math.sqrt(squaredDistance) <= tolerance.maximumPositionDelta;
+    }
+    if (track.name.includes(".quaternion")) {
+      if (valueSize !== 4) {
+        return false;
+      }
+      let dot = 0;
+      let firstNorm = 0;
+      let lastNorm = 0;
+      for (let index = 0; index < valueSize; index += 1) {
+        const first = track.values[index];
+        const last = track.values[lastOffset + index];
+        if (first === undefined || last === undefined) {
+          return false;
+        }
+        dot += first * last;
+        firstNorm += first * first;
+        lastNorm += last * last;
+      }
+      if (firstNorm === 0 || lastNorm === 0) {
+        return false;
+      }
+      const cosine = Math.min(
+        1,
+        Math.abs(dot) / Math.sqrt(firstNorm * lastNorm),
+      );
+      return (
+        2 * Math.acos(cosine) <= tolerance.maximumRotationRadians
+      );
+    }
+    return true;
+  });
 }

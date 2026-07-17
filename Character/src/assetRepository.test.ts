@@ -35,7 +35,7 @@ describe("AssetRepository", () => {
     );
   });
 
-  it("clears a failed motion request so initialization can retry", async () => {
+  it("retries only a failed motion while preserving successful cache entries", async () => {
     let attempt = 0;
     const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
       if (url.endsWith("standing_idle.vrma") && attempt++ === 0) {
@@ -52,7 +52,17 @@ describe("AssetRepository", () => {
     const retried = await repository.loadMotions();
 
     expect(retried.size).toBe(6);
-    expect(loadAsync).toHaveBeenCalledTimes(12);
+    expect(loadAsync).toHaveBeenCalledTimes(7);
+    expect(
+      loadAsync.mock.calls.filter(([url]) =>
+        url.endsWith("standing_idle.vrma"),
+      ),
+    ).toHaveLength(2);
+    for (const { path } of MOTIONS.slice(1)) {
+      expect(
+        loadAsync.mock.calls.filter(([url]) => url.endsWith(path)),
+      ).toHaveLength(1);
+    }
   });
 
   it("rejects malformed motion files", async () => {

@@ -28,9 +28,18 @@ function motionMap(): ReadonlyMap<MotionId, VRMAnimation> {
   );
 }
 
-function syntheticClip(id: MotionId, duration = 10): AnimationClip {
+function syntheticClip(
+  id: MotionId,
+  duration = 10,
+  loopDiscontinuity = false,
+): AnimationClip {
+  const looping = id === "standing_idle" || id === "talking";
   return new AnimationClip(id, duration, [
-    new NumberKeyframeTrack(".position[x]", [0, duration], [0, 1]),
+    new NumberKeyframeTrack(
+      ".position[x]",
+      [0, duration],
+      [0, looping && !loopDiscontinuity ? 0 : 1],
+    ),
   ]);
 }
 
@@ -56,20 +65,28 @@ function createHarness() {
   const mixers: AnimationMixer[] = [];
   const clips = new Map<MotionId, AnimationClip>();
   const durations = new Map<MotionId, number>();
+  const discontinuousLoops = new Set<AvatarId>();
   const createdClips: Array<{
     id: MotionId;
     clip: AnimationClip;
     vrm: VRM;
   }> = [];
   const disposed: VRM[] = [];
+  const prepareVrm = vi.fn((_vrm: VRM) => undefined);
   const adapters: PlaybackAdapters = {
+    prepareVrm,
     createMixer(root) {
       const mixer = new AnimationMixer(root);
       mixers.push(mixer);
       return mixer;
     },
     createClip: vi.fn((id, _animation, vrm) => {
-      const clip = syntheticClip(id, durations.get(id) ?? 10);
+      const clip = syntheticClip(
+        id,
+        durations.get(id) ?? 10,
+        id === "talking" &&
+          discontinuousLoops.has(vrm.scene.name as AvatarId),
+      );
       clips.set(id, clip);
       createdClips.push({ id, clip, vrm });
       return clip;
@@ -98,11 +115,13 @@ function createHarness() {
     controller,
     createdClips,
     disposed,
+    discontinuousLoops,
     durations,
     loadAvatar,
     loadMotions,
     mixers,
     motions,
+    prepareVrm,
     scene,
     snapshots,
   };
@@ -118,6 +137,7 @@ describe("AnimationController", () => {
 
     expect(harness.assets.loadMotions).toHaveBeenCalledOnce();
     expect(harness.assets.loadAvatar).toHaveBeenCalledWith("female");
+    expect(harness.prepareVrm).toHaveBeenCalledWith(harness.avatars.female);
     expect(harness.clips.size).toBe(6);
     expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
     expect(harness.committed).toEqual([harness.avatars.female]);
@@ -212,6 +232,42 @@ describe("AnimationController", () => {
       loading: false,
       error: "male unavailable",
     });
+  });
+
+  it("disposes an off-scene candidate when runtime preparation fails", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    harness.prepareVrm.mockImplementationOnce(() => {
+      throw new Error("unsupported avatar resources");
+    });
+
+    await expect(harness.controller.switchAvatar("male")).rejects.toThrow(
+      "unsupported avatar resources",
+    );
+
+    expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
+    expect(harness.disposed).toEqual([harness.avatars.male]);
+    expect(harness.controller.snapshot).toMatchObject({
+      avatar: "female",
+      requestedAvatar: null,
+      motion: "standing_idle",
+      loading: false,
+      error: "unsupported avatar resources",
+    });
+  });
+
+  it("rejects a candidate with a discontinuous authored loop seam", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    harness.discontinuousLoops.add("male");
+
+    await expect(harness.controller.switchAvatar("male")).rejects.toThrow(
+      /talking loop seam/,
+    );
+
+    expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
+    expect(harness.disposed).toEqual([harness.avatars.male]);
+    expect(harness.controller.snapshot.avatar).toBe("female");
   });
 
   it("ignores a failure from a superseded avatar request", async () => {

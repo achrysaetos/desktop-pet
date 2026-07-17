@@ -1,16 +1,60 @@
 import {
+  BufferGeometry,
   Group,
+  Mesh,
+  MeshBasicMaterial,
   NumberKeyframeTrack,
   QuaternionKeyframeTrack,
+  Texture,
   VectorKeyframeTrack,
 } from "three";
 import type { VRM } from "@pixiv/three-vrm";
+import { VRMUtils } from "@pixiv/three-vrm";
 import { VRMAnimation } from "@pixiv/three-vrm-animation";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 
+afterEach(() => vi.restoreAllMocks());
+
 describe("THREE_VRM_PLAYBACK", () => {
+  it("applies the supported VRM runtime optimizations before playback", () => {
+    const combineSkeletons = vi
+      .spyOn(VRMUtils, "combineSkeletons")
+      .mockImplementation(() => undefined);
+    const combineMorphs = vi
+      .spyOn(VRMUtils, "combineMorphs")
+      .mockImplementation(() => undefined);
+    const removeUnnecessaryVertices = vi
+      .spyOn(VRMUtils, "removeUnnecessaryVertices")
+      .mockImplementation(() => undefined);
+    const vrm = { scene: new Group() } as unknown as VRM;
+    THREE_VRM_PLAYBACK.prepareVrm(vrm);
+
+    expect(removeUnnecessaryVertices).toHaveBeenCalledWith(vrm.scene);
+    expect(combineSkeletons).toHaveBeenCalledWith(vrm.scene);
+    expect(combineMorphs).toHaveBeenCalledWith(vrm);
+  });
+
+  it("disposes shared GPU resources once and makes repeated teardown harmless", () => {
+    const geometry = new BufferGeometry();
+    const texture = new Texture();
+    const material = new MeshBasicMaterial({ map: texture });
+    const root = new Group();
+    root.add(new Mesh(geometry, material), new Mesh(geometry, material));
+    const disposeGeometry = vi.spyOn(geometry, "dispose");
+    const disposeTexture = vi.spyOn(texture, "dispose");
+    const disposeMaterial = vi.spyOn(material, "dispose");
+    const vrm = { scene: root } as unknown as VRM;
+
+    THREE_VRM_PLAYBACK.disposeVrm(vrm);
+    THREE_VRM_PLAYBACK.disposeVrm(vrm);
+
+    expect(disposeGeometry).toHaveBeenCalledOnce();
+    expect(disposeTexture).toHaveBeenCalledOnce();
+    expect(disposeMaterial).toHaveBeenCalledOnce();
+  });
+
   it("keeps only humanoid body tracks when source VRMA contains facial tracks", () => {
     const scene = new Group();
     const hips = new Group();
@@ -66,6 +110,5 @@ describe("THREE_VRM_PLAYBACK", () => {
     ]);
     expect(scene.children).toEqual([hips]);
     expect(warn).not.toHaveBeenCalled();
-    warn.mockRestore();
   });
 });

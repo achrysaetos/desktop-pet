@@ -11,7 +11,10 @@ export const MOTIONS = [
     label: "Standing Idle",
     path: "motions/standing_idle.vrma",
     role: "idleLoop",
-    seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
+    seam: {
+      maximumPositionDelta: 0.02,
+      maximumRotationRadians: 0.1,
+    },
   },
   {
     id: "arms_hip_hop_dance",
@@ -30,7 +33,10 @@ export const MOTIONS = [
     label: "Talking",
     path: "motions/talking.vrma",
     role: "talkingLoop",
-    seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
+    seam: {
+      maximumPositionDelta: 0.02,
+      maximumRotationRadians: 0.1,
+    },
   },
   {
     id: "thoughtful_head_nod",
@@ -48,6 +54,10 @@ export const MOTIONS = [
 
 export type MotionId = (typeof MOTIONS)[number]["id"];
 export type MotionRole = (typeof MOTIONS)[number]["role"];
+export interface LoopSeamMetadata {
+  maximumPositionDelta: number;
+  maximumRotationRadians: number;
+}
 
 export const PERSISTENT_MOTION_ID = "standing_idle" as const;
 export const LOOPING_MOTION_IDS = [
@@ -63,6 +73,11 @@ export const ONE_SHOT_MOTION_IDS = [
 
 export function isLoopingMotion(id: MotionId): boolean {
   return motionDefinition(id).role !== "reaction";
+}
+
+export function loopSeamMetadata(id: MotionId): LoopSeamMetadata | null {
+  const definition = motionDefinition(id);
+  return "seam" in definition ? definition.seam : null;
 }
 
 export function avatarDefinition(id: AvatarId): (typeof AVATARS)[number] {
