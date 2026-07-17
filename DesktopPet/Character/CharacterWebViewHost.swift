@@ -138,6 +138,7 @@ final class CharacterWebViewHost: NSObject {
     private var currentRuntimeID: String?
     private var timeoutTask: Task<Void, Never>?
     private var bridgeTask: Task<Void, Never>?
+    private var activeBridgeGeneration: UInt64?
     private var disposeTask: Task<Void, Never>?
     private var disposeTimeoutTask: Task<Void, Never>?
     private var bridgeGeneration: UInt64 = 0
@@ -409,7 +410,7 @@ final class CharacterWebViewHost: NSObject {
             delegate?.characterWebViewHost(self, didReceive: rendererMessage)
             perform(recovery.webProcessTerminated(at: now()))
         case .contextLost:
-            invalidateBridgeAttempt()
+            invalidateBridgeAttempt(preservingBarrier: true)
             queue.rendererBecameUnavailable()
             recovery.contextLost(at: now())
             setStatus(.loading)
@@ -436,8 +437,10 @@ final class CharacterWebViewHost: NSObject {
         let generation = bridgeGeneration
         let invocation = CharacterBridgeInvocation.command(command)
         let commandWebView = webView
+        activeBridgeGeneration = generation
         bridgeTask = Task { @MainActor [weak self, weak commandWebView] in
             guard let commandWebView else { return }
+            let succeeded: Bool
             do {
                 let result = try await commandWebView.callAsyncJavaScript(
                     invocation.body,
@@ -445,19 +448,34 @@ final class CharacterWebViewHost: NSObject {
                     in: nil,
                     contentWorld: .page
                 )
-                guard !Task.isCancelled, let self else { return }
-                self.bridgeTask = nil
-                self.complete(
-                    command,
-                    generation: generation,
-                    succeeded: CharacterBridgeResult.isAccepted(result)
-                )
+                succeeded = CharacterBridgeResult.isAccepted(result)
             } catch {
-                guard !Task.isCancelled, let self else { return }
-                self.bridgeTask = nil
-                self.complete(command, generation: generation, succeeded: false)
+                succeeded = false
             }
+            guard let self else { return }
+            self.finishBridgeAttempt(
+                command,
+                generation: generation,
+                succeeded: succeeded,
+                wasCancelled: Task.isCancelled
+            )
         }
+    }
+
+    private func finishBridgeAttempt(
+        _ command: CharacterBridgeCommand,
+        generation: UInt64,
+        succeeded: Bool,
+        wasCancelled: Bool
+    ) {
+        guard activeBridgeGeneration == generation else { return }
+        bridgeTask = nil
+        activeBridgeGeneration = nil
+        guard !wasCancelled, bridgeGeneration == generation else {
+            drainQueue()
+            return
+        }
+        complete(command, generation: generation, succeeded: succeeded)
     }
 
     private func complete(
@@ -536,10 +554,12 @@ final class CharacterWebViewHost: NSObject {
         delegate?.characterWebViewHost(self, didChangeStatus: status)
     }
 
-    private func invalidateBridgeAttempt() {
+    private func invalidateBridgeAttempt(preservingBarrier: Bool = false) {
         bridgeGeneration &+= 1
+        guard !preservingBarrier else { return }
         bridgeTask?.cancel()
         bridgeTask = nil
+        activeBridgeGeneration = nil
     }
 }
 

@@ -170,7 +170,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertTrue(restoredReady)
     }
 
-    func testContextLossCancelsInFlightBridgeAndIgnoresItsLateCompletion() async throws {
+    func testContextLossSerializesRestoredResyncBehindInvalidatedBridge() async throws {
         let fixture = try makeBridgeFixture(snapshotControlled: true)
         defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
         let host = fixture.host
@@ -190,19 +190,20 @@ final class CharacterWebViewHostTests: XCTestCase {
 
         host.handleTrustedRendererMessage(.contextLost)
 
-        XCTAssertFalse(host.hasPendingBridgeTask)
+        XCTAssertTrue(host.hasPendingBridgeTask)
         host.handleTrustedRendererMessage(.contextRestored)
-        let restoredBridgePending = await waitUntil { host.hasPendingBridgeTask }
-        XCTAssertTrue(restoredBridgePending)
+        XCTAssertTrue(host.hasPendingBridgeTask)
+        try? await Task.sleep(for: .milliseconds(50))
+        let resolverCountBeforeOldCompletion = await snapshotResolverCount(in: host)
+        XCTAssertEqual(resolverCountBeforeOldCompletion, 1)
+
+        await resolveSnapshot(at: 0, in: host)
         let restoredResolverRegistered = await waitUntil {
             await self.snapshotResolverCount(in: host) == 2
         }
         XCTAssertTrue(restoredResolverRegistered)
         let restoredResolverCount = await snapshotResolverCount(in: host)
         XCTAssertEqual(restoredResolverCount, 2)
-
-        await resolveSnapshot(at: 0, in: host)
-        try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(host.status, .loading)
         XCTAssertTrue(host.hasPendingBridgeTask)
 
