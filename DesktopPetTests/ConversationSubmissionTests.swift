@@ -249,6 +249,28 @@ final class ConversationSubmissionTests: XCTestCase {
         )
     }
 
+    func testFailedSendWithDraftAddedWhilePendingReopensMergedRestoration() async {
+        let gate = ConversationSubmissionGate()
+        let service = ConversationCodexService(failStart: true, startGate: gate)
+        let context = await makeConnectedController(service: service)
+        defer { context.controller.dispose() }
+        context.session.composerText = "Retry send"
+        context.controller.activateFromCharacter()
+
+        let submission = Task { @MainActor in
+            await context.controller.submitComposition()
+        }
+        await gate.waitUntilEntered()
+        context.session.composerText = "New draft"
+        await gate.open()
+        await submission.value
+
+        XCTAssertEqual(context.session.composerText, "Retry send\nNew draft")
+        XCTAssertEqual(context.model.surfaceState, .composing)
+        XCTAssertTrue(context.controller.panel.isKeyWindow)
+        XCTAssertTrue(context.controller.panel.firstResponder is NSTextView)
+    }
+
     func testFailedSteerRestoresDraftReopensAndRefocuses() async {
         let service = ConversationCodexService(failSteer: true)
         let context = await makeConnectedController(service: service)

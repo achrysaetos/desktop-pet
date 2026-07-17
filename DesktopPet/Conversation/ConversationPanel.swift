@@ -283,10 +283,22 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             model.attentionRevision == operation.attentionRevision,
             model.eligibleAction == operation.action,
             session.lastError != nil,
-            session.composerText == operation.draft
+            Self.isRestoredDraft(
+                session.composerText,
+                submittedDraft: operation.draft
+            )
         else { return }
         model.activate()
         presentComposingAndFocus()
+    }
+
+    private static func isRestoredDraft(
+        _ composerText: String,
+        submittedDraft: String
+    ) -> Bool {
+        guard !composerText.isEmpty else { return false }
+        return composerText == submittedDraft
+            || composerText.hasPrefix(submittedDraft + "\n")
     }
 
     private func finishCancelledOperation(_ operation: SubmissionOperation) {
@@ -508,6 +520,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 && panel.isKeyWindow
             if placement.side != connectorSide {
                 invalidatePendingFocus()
+                if shouldRefocus {
+                    panel.makeFirstResponder(nil)
+                }
                 connectorSide = placement.side
                 editor = nil
                 hostingController.rootView = makeRootView()

@@ -172,6 +172,8 @@ final class ConversationPanelTests: XCTestCase {
         )
         XCTAssertEqual(context.controller.connectorSide, .below)
         XCTAssertEqual(deferred.count, 1)
+        XCTAssertFalse(context.controller.panel.firstResponder === originalEditor)
+        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
         deferred.runAll()
 
         let replacementEditor = context.controller.panel.firstResponder as? NSTextView
