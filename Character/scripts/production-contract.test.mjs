@@ -41,6 +41,9 @@ describe("production character build contract", () => {
     expect(source.indexOf("globalThis.desktopPetCharacter =")).toBeLessThan(
       source.lastIndexOf('postNative({ kind: "ready"'),
     );
+    expect(source).toContain(
+      'if (runtime !== null) {\n  postNative({ kind: "ready"',
+    );
     expect(runtimeSource).not.toContain('nativeNotify("ready")');
   });
 

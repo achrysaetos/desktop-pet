@@ -105,4 +105,6 @@ globalThis.desktopPetCharacter = {
   },
 };
 
-postNative({ kind: "ready", runtimeID, protocolVersion: 1 });
+if (runtime !== null) {
+  postNative({ kind: "ready", runtimeID, protocolVersion: 1 });
+}
