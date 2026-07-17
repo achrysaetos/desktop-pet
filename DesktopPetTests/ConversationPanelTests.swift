@@ -284,7 +284,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(context.model.surfaceState, .composing)
     }
 
-    func testFadingMessageRetainsIdentityAndFadeStateAcrossConnectorSideFlip() throws {
+    func testFinalizedMessageRetainsIdentityWithoutAgeBasedFadeAcrossConnectorSideFlip() throws {
         let scheduler = PanelManualConversationScheduler(now: Date(timeIntervalSince1970: 0))
         let context = makeController(scheduler: scheduler)
         defer { context.controller.dispose() }
@@ -293,26 +293,13 @@ final class ConversationPanelTests: XCTestCase {
             characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
             visibleFrame: visible
         )
-        context.model.update(
-            presentation: panelPresentation(
-                health: .working,
-                turnID: "turn",
-                responseRevision: 1
-            ),
-            isSubmittingInput: false,
-            responseText: "Stable fading reply"
+        context.model.receive(
+            .assistantDelta(turnID: "turn", itemID: "item", delta: "Stable reply")
         )
-        context.model.update(
-            presentation: panelPresentation(
-                health: .unknown,
-                turnStatus: .completed,
-                responseRevision: 1
-            ),
-            isSubmittingInput: false
-        )
+        context.model.receive(.assistantCompleted(turnID: "turn", itemID: "item"))
         scheduler.advance(to: Date(timeIntervalSince1970: 8))
         let before = try XCTUnwrap(context.model.displayMessages.first)
-        XCTAssertEqual(before.fadeState, .fading(targetOpacity: 0, duration: 22))
+        XCTAssertEqual(before.fadeState, .steady)
 
         context.controller.setAnchor(
             characterFrame: NSRect(x: 300, y: 700, width: 220, height: 180),

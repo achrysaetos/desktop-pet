@@ -2,7 +2,7 @@ import XCTest
 @testable import DesktopPet
 
 final class ConversationExcerptPolicyTests: XCTestCase {
-    func testSelectsFirstSafeParagraphAndNormalizesWhitespace() {
+    func testPreservesSafeParagraphsAndNormalizesWhitespace() {
         let response = """
         ```swift
         print("secret")
@@ -16,7 +16,7 @@ final class ConversationExcerptPolicyTests: XCTestCase {
 
         XCTAssertEqual(
             ConversationExcerptPolicy.excerpt(from: response),
-            "This is the first safe paragraph."
+            "This is the first safe paragraph.\n\nThis paragraph is later."
         )
     }
 
@@ -141,32 +141,32 @@ final class ConversationExcerptPolicyTests: XCTestCase {
         }
     }
 
-    func testInspectsNoMoreThanFirst2048Characters() {
-        let hiddenSafeParagraph = String(repeating: "path/", count: 410).prefix(2_048)
+    func testInspectsNoMoreThanFirst8KiB() {
+        let hiddenSafeParagraph = String(repeating: "path/", count: 1_639).prefix(8_192)
             + "\n\nThis must not be inspected."
 
         XCTAssertNil(ConversationExcerptPolicy.excerpt(from: String(hiddenSafeParagraph)))
     }
 
-    func testCapsExcerptAt180GraphemeClustersWithoutSplittingUnicode() {
+    func testCapsExcerptAt2KiBWithoutSplittingUnicode() {
         let family = "👨‍👩‍👧‍👦"
         let excerpt = ConversationExcerptPolicy.excerpt(
             from: String(repeating: family, count: 200)
         )
 
-        XCTAssertEqual(excerpt?.count, 20)
-        XCTAssertEqual(excerpt?.utf8.count, 500)
-        XCTAssertEqual(excerpt, String(repeating: family, count: 20))
+        XCTAssertEqual(excerpt?.count, 81)
+        XCTAssertEqual(excerpt?.utf8.count, 2_025)
+        XCTAssertEqual(excerpt, String(repeating: family, count: 81))
     }
 
-    func testCapsASCIIAt180GraphemeClustersAndUTF8At512Bytes() {
+    func testCapsASCIIAt600GraphemeClustersAndUTF8At2KiBBytes() {
         let ascii = ConversationExcerptPolicy.excerpt(from: String(repeating: "a", count: 300))
         let unicode = ConversationExcerptPolicy.excerpt(from: String(repeating: "é", count: 300))
 
-        XCTAssertEqual(ascii?.count, 180)
-        XCTAssertEqual(ascii?.utf8.count, 180)
-        XCTAssertEqual(unicode?.count, 180)
-        XCTAssertEqual(unicode?.utf8.count, 360)
+        XCTAssertEqual(ascii?.count, 300)
+        XCTAssertEqual(ascii?.utf8.count, 300)
+        XCTAssertEqual(unicode?.count, 300)
+        XCTAssertEqual(unicode?.utf8.count, 600)
     }
 
     func testPreservesComposedGraphemeClustersAtByteBoundary() {
@@ -175,8 +175,36 @@ final class ConversationExcerptPolicyTests: XCTestCase {
             from: String(repeating: composed, count: 300)
         )
 
-        XCTAssertEqual(excerpt?.count, 170)
-        XCTAssertEqual(excerpt?.utf8.count, 510)
-        XCTAssertEqual(excerpt, String(repeating: composed, count: 170))
+        XCTAssertEqual(excerpt?.count, 300)
+        XCTAssertEqual(excerpt?.utf8.count, 900)
+        XCTAssertEqual(excerpt, String(repeating: composed, count: 300))
+    }
+
+    func testPreservesAllSafeParagraphsInOrder() {
+        let response = """
+        First safe paragraph.
+
+        ```swift
+        print("private")
+        ```
+
+        Second safe paragraph.
+        """
+
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(from: response),
+            "First safe paragraph.\n\nSecond safe paragraph."
+        )
+    }
+
+    func testUsesItemAwareInspectionAndRetentionBounds() {
+        XCTAssertEqual(ConversationExcerptPolicy.inspectionByteLimit, 8 * 1024)
+        XCTAssertEqual(ConversationExcerptPolicy.graphemeLimit, 600)
+        XCTAssertEqual(ConversationExcerptPolicy.utf8ByteLimit, 2 * 1024)
+
+        let response = String(repeating: "a", count: 10_000)
+        let excerpt = ConversationExcerptPolicy.excerpt(from: response)
+        XCTAssertEqual(excerpt?.count, 600)
+        XCTAssertEqual(excerpt?.utf8.count, 600)
     }
 }

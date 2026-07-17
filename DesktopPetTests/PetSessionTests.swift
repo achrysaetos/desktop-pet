@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import DesktopPet
 
@@ -1617,6 +1618,58 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.presentationState.activeToolCount, 0)
         XCTAssertEqual(session.presentationState.health, .offline)
         XCTAssertFalse(String(reflecting: session.presentationState).contains("private raw error"))
+    }
+
+    func testProjectionEventsSegmentAssistantItemsAndIgnoreTools() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        var events: [ConversationProjectionEvent] = []
+        let observation = session.conversationProjectionEvents.sink { events.append($0) }
+        let tool: JSONValue = .object([
+            "id": .string("tool-1"),
+            "type": .string("commandExecution"),
+        ])
+        let assistant: JSONValue = .object([
+            "id": .string("assistant-1"),
+            "type": .string("agentMessage"),
+        ])
+
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "assistant-1",
+                delta: "A bounded reply."
+            )
+        )
+        session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: tool))
+        session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: assistant))
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        XCTAssertEqual(session.responseText, "A bounded reply.")
+        XCTAssertEqual(
+            events,
+            [
+                .assistantDelta(
+                    turnID: "turn-1",
+                    itemID: "assistant-1",
+                    delta: "A bounded reply."
+                ),
+                .assistantCompleted(turnID: "turn-1", itemID: "assistant-1"),
+                .turnCompleted(turnID: "turn-1"),
+            ]
+        )
+        withExtendedLifetime(observation) {}
     }
 
     func testShutdownPublishesClearedActiveAndTerminalPresentationWithoutDisconnectEvent() async {

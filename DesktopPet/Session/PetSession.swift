@@ -61,6 +61,12 @@ private struct FileChangeDisplayContext {
     let byteCount: Int
 }
 
+enum ConversationProjectionEvent: Equatable, Sendable {
+    case assistantDelta(turnID: String, itemID: String, delta: String)
+    case assistantCompleted(turnID: String, itemID: String)
+    case turnCompleted(turnID: String)
+}
+
 @MainActor
 final class PetSession: ObservableObject {
     typealias ServiceFactory = @Sendable () -> any CodexServing
@@ -97,6 +103,7 @@ final class PetSession: ObservableObject {
     @Published private(set) var turnStatus: TurnStatus?
     @Published private(set) var isCollapsed: Bool
     @Published private(set) var presentationState = PetPresentationState.offline
+    let conversationProjectionEvents = PassthroughSubject<ConversationProjectionEvent, Never>()
 
     private let serviceFactory: ServiceFactory
     private let preferencesStore: any PetPreferencesStoring
@@ -720,12 +727,15 @@ final class PetSession: ObservableObject {
             activeTurnID = id
             isTurnActive = true
 
-        case let .agentDelta(threadID, turnID, _, delta):
+        case let .agentDelta(threadID, turnID, itemID, delta):
             guard
                 threadID == threadInfo?.id,
                 turnID == petOwnedTurnID
             else { return }
             appendResponse(delta)
+            conversationProjectionEvents.send(
+                .assistantDelta(turnID: turnID, itemID: itemID, delta: delta)
+            )
 
         case let .itemStarted(threadID, turnID, item):
             guard
@@ -754,6 +764,11 @@ final class PetSession: ObservableObject {
             }
             guard turnID == petOwnedTurnID else { return }
             cacheFileChange(item)
+            if let itemID = Self.assistantItemID(from: item) {
+                conversationProjectionEvents.send(
+                    .assistantCompleted(turnID: turnID, itemID: itemID)
+                )
+            }
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
@@ -769,6 +784,9 @@ final class PetSession: ObservableObject {
                 guard activeTurnID == turnID || threadInfo?.runtimeStatus == .active else {
                     return
                 }
+            }
+            if turnID == petOwnedTurnID {
+                conversationProjectionEvents.send(.turnCompleted(turnID: turnID))
             }
             finishTurn(status: status, message: message)
 
@@ -1123,6 +1141,11 @@ final class PetSession: ObservableObject {
             type != "userMessage"
         else { return nil }
         return id
+    }
+
+    private static func assistantItemID(from item: JSONValue) -> String? {
+        guard item["type"]?.stringValue == "agentMessage" else { return nil }
+        return item["id"]?.stringValue
     }
 
     private func publishPresentationState() {

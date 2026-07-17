@@ -9,7 +9,6 @@ protocol ConversationScheduledCancellation: AnyObject {
 @MainActor
 protocol ConversationScheduling: AnyObject {
     var now: Date { get }
-
     func schedule(
         at deadline: Date,
         action: @escaping @MainActor () -> Void
@@ -24,9 +23,8 @@ final class ConversationTaskScheduler: ConversationScheduling {
         at deadline: Date,
         action: @escaping @MainActor () -> Void
     ) -> any ConversationScheduledCancellation {
-        let delay = max(0, deadline.timeIntervalSinceNow)
         let task = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
+            try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
             guard !Task.isCancelled else { return }
             action()
         }
@@ -37,14 +35,8 @@ final class ConversationTaskScheduler: ConversationScheduling {
 @MainActor
 private final class ConversationTaskCancellation: ConversationScheduledCancellation {
     private let task: Task<Void, Never>
-
-    init(task: Task<Void, Never>) {
-        self.task = task
-    }
-
-    func cancel() {
-        task.cancel()
-    }
+    init(task: Task<Void, Never>) { self.task = task }
+    func cancel() { task.cancel() }
 }
 
 enum ConversationSurfaceState: Equatable {
@@ -59,11 +51,7 @@ enum ConversationSurfaceAction: Equatable {
 }
 
 struct ConversationDisplayMessage: Identifiable, Equatable {
-    enum Kind: Equatable {
-        case response
-        case status
-    }
-
+    enum Kind: Equatable { case response, status }
     enum FadeState: Equatable {
         case steady
         case fading(targetOpacity: Double, duration: TimeInterval)
@@ -79,9 +67,6 @@ struct ConversationDisplayMessage: Identifiable, Equatable {
 @MainActor
 final class ConversationSurfaceModel: ObservableObject {
     static let streamProjectionInterval: TimeInterval = 0.25
-    static let fullOpacityDuration: TimeInterval = 8
-    static let fadeDuration: TimeInterval = 22
-    static let removalAge: TimeInterval = 30
     static let maximumMessageCount = 3
     static let sequenceOpacityMultipliers = [1.0, 0.55, 0.28]
 
@@ -90,21 +75,28 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var eligibleAction: ConversationSurfaceAction?
     private(set) var attentionRevision: UInt64 = 0
 
+    private struct ItemKey: Hashable {
+        let turnID: String
+        let itemID: String
+    }
+
+    private struct ItemProjection {
+        let displayID: UUID
+        var inspectedText = ""
+        var pendingText: String?
+        var lastProjectionAt: Date?
+        var isFinalized = false
+    }
+
     private let scheduler: any ConversationScheduling
     private var cancellables: Set<AnyCancellable> = []
     private var latestPresentation: PetPresentationState
     private var latestIsSubmittingInput: Bool
     private var lastNonNilTaskID: String?
-    private var trackedTurnID: String?
-    private var trackedTurnSawResponseActivity = false
-    private var activeResponseID: UUID?
-    private var activeResponseTurnID: String?
-    private var lastStreamProjectionAt: Date?
-    private var pendingStreamText: String?
-    private var pendingStreamDeadline: Date?
-    private var scheduledWake: (any ConversationScheduledCancellation)?
-    private var scheduledWakeDeadline: Date?
-    private var wakeGeneration: UInt64 = 0
+    private var projections: [ItemKey: ItemProjection] = [:]
+    private var scheduledCoalescer: (any ConversationScheduledCancellation)?
+    private var scheduledCoalescerDeadline: Date?
+    private var coalescerGeneration: UInt64 = 0
     private var disposed = false
 
     init(
@@ -115,27 +107,18 @@ final class ConversationSurfaceModel: ObservableObject {
         latestPresentation = session.presentationState
         latestIsSubmittingInput = session.isSubmittingInput
         lastNonNilTaskID = session.presentationState.taskID
-        trackedTurnID = session.presentationState.turnID
-        eligibleAction = Self.action(
-            for: session.presentationState,
-            isSubmittingInput: session.isSubmittingInput
-        )
+        eligibleAction = Self.action(for: session.presentationState, isSubmittingInput: session.isSubmittingInput)
 
         session.$presentationState
             .combineLatest(session.$isSubmittingInput)
             .dropFirst()
-            .sink { [weak self, weak session] presentation, isSubmittingInput in
-                guard let self, let session, !self.disposed else { return }
-                let responseText = presentation.responseRevision
-                    == self.latestPresentation.responseRevision
-                    ? nil
-                    : session.responseText
-                self.update(
-                    presentation: presentation,
-                    isSubmittingInput: isSubmittingInput,
-                    responseText: responseText
-                )
+            .sink { [weak self] presentation, isSubmittingInput in
+                self?.update(presentation: presentation, isSubmittingInput: isSubmittingInput)
             }
+            .store(in: &cancellables)
+        session.conversationProjectionEvents
+            .receive(on: RunLoop.main)
+            .sink { [weak self] event in self?.receive(event) }
             .store(in: &cancellables)
     }
 
@@ -148,27 +131,14 @@ final class ConversationSurfaceModel: ObservableObject {
         latestPresentation = initialPresentation
         latestIsSubmittingInput = isSubmittingInput
         lastNonNilTaskID = initialPresentation.taskID
-        trackedTurnID = initialPresentation.turnID
-        eligibleAction = Self.action(
-            for: initialPresentation,
-            isSubmittingInput: isSubmittingInput
-        )
+        eligibleAction = Self.action(for: initialPresentation, isSubmittingInput: isSubmittingInput)
     }
 
     func activate() {
         guard !disposed else { return }
-        if eligibleAction != nil {
-            surfaceState = .composing
-            return
-        }
-        if let status = Self.statusText(
-            for: latestPresentation,
-            isSubmittingInput: latestIsSubmittingInput
-        ) {
-            upsertStatus(status)
-        }
-        surfaceState = displayMessages.isEmpty ? .hidden : .passive
-        rescheduleWake()
+        surfaceState = eligibleAction == nil
+            ? (displayMessages.isEmpty ? .hidden : .passive)
+            : .composing
     }
 
     func collapse() {
@@ -178,9 +148,7 @@ final class ConversationSurfaceModel: ObservableObject {
 
     func beginSubmission() {
         guard !disposed, eligibleAction != nil else { return }
-        upsertStatus("Thinking…")
-        surfaceState = .passive
-        rescheduleWake()
+        surfaceState = displayMessages.isEmpty ? .hidden : .passive
     }
 
     func update(
@@ -193,236 +161,169 @@ final class ConversationSurfaceModel: ObservableObject {
         let taskWasReplaced = presentation.taskID != nil
             && lastNonNilTaskID != nil
             && presentation.taskID != lastNonNilTaskID
-        if let taskID = presentation.taskID {
-            lastNonNilTaskID = taskID
-        }
-
+        if let taskID = presentation.taskID { lastNonNilTaskID = taskID }
         latestPresentation = presentation
         latestIsSubmittingInput = isSubmittingInput
-        eligibleAction = Self.action(
-            for: presentation,
-            isSubmittingInput: isSubmittingInput
-        )
-        if Self.hasAttention(presentation), !Self.hasAttention(previous) {
-            attentionRevision &+= 1
-        }
+        eligibleAction = Self.action(for: presentation, isSubmittingInput: isSubmittingInput)
+        if Self.hasAttention(presentation), !Self.hasAttention(previous) { attentionRevision &+= 1 }
 
         if taskWasReplaced {
-            clearForTaskReplacement(with: presentation)
+            clearForReplacement()
             return
         }
-
-        updateTrackedTurn(from: previous, to: presentation)
-
-        if let status = Self.statusText(
-            for: presentation,
-            isSubmittingInput: isSubmittingInput
-        ) {
+        if let status = Self.statusText(for: presentation) {
             upsertStatus(status)
         } else {
             removeStatus()
         }
-
-        if presentation.responseRevision != previous.responseRevision {
-            trackedTurnSawResponseActivity = true
-            projectResponseRevision(responseText ?? "")
-        }
-
-        finalizeTrackedTurnIfNeeded(previous: previous, current: presentation)
-
-        if Self.hasAttention(presentation), surfaceState == .composing {
-            surfaceState = .passive
-        }
+        if Self.hasAttention(presentation), surfaceState == .composing { surfaceState = .passive }
         reconcileSurfaceState()
-        rescheduleWake()
+    }
+
+    func receive(_ event: ConversationProjectionEvent) {
+        guard !disposed else { return }
+        switch event {
+        case let .assistantDelta(turnID, itemID, delta):
+            receiveDelta(turnID: turnID, itemID: itemID, delta: delta)
+        case let .assistantCompleted(turnID, itemID):
+            finalize(ItemKey(turnID: turnID, itemID: itemID))
+        case let .turnCompleted(turnID):
+            for key in projections.keys.filter({ $0.turnID == turnID }) { finalize(key) }
+        }
     }
 
     func opacity(for message: ConversationDisplayMessage) -> Double {
-        guard let index = displayMessages.firstIndex(where: { $0.id == message.id }) else {
-            return 0
-        }
+        guard let index = displayMessages.firstIndex(where: { $0.id == message.id }) else { return 0 }
         let newestOffset = displayMessages.count - 1 - index
         guard newestOffset < Self.sequenceOpacityMultipliers.count else { return 0 }
-        let sequenceOpacity = Self.sequenceOpacityMultipliers[newestOffset]
-        guard let finalizedAt = message.finalizedAt else { return sequenceOpacity }
-        let age = max(0, scheduler.now.timeIntervalSince(finalizedAt))
-        if age <= Self.fullOpacityDuration { return sequenceOpacity }
-        if age >= Self.removalAge { return 0 }
-        let fadeProgress = (age - Self.fullOpacityDuration) / Self.fadeDuration
-        return sequenceOpacity * (1 - fadeProgress)
+        return Self.sequenceOpacityMultipliers[newestOffset]
     }
 
     func dispose() {
         guard !disposed else { return }
         disposed = true
         cancellables.removeAll()
-        cancelScheduledWake()
-        pendingStreamText = nil
-        pendingStreamDeadline = nil
+        cancelCoalescer()
+        projections.removeAll()
     }
 
-    private func updateTrackedTurn(
-        from previous: PetPresentationState,
-        to current: PetPresentationState
-    ) {
-        guard let turnID = current.turnID else { return }
-        guard turnID != trackedTurnID || current.taskID != previous.taskID else { return }
-        trackedTurnID = turnID
-        trackedTurnSawResponseActivity = false
-        pendingStreamText = nil
-        pendingStreamDeadline = nil
-        lastStreamProjectionAt = nil
-        activeResponseID = nil
-        activeResponseTurnID = nil
-    }
-
-    private func projectResponseRevision(_ responseText: String) {
-        guard let excerpt = ConversationExcerptPolicy.excerpt(from: responseText) else {
-            return
+    private func receiveDelta(turnID: String, itemID: String, delta: String) {
+        let key = ItemKey(turnID: turnID, itemID: itemID)
+        var projection = projections[key] ?? ItemProjection(displayID: UUID())
+        guard !projection.isFinalized else { return }
+        projection.inspectedText = Self.appendedWithinInspectionLimit(projection.inspectedText, delta)
+        let text = ConversationExcerptPolicy.excerpt(from: projection.inspectedText)
+            ?? ConversationExcerptPolicy.unsafeFallback
+        if projection.lastProjectionAt == nil {
+            projections[key] = projection
+            append(ConversationDisplayMessage(id: projection.displayID, text: text, kind: .response, finalizedAt: nil))
+            projection.lastProjectionAt = scheduler.now
+            projections[key] = projection
+        } else if let lastProjectionAt = projection.lastProjectionAt,
+                  scheduler.now < lastProjectionAt.addingTimeInterval(Self.streamProjectionInterval) {
+            projection.pendingText = text
+            projections[key] = projection
+            scheduleCoalescer()
+        } else {
+            projections[key] = projection
+            apply(text, to: key, at: scheduler.now)
         }
         removeThinkingStatus()
-        let now = scheduler.now
-        if
-            let lastStreamProjectionAt,
-            now < lastStreamProjectionAt.addingTimeInterval(Self.streamProjectionInterval)
-        {
-            pendingStreamText = excerpt
-            pendingStreamDeadline = lastStreamProjectionAt.addingTimeInterval(
-                Self.streamProjectionInterval
-            )
-            return
-        }
-        applyStreamText(excerpt, at: now)
-    }
-
-    private func applyStreamText(_ text: String, at date: Date) {
-        if
-            let activeResponseID,
-            let index = displayMessages.firstIndex(where: { $0.id == activeResponseID })
-        {
-            displayMessages[index].text = text
-        } else {
-            let id = UUID()
-            activeResponseID = id
-            activeResponseTurnID = trackedTurnID
-            append(
-                ConversationDisplayMessage(
-                    id: id,
-                    text: text,
-                    kind: .response,
-                    finalizedAt: nil
-                )
-            )
-        }
-        lastStreamProjectionAt = date
-        pendingStreamText = nil
-        pendingStreamDeadline = nil
         reconcileSurfaceState()
     }
 
-    private func finalizeTrackedTurnIfNeeded(
-        previous: PetPresentationState,
-        current: PetPresentationState
-    ) {
-        guard
-            current.turnID == nil,
-            let trackedTurnID,
-            previous.turnID == trackedTurnID,
-            let terminalStatus = current.turnStatus
-        else { return }
-
-        if let pendingStreamText {
-            applyStreamText(pendingStreamText, at: scheduler.now)
+    private func finalize(_ key: ItemKey) {
+        guard var projection = projections[key], !projection.isFinalized else { return }
+        if let pendingText = projection.pendingText {
+            projections[key] = projection
+            apply(pendingText, to: key, at: scheduler.now)
+            projection = projections[key] ?? projection
         }
-
-        if
-            terminalStatus == .completed,
-            activeResponseID == nil,
-            trackedTurnSawResponseActivity
-        {
-            let id = UUID()
-            activeResponseID = id
-            activeResponseTurnID = trackedTurnID
-            append(
-                ConversationDisplayMessage(
-                    id: id,
-                    text: ConversationExcerptPolicy.unsafeFallback,
-                    kind: .response,
-                    finalizedAt: nil
-                )
-            )
-        }
-
-        if
-            let activeResponseID,
-            activeResponseTurnID == trackedTurnID,
-            let index = displayMessages.firstIndex(where: { $0.id == activeResponseID })
-        {
+        if let index = displayMessages.firstIndex(where: { $0.id == projection.displayID }) {
             displayMessages[index].finalizedAt = scheduler.now
         }
-
-        self.trackedTurnID = nil
-        trackedTurnSawResponseActivity = false
-        activeResponseID = nil
-        activeResponseTurnID = nil
-        lastStreamProjectionAt = nil
-        pendingStreamText = nil
-        pendingStreamDeadline = nil
+        projection.pendingText = nil
+        projection.inspectedText = ""
+        projection.isFinalized = true
+        projections[key] = projection
+        scheduleCoalescer()
+        reconcileSurfaceState()
     }
 
-    private func upsertStatus(_ text: String) {
-        if let index = displayMessages.firstIndex(where: { $0.kind == .status }) {
+    private func apply(_ text: String, to key: ItemKey, at date: Date) {
+        guard var projection = projections[key] else { return }
+        if let index = displayMessages.firstIndex(where: { $0.id == projection.displayID }) {
             displayMessages[index].text = text
-            displayMessages[index].finalizedAt = latestPresentation.health == .ready
-                ? scheduler.now
-                : nil
-            displayMessages[index].fadeState = .steady
-        } else {
-            append(
-                ConversationDisplayMessage(
-                    id: UUID(),
-                    text: text,
-                    kind: .status,
-                    finalizedAt: latestPresentation.health == .ready ? scheduler.now : nil
-                )
-            )
+        }
+        projection.pendingText = nil
+        projection.lastProjectionAt = date
+        projections[key] = projection
+    }
+
+    private func scheduleCoalescer() {
+        guard !disposed else { return }
+        let deadline = projections.values.compactMap { projection -> Date? in
+            guard let last = projection.lastProjectionAt, projection.pendingText != nil else { return nil }
+            return last.addingTimeInterval(Self.streamProjectionInterval)
+        }.min()
+        guard deadline != scheduledCoalescerDeadline || scheduledCoalescer == nil else { return }
+        cancelCoalescer()
+        guard let deadline else { return }
+        coalescerGeneration &+= 1
+        let generation = coalescerGeneration
+        scheduledCoalescerDeadline = deadline
+        scheduledCoalescer = scheduler.schedule(at: deadline) { [weak self] in
+            guard let self, !self.disposed, self.coalescerGeneration == generation else { return }
+            self.scheduledCoalescer = nil
+            self.scheduledCoalescerDeadline = nil
+            self.flushCoalescedDeltas()
         }
     }
 
-    private func removeStatus() {
-        displayMessages.removeAll { $0.kind == .status }
+    private func flushCoalescedDeltas() {
+        let now = scheduler.now
+        for key in projections.keys {
+            guard let projection = projections[key], let pending = projection.pendingText,
+                  let last = projection.lastProjectionAt,
+                  last.addingTimeInterval(Self.streamProjectionInterval) <= now else { continue }
+            apply(pending, to: key, at: now)
+        }
+        scheduleCoalescer()
     }
 
-    private func removeThinkingStatus() {
-        displayMessages.removeAll {
-            $0.kind == .status && $0.text == "Thinking…"
-        }
+    private func cancelCoalescer() {
+        scheduledCoalescer?.cancel()
+        scheduledCoalescer = nil
+        scheduledCoalescerDeadline = nil
+        coalescerGeneration &+= 1
     }
 
     private func append(_ message: ConversationDisplayMessage) {
         displayMessages.append(message)
         if displayMessages.count > Self.maximumMessageCount {
-            let overflow = displayMessages.count - Self.maximumMessageCount
-            let removed = displayMessages.prefix(overflow)
-            displayMessages.removeFirst(overflow)
-            if removed.contains(where: { $0.id == activeResponseID }) {
-                activeResponseID = nil
-                activeResponseTurnID = nil
+            let removed = displayMessages.removeFirst()
+            if let key = projections.first(where: { $0.value.displayID == removed.id })?.key {
+                projections.removeValue(forKey: key)
             }
         }
     }
 
-    private func clearForTaskReplacement(with presentation: PetPresentationState) {
+    private func upsertStatus(_ text: String) {
+        if let index = displayMessages.firstIndex(where: { $0.kind == .status }) {
+            displayMessages[index].text = text
+        } else {
+            append(ConversationDisplayMessage(id: UUID(), text: text, kind: .status, finalizedAt: nil))
+        }
+    }
+
+    private func removeStatus() { displayMessages.removeAll { $0.kind == .status } }
+    private func removeThinkingStatus() { displayMessages.removeAll { $0.kind == .status && $0.text == "Thinking…" } }
+
+    private func clearForReplacement() {
         displayMessages.removeAll()
+        projections.removeAll()
+        cancelCoalescer()
         surfaceState = .hidden
-        pendingStreamText = nil
-        pendingStreamDeadline = nil
-        lastStreamProjectionAt = nil
-        activeResponseID = nil
-        activeResponseTurnID = nil
-        trackedTurnID = presentation.turnID
-        trackedTurnSawResponseActivity = false
-        cancelScheduledWake()
     }
 
     private func reconcileSurfaceState() {
@@ -430,146 +331,38 @@ final class ConversationSurfaceModel: ObservableObject {
         surfaceState = displayMessages.isEmpty ? .hidden : .passive
     }
 
-    private func rescheduleWake() {
-        guard !disposed else { return }
-        let now = scheduler.now
-        pruneExpiredMessages(at: now)
-        let deadline = nextMeaningfulDeadline(after: now)
-
-        if deadline == scheduledWakeDeadline, scheduledWake != nil { return }
-        cancelScheduledWake()
-        guard let deadline else { return }
-
-        wakeGeneration &+= 1
-        let generation = wakeGeneration
-        scheduledWakeDeadline = deadline
-        scheduledWake = scheduler.schedule(at: deadline) { [weak self] in
-            guard
-                let self,
-                !self.disposed,
-                self.wakeGeneration == generation
-            else { return }
-            self.scheduledWake = nil
-            self.scheduledWakeDeadline = nil
-            self.handleScheduledWake()
+    private static func appendedWithinInspectionLimit(_ value: String, _ delta: String) -> String {
+        let remaining = ConversationExcerptPolicy.inspectionByteLimit - value.utf8.count
+        guard remaining > 0 else { return value }
+        let data = Data(delta.utf8)
+        guard data.count > remaining else { return value + delta }
+        var length = remaining
+        while length > 0 {
+            if let prefix = String(data: data.prefix(length), encoding: .utf8) { return value + prefix }
+            length -= 1
         }
+        return value
     }
 
-    private func handleScheduledWake() {
-        let now = scheduler.now
-        if let pendingStreamDeadline, pendingStreamDeadline <= now, let pendingStreamText {
-            applyStreamText(pendingStreamText, at: now)
-        }
-        transitionMessagesToFading(at: now)
-        pruneExpiredMessages(at: now)
-        reconcileSurfaceState()
-        rescheduleWake()
-    }
-
-    private func transitionMessagesToFading(at date: Date) {
-        for index in displayMessages.indices {
-            guard
-                let finalizedAt = displayMessages[index].finalizedAt,
-                date.timeIntervalSince(finalizedAt) >= Self.fullOpacityDuration,
-                date.timeIntervalSince(finalizedAt) < Self.removalAge,
-                displayMessages[index].fadeState == .steady
-            else { continue }
-            displayMessages[index].fadeState = .fading(
-                targetOpacity: 0,
-                duration: Self.fadeDuration
-            )
-        }
-    }
-
-    private func pruneExpiredMessages(at date: Date) {
-        displayMessages.removeAll { message in
-            guard let finalizedAt = message.finalizedAt else { return false }
-            return date.timeIntervalSince(finalizedAt) >= Self.removalAge
-        }
-        reconcileSurfaceState()
-    }
-
-    private func nextMeaningfulDeadline(after date: Date) -> Date? {
-        var deadlines: [Date] = []
-        if let pendingStreamDeadline, pendingStreamDeadline > date {
-            deadlines.append(pendingStreamDeadline)
-        }
-        for message in displayMessages {
-            guard let finalizedAt = message.finalizedAt else { continue }
-            let fadeStart = finalizedAt.addingTimeInterval(Self.fullOpacityDuration)
-            let removal = finalizedAt.addingTimeInterval(Self.removalAge)
-            if fadeStart > date {
-                deadlines.append(fadeStart)
-            } else if removal > date {
-                deadlines.append(removal)
-            }
-        }
-        return deadlines.min()
-    }
-
-    private func cancelScheduledWake() {
-        scheduledWake?.cancel()
-        scheduledWake = nil
-        scheduledWakeDeadline = nil
-        wakeGeneration &+= 1
-    }
-
-    private static func action(
-        for presentation: PetPresentationState,
-        isSubmittingInput: Bool
-    ) -> ConversationSurfaceAction? {
+    private static func action(for presentation: PetPresentationState, isSubmittingInput: Bool) -> ConversationSurfaceAction? {
         guard !isSubmittingInput else { return nil }
-        if presentation.turnID != nil, presentation.petOwnsTurn {
-            return .steer
-        }
-        if
-            presentation.health == .ready,
-            presentation.taskID != nil,
-            presentation.turnID == nil
-        {
-            return .send
-        }
+        if presentation.health == .ready { return .send }
+        if presentation.health == .working, presentation.petOwnsTurn, presentation.turnID != nil { return .steer }
         return nil
     }
 
     private static func hasAttention(_ presentation: PetPresentationState) -> Bool {
-        if !presentation.pendingAttentionRequests.isEmpty { return true }
-        switch presentation.health {
-        case .needsApproval, .needsInput, .needsAttention:
-            return true
-        default:
-            return false
-        }
+        [.needsApproval, .needsInput, .needsAttention].contains(presentation.health)
     }
 
-    private static func statusText(
-        for presentation: PetPresentationState,
-        isSubmittingInput: Bool
-    ) -> String? {
-        if isSubmittingInput { return "Thinking…" }
+    private static func statusText(for presentation: PetPresentationState) -> String? {
         switch presentation.health {
-        case .connecting:
-            return "Connecting…"
-        case .working:
-            return presentation.petOwnsTurn
-                ? "Thinking…"
-                : "Work in progress — open Activity."
-        case .ready:
-            return "Ready."
-        case .needsApproval:
-            return "Approval needed — open Activity."
-        case .needsInput:
-            return "Input needed — open Activity."
-        case .needsAttention:
-            return "Attention needed — open Activity."
-        case .needsFolder:
-            return "Choose a folder in Activity."
-        case .offline:
-            return "Reconnect in Activity."
-        case .error:
-            return "Something went wrong — open Activity."
-        case .unknown:
-            return nil
+        case .needsApproval: "Approval needed — open Activity."
+        case .needsInput: "Input needed — open Activity."
+        case .needsAttention: "Attention needed — open Activity."
+        case .offline: "Reconnect in Activity."
+        case .error: "Something went wrong — open Activity."
+        case .connecting, .needsFolder, .ready, .working, .unknown: nil
         }
     }
 }

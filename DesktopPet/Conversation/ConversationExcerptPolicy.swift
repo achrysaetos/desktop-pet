@@ -1,13 +1,13 @@
 import Foundation
 
 enum ConversationExcerptPolicy {
-    static let inspectionCharacterLimit = 2_048
-    static let graphemeLimit = 180
-    static let utf8ByteLimit = 512
+    static let inspectionByteLimit = 8 * 1024
+    static let graphemeLimit = 600
+    static let utf8ByteLimit = 2 * 1024
     static let unsafeFallback = "Reply ready — open Activity."
 
     static func excerpt(from response: String) -> String? {
-        let inspected = String(response.prefix(inspectionCharacterLimit))
+        let inspected = utf8Prefix(response, byteLimit: inspectionByteLimit)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let separated = inspected.replacingOccurrences(
@@ -16,6 +16,7 @@ enum ConversationExcerptPolicy {
             options: .regularExpression
         )
 
+        var safeParagraphs: [String] = []
         for rawParagraph in separated.split(separator: "\u{0}", omittingEmptySubsequences: true) {
             let paragraph = String(rawParagraph)
             guard !isUnsafe(paragraph) else { continue }
@@ -23,9 +24,10 @@ enum ConversationExcerptPolicy {
                 .split(whereSeparator: \Character.isWhitespace)
                 .joined(separator: " ")
             guard !normalized.isEmpty else { continue }
-            return bounded(normalized)
+            safeParagraphs.append(normalized)
         }
-        return nil
+        guard !safeParagraphs.isEmpty else { return nil }
+        return bounded(safeParagraphs.joined(separator: "\n\n"))
     }
 
     private static func bounded(_ value: String) -> String {
@@ -44,6 +46,21 @@ enum ConversationExcerptPolicy {
             byteCount += characterBytes
         }
         return result
+    }
+
+    private static func utf8Prefix(_ value: String, byteLimit: Int) -> String {
+        guard byteLimit > 0 else { return "" }
+        let data = Data(value.utf8)
+        guard data.count > byteLimit else { return value }
+
+        var length = byteLimit
+        while length > 0 {
+            if let prefix = String(data: data.prefix(length), encoding: .utf8) {
+                return prefix
+            }
+            length -= 1
+        }
+        return ""
     }
 
     private static func isUnsafe(_ paragraph: String) -> Bool {
