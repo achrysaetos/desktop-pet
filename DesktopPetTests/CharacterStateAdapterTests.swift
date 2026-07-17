@@ -108,6 +108,53 @@ final class CharacterStateAdapterTests: XCTestCase {
         XCTAssertEqual(persisted.last?.nextDance, .arms)
     }
 
+    func testTerminalEventIsPublishedAfterItsAuthoritativeSnapshotConfiguration() {
+        let scheduler = ManualCharacterDebounceScheduler()
+        var callbacks: [String] = []
+        let adapter = CharacterStateAdapter(
+            scheduler: scheduler,
+            now: { Date(timeIntervalSince1970: 100) },
+            onSnapshot: { snapshot in
+                callbacks.append("snapshot:\(snapshot.panelSide?.rawValue ?? "none")")
+            },
+            onEvent: { event in
+                callbacks.append("event:\(event.kind)")
+            }
+        )
+        adapter.hydrate(presentation: state(), configuration: .default)
+        adapter.update(
+            presentation: state(
+                health: .working,
+                turnID: "turn-1",
+                petOwnsTurn: true
+            ),
+            configuration: .default
+        )
+        callbacks.removeAll()
+
+        adapter.update(
+            presentation: state(
+                health: .needsAttention,
+                turnStatus: .completed,
+                requests: [
+                    PetPresentationRequest(id: .integer(1), kind: .fileApproval),
+                ]
+            ),
+            configuration: CharacterSnapshotConfiguration(
+                reducedMotion: false,
+                renderPolicy: .active,
+                avatar: .female,
+                scale: .medium,
+                panelSide: .right
+            )
+        )
+
+        XCTAssertEqual(callbacks.count, 3)
+        XCTAssertEqual(callbacks[0], "snapshot:right")
+        XCTAssertTrue(callbacks[1].hasPrefix("event:turnCompleted"))
+        XCTAssertEqual(callbacks[2], "event:requestArrived")
+    }
+
     func testTerminalKindsAndTaskReplacementAreDeduplicated() {
         let scheduler = ManualCharacterDebounceScheduler()
         var events: [CharacterEvent] = []

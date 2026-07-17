@@ -95,6 +95,11 @@ final class CharacterStateAdapter {
         let status: Int
     }
 
+    private struct PendingEvent {
+        let kind: CharacterEventKind
+        let importance: CharacterEventImportance
+    }
+
     private let scheduler: any CharacterDebounceScheduling
     private let now: @MainActor () -> Date
     private let persistCelebrationState: @MainActor (CharacterCelebrationState) -> Void
@@ -208,11 +213,17 @@ final class CharacterStateAdapter {
             presentation: presentation,
             suppressPulse: suppressEvents || !hydrated
         )
-        updateTurn(presentation, suppressEvents: suppressEvents)
-        updateRequests(presentation.pendingAttentionRequests, suppressEvents: suppressEvents)
+        let pendingEvents = updateTurn(presentation, suppressEvents: suppressEvents)
+            + updateRequests(
+                presentation.pendingAttentionRequests,
+                suppressEvents: suppressEvents
+            )
         latestPresentation = presentation
         latestConfiguration = configuration
         publishSnapshot(force: forceSnapshot)
+        for pendingEvent in pendingEvents {
+            emit(pendingEvent.kind, importance: pendingEvent.importance)
+        }
         lastResponseRevision = presentation.responseRevision
         currentTaskID = presentation.taskID
     }
@@ -256,7 +267,7 @@ final class CharacterStateAdapter {
     private func updateTurn(
         _ presentation: PetPresentationState,
         suppressEvents: Bool
-    ) {
+    ) -> [PendingEvent] {
         if let turnID = presentation.turnID {
             if
                 trackedTurn?.turnID != turnID
@@ -269,34 +280,33 @@ final class CharacterStateAdapter {
                     startedAt: now()
                 )
             }
-            return
+            return []
         }
 
-        guard let trackedTurn, let status = presentation.turnStatus else { return }
+        guard let trackedTurn, let status = presentation.turnStatus else { return [] }
         let identity = TerminalIdentity(
             taskID: trackedTurn.taskID,
             turnID: trackedTurn.turnID,
             status: terminalStatusCode(status)
         )
         self.trackedTurn = nil
-        guard seenTerminalEvents.insert(identity).inserted, !suppressEvents else { return }
+        guard seenTerminalEvents.insert(identity).inserted, !suppressEvents else { return [] }
 
         switch status {
         case .completed:
-            emitCompletion(for: trackedTurn)
+            return [completionEvent(for: trackedTurn)]
         case .interrupted:
-            emit(.turnInterrupted, importance: .normal)
+            return [PendingEvent(kind: .turnInterrupted, importance: .normal)]
         case .failed:
-            emit(.turnFailed, importance: .critical)
+            return [PendingEvent(kind: .turnFailed, importance: .critical)]
         case .unknown:
-            break
+            return []
         }
     }
 
-    private func emitCompletion(for turn: TrackedTurn) {
+    private func completionEvent(for turn: TrackedTurn) -> PendingEvent {
         guard turn.petOwned else {
-            emit(.turnCompleted(.external), importance: .normal)
-            return
+            return PendingEvent(kind: .turnCompleted(.external), importance: .normal)
         }
         let currentTime = now()
         let lastedLongEnough = currentTime.timeIntervalSince(turn.startedAt)
@@ -305,16 +315,15 @@ final class CharacterStateAdapter {
             currentTime.timeIntervalSince($0) >= Self.celebrationCooldownSeconds
         } ?? true
         guard lastedLongEnough, cooldownPassed else {
-            emit(.turnCompleted(.standard), importance: .normal)
-            return
+            return PendingEvent(kind: .turnCompleted(.standard), importance: .normal)
         }
 
         let dance = celebrationState.nextDance
         celebrationState.lastCelebrationTime = currentTime
         celebrationState.nextDance = dance.next
         persistCelebrationState(celebrationState)
-        emit(
-            .turnCompleted(dance == .arms ? .celebrationArms : .celebrationSnake),
+        return PendingEvent(
+            kind: .turnCompleted(dance == .arms ? .celebrationArms : .celebrationSnake),
             importance: .normal
         )
     }
@@ -322,12 +331,14 @@ final class CharacterStateAdapter {
     private func updateRequests(
         _ requests: [PetPresentationRequest],
         suppressEvents: Bool
-    ) {
+    ) -> [PendingEvent] {
+        var events: [PendingEvent] = []
         for request in requests where seenRequestIDs.insert(request.id).inserted {
             if !suppressEvents {
-                emit(.requestArrived, importance: .attention)
+                events.append(PendingEvent(kind: .requestArrived, importance: .attention))
             }
         }
+        return events
     }
 
     private func emit(

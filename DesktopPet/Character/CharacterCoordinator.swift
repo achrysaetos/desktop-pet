@@ -237,12 +237,16 @@ final class CharacterCoordinator: NSObject {
             .dropFirst()
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
+                let hasAttention = !presentation.pendingAttentionRequests.isEmpty
+                if hasAttention {
+                    self.positionPetPanel(publishConfiguration: false)
+                }
                 self.stateAdapter.update(
                     presentation: presentation,
                     configuration: self.currentSnapshotConfiguration()
                 )
-                if !presentation.pendingAttentionRequests.isEmpty {
-                    self.presentPetPanelForAttention()
+                if hasAttention {
+                    self.petPanelController.presentForPendingRequest()
                 }
             }
             .store(in: &cancellables)
@@ -530,7 +534,10 @@ final class CharacterCoordinator: NSObject {
         persistPreferences()
     }
 
-    private func positionPetPanel(on knownScreen: CharacterScreenGeometry? = nil) {
+    private func positionPetPanel(
+        on knownScreen: CharacterScreenGeometry? = nil,
+        publishConfiguration: Bool = true
+    ) {
         let screens = NSScreen.screens.map(\.characterGeometry)
         let screen = knownScreen ?? CharacterPlacement.resolveScreen(
             savedNumber: nil,
@@ -546,7 +553,9 @@ final class CharacterCoordinator: NSObject {
         petPanelController.setFrame(placement.frame)
         if panelSide != placement.side {
             panelSide = placement.side
-            publishCurrentConfiguration()
+            if publishConfiguration {
+                publishCurrentConfiguration()
+            }
         }
     }
 
