@@ -16,22 +16,29 @@ struct DesktopPetApp: App {
 final class DesktopPetAppDelegate: NSObject, NSApplicationDelegate {
     private let preferencesController = PetPreferencesController()
     private lazy var session = PetSession(preferencesController: preferencesController)
-    private var panelController: PetPanelController?
+    private var windowController: CompanionWindowController?
+    private var terminationTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
-        panelController = PetPanelController(
+        windowController = CompanionWindowController(
             session: session,
             preferencesController: preferencesController
         )
-        panelController?.show()
+        windowController?.show()
         Task { await session.connect() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        Task {
+        guard terminationTask == nil else { return .terminateLater }
+        terminationTask = Task { [weak self, weak sender] in
+            guard let self else {
+                sender?.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            await windowController?.shutdown()
             await session.shutdown()
-            sender.reply(toApplicationShouldTerminate: true)
+            sender?.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
