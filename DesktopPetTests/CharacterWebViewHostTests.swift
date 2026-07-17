@@ -194,7 +194,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         fixture = nil
         let pageLoaded = await waitUntilPageLoaded(in: try XCTUnwrap(host))
         XCTAssertTrue(pageLoaded)
-        weak var weakHost = host
+        weak let weakHost = host
 
         host?.dispose()
         host = nil
