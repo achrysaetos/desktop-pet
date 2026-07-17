@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import DesktopPet
 
@@ -157,6 +158,37 @@ final class ConversationSurfaceModelTests: XCTestCase {
         })
     }
 
+    func testFadeStartPublishesExactAnimationTargetWithoutIntermediateWakes() throws {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        finalize(text: "Fade visibly", turn: "one", revision: 1, model: model)
+        var observedFadeStates: [ConversationDisplayMessage.FadeState] = []
+        let observation = model.$displayMessages
+            .dropFirst()
+            .sink { messages in
+                if let message = messages.first {
+                    observedFadeStates.append(message.fadeState)
+                }
+            }
+
+        XCTAssertEqual(model.displayMessages.first?.fadeState, .steady)
+        XCTAssertEqual(scheduler.activeDeadlines, [date(8)])
+        scheduler.advance(to: date(8))
+
+        let fading = try XCTUnwrap(model.displayMessages.first)
+        XCTAssertEqual(
+            fading.fadeState,
+            .fading(targetOpacity: 0, duration: 22)
+        )
+        XCTAssertEqual(
+            observedFadeStates.last,
+            .fading(targetOpacity: 0, duration: 22)
+        )
+        XCTAssertEqual(scheduler.activeDeadlines, [date(30)])
+        XCTAssertEqual(scheduler.allDeadlines, [date(8), date(30)])
+        withExtendedLifetime(observation) {}
+    }
+
     func testConfirmedTaskReplacementClearsMessagesAndInvalidatesStaleWake() {
         let scheduler = ManualConversationScheduler(now: date(0))
         let model = makeModel(scheduler: scheduler)
@@ -174,6 +206,63 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertTrue(scheduler.activeDeadlines.isEmpty)
         staleWake?()
         XCTAssertTrue(model.displayMessages.isEmpty)
+    }
+
+    func testTaskReplacementTracksIdentityAcrossTransientNilPublication() {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        finalize(text: "Old task", turn: "one", revision: 1, model: model)
+        let staleWake = scheduler.lastScheduledAction
+
+        model.update(
+            presentation: state(
+                health: .unknown,
+                taskID: nil,
+                responseRevision: 1
+            ),
+            isSubmittingInput: false
+        )
+        XCTAssertEqual(model.displayMessages.map(\.text), ["Old task"])
+
+        model.update(
+            presentation: state(
+                health: .unknown,
+                taskID: "task-2",
+                responseRevision: 1
+            ),
+            isSubmittingInput: false
+        )
+
+        XCTAssertTrue(model.displayMessages.isEmpty)
+        XCTAssertTrue(scheduler.activeDeadlines.isEmpty)
+        staleWake?()
+        XCTAssertTrue(model.displayMessages.isEmpty)
+    }
+
+    func testSameTaskReturningAfterTransientNilDoesNotClearProjection() {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        finalize(text: "Same task", turn: "one", revision: 1, model: model)
+
+        model.update(
+            presentation: state(
+                health: .unknown,
+                taskID: nil,
+                responseRevision: 1
+            ),
+            isSubmittingInput: false
+        )
+        model.update(
+            presentation: state(
+                health: .unknown,
+                taskID: "task-1",
+                responseRevision: 1
+            ),
+            isSubmittingInput: false
+        )
+
+        XCTAssertEqual(model.displayMessages.map(\.text), ["Same task"])
+        XCTAssertEqual(scheduler.activeDeadlines, [date(8)])
     }
 
     func testDisposeCancelsWakeAndStaleCallbackIsSafe() {
@@ -310,6 +399,80 @@ final class ConversationSurfaceModelTests: XCTestCase {
 
         XCTAssertEqual(response(in: model)?.text, "Reply ready — open Activity.")
         XCTAssertEqual(response(in: model)?.finalizedAt, date(0))
+    }
+
+    func testCompletedTurnWithoutResponseActivityDoesNotCreateFallback() {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        model.update(
+            presentation: state(health: .working, turnID: "turn"),
+            isSubmittingInput: false
+        )
+        model.update(
+            presentation: state(health: .unknown, turnStatus: .completed),
+            isSubmittingInput: false
+        )
+
+        XCTAssertNil(response(in: model))
+        XCTAssertTrue(model.displayMessages.isEmpty)
+        XCTAssertTrue(scheduler.activeDeadlines.isEmpty)
+    }
+
+    func testUnsafeResponseActivityOnCompletionPublicationCreatesFallback() {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        model.update(
+            presentation: state(health: .working, turnID: "turn"),
+            isSubmittingInput: false
+        )
+        model.update(
+            presentation: state(
+                health: .unknown,
+                turnStatus: .completed,
+                responseRevision: 1
+            ),
+            isSubmittingInput: false,
+            responseText: #"{"private":true}"#
+        )
+
+        XCTAssertEqual(response(in: model)?.text, "Reply ready — open Activity.")
+        XCTAssertEqual(response(in: model)?.finalizedAt, date(0))
+    }
+
+    func testAdversarialCodeLikeCompletedResponsesUseExactFallback() {
+        let unsafeResponses = [
+            "print(secret)",
+            #"{"token":"private","enabled":true}"#,
+            "SELECT secret FROM credentials WHERE owner = 'alice';",
+        ]
+
+        for unsafeResponse in unsafeResponses {
+            let scheduler = ManualConversationScheduler(now: date(0))
+            let model = makeModel(scheduler: scheduler)
+            model.update(
+                presentation: state(
+                    health: .working,
+                    turnID: "turn",
+                    responseRevision: 1
+                ),
+                isSubmittingInput: false,
+                responseText: unsafeResponse
+            )
+            model.update(
+                presentation: state(
+                    health: .unknown,
+                    turnStatus: .completed,
+                    responseRevision: 1
+                ),
+                isSubmittingInput: false
+            )
+
+            XCTAssertEqual(
+                response(in: model)?.text,
+                "Reply ready — open Activity.",
+                unsafeResponse
+            )
+        }
     }
 
     private func makeModel(

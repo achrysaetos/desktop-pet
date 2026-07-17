@@ -48,6 +48,24 @@ final class ConversationExcerptPolicyTests: XCTestCase {
         }
     }
 
+    func testRejectsUnfencedCallsJSONAndSQLWithoutRejectingProseParentheticals() {
+        let unsafeParagraphs = [
+            "print(secret)",
+            #"{"token":"private","enabled":true}"#,
+            "SELECT secret FROM credentials WHERE owner = 'alice';",
+        ]
+
+        for unsafe in unsafeParagraphs {
+            XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe), unsafe)
+        }
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(
+                from: "This is ordinary prose (with useful context)."
+            ),
+            "This is ordinary prose (with useful context)."
+        )
+    }
+
     func testInspectsNoMoreThanFirst2048Characters() {
         let hiddenSafeParagraph = String(repeating: "path/", count: 410).prefix(2_048)
             + "\n\nThis must not be inspected."

@@ -64,10 +64,16 @@ struct ConversationDisplayMessage: Identifiable, Equatable {
         case status
     }
 
+    enum FadeState: Equatable {
+        case steady
+        case fading(targetOpacity: Double, duration: TimeInterval)
+    }
+
     let id: UUID
     var text: String
     let kind: Kind
     var finalizedAt: Date?
+    var fadeState: FadeState = .steady
 }
 
 @MainActor
@@ -87,8 +93,9 @@ final class ConversationSurfaceModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var latestPresentation: PetPresentationState
     private var latestIsSubmittingInput: Bool
+    private var lastNonNilTaskID: String?
     private var trackedTurnID: String?
-    private var trackedTurnCanFallback = false
+    private var trackedTurnSawResponseActivity = false
     private var activeResponseID: UUID?
     private var activeResponseTurnID: String?
     private var lastStreamProjectionAt: Date?
@@ -106,6 +113,7 @@ final class ConversationSurfaceModel: ObservableObject {
         self.scheduler = scheduler
         latestPresentation = session.presentationState
         latestIsSubmittingInput = session.isSubmittingInput
+        lastNonNilTaskID = session.presentationState.taskID
         trackedTurnID = session.presentationState.turnID
         eligibleAction = Self.action(
             for: session.presentationState,
@@ -138,6 +146,7 @@ final class ConversationSurfaceModel: ObservableObject {
         self.scheduler = scheduler
         latestPresentation = initialPresentation
         latestIsSubmittingInput = isSubmittingInput
+        lastNonNilTaskID = initialPresentation.taskID
         trackedTurnID = initialPresentation.turnID
         eligibleAction = Self.action(
             for: initialPresentation,
@@ -173,9 +182,12 @@ final class ConversationSurfaceModel: ObservableObject {
     ) {
         guard !disposed else { return }
         let previous = latestPresentation
-        let taskWasReplaced = previous.taskID != nil
-            && presentation.taskID != nil
-            && previous.taskID != presentation.taskID
+        let taskWasReplaced = presentation.taskID != nil
+            && lastNonNilTaskID != nil
+            && presentation.taskID != lastNonNilTaskID
+        if let taskID = presentation.taskID {
+            lastNonNilTaskID = taskID
+        }
 
         latestPresentation = presentation
         latestIsSubmittingInput = isSubmittingInput
@@ -201,7 +213,7 @@ final class ConversationSurfaceModel: ObservableObject {
         }
 
         if presentation.responseRevision != previous.responseRevision {
-            trackedTurnCanFallback = true
+            trackedTurnSawResponseActivity = true
             projectResponseRevision(responseText ?? "")
         }
 
@@ -245,7 +257,7 @@ final class ConversationSurfaceModel: ObservableObject {
         guard let turnID = current.turnID else { return }
         guard turnID != trackedTurnID || current.taskID != previous.taskID else { return }
         trackedTurnID = turnID
-        trackedTurnCanFallback = true
+        trackedTurnSawResponseActivity = false
         pendingStreamText = nil
         pendingStreamDeadline = nil
         lastStreamProjectionAt = nil
@@ -315,7 +327,7 @@ final class ConversationSurfaceModel: ObservableObject {
         if
             terminalStatus == .completed,
             activeResponseID == nil,
-            trackedTurnCanFallback
+            trackedTurnSawResponseActivity
         {
             let id = UUID()
             activeResponseID = id
@@ -339,7 +351,7 @@ final class ConversationSurfaceModel: ObservableObject {
         }
 
         self.trackedTurnID = nil
-        trackedTurnCanFallback = false
+        trackedTurnSawResponseActivity = false
         activeResponseID = nil
         activeResponseTurnID = nil
         lastStreamProjectionAt = nil
@@ -353,6 +365,7 @@ final class ConversationSurfaceModel: ObservableObject {
             displayMessages[index].finalizedAt = latestPresentation.health == .ready
                 ? scheduler.now
                 : nil
+            displayMessages[index].fadeState = .steady
         } else {
             append(
                 ConversationDisplayMessage(
@@ -397,7 +410,7 @@ final class ConversationSurfaceModel: ObservableObject {
         activeResponseID = nil
         activeResponseTurnID = nil
         trackedTurnID = presentation.turnID
-        trackedTurnCanFallback = false
+        trackedTurnSawResponseActivity = false
         cancelScheduledWake()
     }
 
@@ -436,10 +449,25 @@ final class ConversationSurfaceModel: ObservableObject {
         if let pendingStreamDeadline, pendingStreamDeadline <= now, let pendingStreamText {
             applyStreamText(pendingStreamText, at: now)
         }
+        transitionMessagesToFading(at: now)
         pruneExpiredMessages(at: now)
-        objectWillChange.send()
         reconcileSurfaceState()
         rescheduleWake()
+    }
+
+    private func transitionMessagesToFading(at date: Date) {
+        for index in displayMessages.indices {
+            guard
+                let finalizedAt = displayMessages[index].finalizedAt,
+                date.timeIntervalSince(finalizedAt) >= Self.fullOpacityDuration,
+                date.timeIntervalSince(finalizedAt) < Self.removalAge,
+                displayMessages[index].fadeState == .steady
+            else { continue }
+            displayMessages[index].fadeState = .fading(
+                targetOpacity: 0,
+                duration: Self.fadeDuration
+            )
+        }
     }
 
     private func pruneExpiredMessages(at date: Date) {
