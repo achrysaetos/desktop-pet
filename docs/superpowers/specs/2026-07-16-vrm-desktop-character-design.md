@@ -371,6 +371,7 @@ The build phase:
 - Declares source, catalog, package, model, and motion inputs plus output and stamp paths for incremental builds.
 - Includes production HTML, minified JavaScript/CSS, two models, and the motion catalog exactly once.
 - Excludes TypeScript sources, source maps, tests, development controls, and `node_modules` from the app bundle.
+- Rejects remote references in executable HTML, JavaScript, and CSS. Byte-identical VRM binaries retain inert license/source metadata, including source URLs; CSP, denied navigation, and file-scoped read access prevent runtime network use.
 
 The expected asset-dominated app increase is about 34 MB. Compiled JavaScript and CSS are approximately 1 MB uncompressed and do not justify dynamic chunk loading for this local single-view runtime.
 

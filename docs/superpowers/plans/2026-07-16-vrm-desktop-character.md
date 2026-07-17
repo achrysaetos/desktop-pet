@@ -58,7 +58,7 @@ Each production change follows red-green-refactor. Before every commit, run focu
 1. Add strict protocol validation, behavior direction, deterministic ambient scheduling, priority, cancellation, and Reduced Motion. Commit `feat: add character behavior protocol and director`.
 2. Extract production VRM playback around a declarative two-avatar/six-motion catalog, cleanup utilities, deterministic update order, and complete partial-failure disposal. Commit `refactor: harden VRM character playback`.
 3. Add adaptive frame scheduling, low-power WebGL, pixel-ratio caps of 1.5/1.75/2, page/context lifecycle, spring reset, and idempotent disposal. Commit `feat: add adaptive character runtime lifecycle`.
-4. Add a minimal production entry, restrictive local CSP, relative Vite build, and a verifier that rejects missing, duplicate, development, mapped, or remote output. Commit `build: add verified production character bundle`.
+4. Add a minimal production entry, restrictive local CSP, relative Vite build, and a verifier that rejects missing, duplicate, development, mapped, or remotely executable output. Preserve byte-identical VRMs even when their inert binary license metadata contains source URLs. Commit `build: add verified production character bundle`.
 
 ### Integration lane
 
@@ -81,4 +81,4 @@ Each production change follows red-green-refactor. Before every commit, run focu
 - Native panel size 376×640, top-aligned beside the character with a 12-point gap.
 - Renderer handshake timeout 20 seconds and context restoration timeout 10 seconds.
 - One automatic web-process replacement; the budget resets only after 30 seconds of stable readiness or explicit Retry.
-- No private WebKit APIs, runtime network access, raw task content, or asset-specific controller branches.
+- No private WebKit APIs, runtime network access, remote executable references, raw task content, or asset-specific controller branches. Immutable VRM license/source metadata is not executable and remains hash-identical to the source assets.

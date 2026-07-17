@@ -26,6 +26,17 @@ npm run build
 npm run check
 ```
 
+The production-only gate is also available separately:
+
+```sh
+npm run check:production
+```
+
+The macOS Xcode build runs the same pinned local TypeScript/Vite toolchain and
+bundle verifier. It does not run `npm install`, `npm ci`, `npx`, or any network
+operation. If `node_modules` is absent, bootstrap it explicitly with
+`cd Character && npm ci`.
+
 Manual smoke test:
 
 1. Confirm the canvas is transparent and the full female avatar is visible.
@@ -53,4 +64,18 @@ bounded procedural vowel expressions.
 
 Production resources are built from these tracked sources. Generated `dist/`,
 `node_modules`, TypeScript sources, tests, source maps, development controls,
-and remote URLs are not shipped in the macOS application bundle.
+and remote references in executable HTML, JavaScript, or CSS are not shipped in
+the macOS application bundle. The byte-identical VRM files retain inert
+license/source URLs in binary metadata; the production CSP and WebKit file-read
+scope prevent those strings from becoming network access.
+
+To replace a motion, update the declarative catalog path/role, its catalog
+tests, and the expected production asset inventory. Do not add asset-specific
+branches to the behavior director. A persistent motion must also pass a manual
+loop-seam review before its catalog entry is marked persistent-suitable.
+
+Renderer failure is intentionally nonfatal to the desktop app. The native
+status menu exposes **Retry Character** after fallback while the Codex session,
+panel, and pending requests continue operating. For a build-time failure, run
+`npm run check:production` first; for a missing dependency failure, run the
+explicit bootstrap command above.

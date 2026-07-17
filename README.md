@@ -12,9 +12,17 @@ Requirements:
 
 - macOS 14 or newer
 - Xcode 26 or a compatible Swift 6 toolchain
+- Node.js 20.19 or newer, or Node.js 22.12 or newer
 - Authenticated Codex 0.144.4 at `/opt/homebrew/bin/codex`
 
-Open `DesktopPet.xcodeproj`, select the `DesktopPet` scheme, and Run. The accessory app has no Dock icon. A draggable paw appears near the upper-right of the main display and joins every Space.
+Install the lockfile-pinned character build dependencies once:
+
+```sh
+cd Character
+npm ci
+```
+
+Open `DesktopPet.xcodeproj`, select the `DesktopPet` scheme, and Run. The accessory app has no Dock icon. A draggable VRM character appears near the upper-right of the main display and joins every Space. Xcode builds the renderer from the existing local dependencies; it never installs packages or accesses the network. If dependencies are missing, the build prints the recovery command above.
 
 From the command line:
 
@@ -28,7 +36,7 @@ xcodebuild test \
 
 ## Folder and task management
 
-Desktop Pet persists only the selected normalized folder, selected task ID, panel origin, and collapsed state. It does not persist prompts, responses, credentials, environment variables, or protocol traffic.
+Desktop Pet persists only the selected normalized folder, selected task ID, panel origin, collapsed state, and versioned character preferences. Character preferences contain avatar, size, normalized display placement, interaction/motion settings, and celebration timing; they contain no task content. The app does not persist prompts, responses, credentials, environment variables, or protocol traffic.
 
 At startup it connects to app-server and validates the saved folder. A saved task is resumed; if that task is specifically stale or unavailable, a fresh task is started in the same folder. Authentication, transport, configuration, and other resume failures remain visible errors and do not silently create a replacement.
 
@@ -87,6 +95,30 @@ Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect 
 - `CodexAppServer` correlates JSON-RPC requests, performs the handshake, exposes typed task/turn/model operations, maps notifications, and rejects unsupported server requests.
 - `PetSession` owns main-thread selection, persistence, steering ownership, optional overrides, streaming assembly, request resolution, and health derivation.
 - `PetPanelController` hosts the SwiftUI surface in a floating `NSPanel` that joins all Spaces.
+- `CharacterCoordinator` owns character placement, interaction, native menus, semantic state adaptation, and renderer recovery.
+- `CharacterWebViewHost` embeds one nonpersistent local `WKWebView`; the bundled TypeScript runtime owns VRM loading, animation blending, gaze, expressions, and adaptive frame scheduling.
+
+## Character renderer workflow
+
+The proof-of-concept page remains available for motion and avatar inspection:
+
+```sh
+cd Character
+npm run dev
+```
+
+Run the complete renderer gate—including tests, typechecking, development build, production build, and deterministic production-bundle verification—with:
+
+```sh
+cd Character
+npm run check
+```
+
+Production uses only local, hash-verified assets under `Character/public`. The WebView receives semantic state such as `working`, `streaming`, or `needsApproval`; prompt text, response text, paths, tool arguments, approval details, credentials, raw errors, and Codex protocol traffic never cross the bridge. Navigation, popups, downloads, capture, file selection, authentication prompts, and remote executable references are denied. The immutable VRM binaries retain their inert license/source metadata, including source URLs, but CSP and file-scoped WebKit access prevent runtime network use.
+
+Motion behavior is catalog-driven. `standing_idle.vrma` is the temporary focused/thinking placeholder. The talking asset remains disabled as a persistent loop until a manual seam review passes, so streaming currently uses standing idle plus restrained procedural vowel expressions. Replace or approve motions by changing the catalog policy and its integrity tests, not by adding state-specific branches.
+
+If WebGL, the page, or the Web content process fails, the native fallback and status menu remain usable. Choose **Retry Character** for a new bounded recovery attempt; **Open Panel**, **Click Through**, **Pause Animations**, **Reduce Motion**, **Reset Position**, and **Quit** remain native and independent of the renderer.
 
 ## Smoke test
 
@@ -95,5 +127,6 @@ Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect 
 3. Start a harmless turn, steer it, and confirm it completes without creating a second turn.
 4. Resume a recent CLI, VS Code, or app-server task.
 5. Select a model and Auto-review; confirm the UI returns to inherited settings after the next successful start.
-6. Exercise Ready, Working, actionable request, Connecting, Offline, and Error states without deliberately running destructive commands.
-7. Resume an externally active task and confirm Desktop Pet exposes neither Stop nor Steer.
+6. Exercise Ready, Working, streaming, actionable request, Connecting, Offline, and Error states; confirm the character reacts without exposing task content.
+7. Verify click, drag, hover gaze, right-click, status-menu recovery from Click Through, avatar/size persistence, and panel anchoring.
+8. Resume an externally active task and confirm Desktop Pet exposes neither Stop nor Steer.
