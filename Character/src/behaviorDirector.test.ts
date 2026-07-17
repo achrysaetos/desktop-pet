@@ -67,6 +67,20 @@ describe("BehaviorDirector", () => {
     expect(harness.persistent).toHaveLength(2);
   });
 
+  it("cancels active work before a same-revision persistent replay", () => {
+    const harness = createHarness();
+    const snapshot = makeSnapshot(10n);
+    harness.director.setSnapshot(snapshot);
+    harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+
+    expect(harness.director.replaySnapshot(snapshot)).toBe(true);
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.director.hasActiveReaction).toBe(false);
+    harness.complete(0);
+    expect(harness.completed).toEqual([]);
+  });
+
   it("keeps one active reaction and the highest-priority latest pending reaction", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));

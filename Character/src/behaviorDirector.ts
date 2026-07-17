@@ -184,7 +184,9 @@ export class BehaviorDirector {
     const persistent = persistentBehavior(snapshot);
     const behaviorChanged = forcePersistent || previous === null ||
       !samePersistentBehavior(persistentBehavior(previous), persistent);
-    const pending = previous !== null && reactionInvalidatedBy(previous, snapshot)
+    const invalidatesReaction = previous !== null &&
+      (forcePersistent || reactionInvalidatedBy(previous, snapshot));
+    const pending = invalidatesReaction
       ? this.cancelActiveReaction()
       : null;
     this.snapshot = snapshot;
