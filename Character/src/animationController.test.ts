@@ -86,12 +86,14 @@ function createHarness() {
   const scene = new Scene();
   const snapshots: unknown[] = [];
   const committed: VRM[] = [];
+  const transitionStarts: MotionId[] = [];
   const controller = new AnimationController({
     scene,
     assets,
     adapters,
     onStateChange: (snapshot) => snapshots.push(snapshot),
     onAvatarCommitted: (vrm) => committed.push(vrm),
+    onTransitionStarted: (id) => transitionStarts.push(id),
   });
 
   return {
@@ -110,6 +112,7 @@ function createHarness() {
     motions,
     scene,
     snapshots,
+    transitionStarts,
   };
 }
 
@@ -293,6 +296,19 @@ describe("AnimationController", () => {
     expect(snake_dance.isRunning()).toBe(true);
   });
 
+  it("notifies when a queued transition actually starts", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestMotion("arms_dance");
+    harness.controller.update(0.125);
+    harness.controller.requestMotion("snake_dance");
+
+    expect(harness.transitionStarts).toEqual(["arms_dance"]);
+    harness.controller.update(0.125);
+    expect(harness.transitionStarts).toEqual(["arms_dance", "snake_dance"]);
+  });
+
   it("coalesces a duplicate request for the active one-shot", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
@@ -331,6 +347,18 @@ describe("AnimationController", () => {
 
     expect(arms_dance.isRunning()).toBe(false);
     expect(pose.isRunning()).toBe(true);
+  });
+
+  it("notifies when a completed one-shot starts its return crossfade", async () => {
+    const harness = createHarness();
+    harness.durations.set("arms_dance", 0.5);
+    await harness.controller.initialize("female");
+
+    harness.controller.requestMotion("arms_dance");
+    harness.controller.update(0.25);
+    harness.controller.update(0.3);
+
+    expect(harness.transitionStarts).toEqual(["arms_dance", "standing_idle"]);
   });
 
   it("ignores a finished event from a superseded one-shot", async () => {

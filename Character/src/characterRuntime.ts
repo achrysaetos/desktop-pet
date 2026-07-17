@@ -243,6 +243,10 @@ export class ProductionCharacterRuntime {
     this.loop.setPaused(paused);
   }
 
+  public noteAnimationTransition(): void {
+    this.loop.noteActivity();
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;

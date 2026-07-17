@@ -50,6 +50,7 @@ export interface AnimationControllerOptions {
   adapters: PlaybackAdapters;
   onStateChange?: (snapshot: ControllerSnapshot) => void;
   onAvatarCommitted?: (vrm: VRM) => void;
+  onTransitionStarted?: (motion: MotionId) => void;
   applyBehavior?: (vrm: VRM, delta: number) => void;
 }
 
@@ -441,6 +442,7 @@ export class AnimationController {
       remaining: FADE_DURATION,
     };
     this.updateState({ motion: id });
+    this.options.onTransitionStarted?.(id);
   }
 
   private disposeBundle(bundle: PlaybackBundle): void {

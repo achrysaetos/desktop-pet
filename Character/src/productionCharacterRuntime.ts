@@ -33,6 +33,7 @@ export function createProductionCharacterRuntime(
     { nowMilliseconds: () => performance.now() },
     Math.random,
   );
+  let runtime: ProductionCharacterRuntime | null = null;
   const director = new BehaviorDirector(applicator, (sequence) => {
     nativeNotify("reactionCompleted", sequence.toString());
   });
@@ -42,9 +43,10 @@ export function createProductionCharacterRuntime(
     adapters: THREE_VRM_PLAYBACK,
     applyBehavior: (vrm) => applicator.applyTo(vrm),
     onAvatarCommitted: (vrm) => renderer.frameAvatar(vrm),
+    onTransitionStarted: () => runtime?.noteAnimationTransition(),
   });
 
-  return new ProductionCharacterRuntime({
+  runtime = new ProductionCharacterRuntime({
     ambient,
     director,
     nativeNotify,
@@ -52,4 +54,5 @@ export function createProductionCharacterRuntime(
     playback: controller,
     view: renderer,
   });
+  return runtime;
 }

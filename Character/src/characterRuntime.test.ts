@@ -236,6 +236,29 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.ambient.reset).toHaveBeenCalledTimes(resetsBefore + 1);
   });
 
+  it("starts a fresh frame burst for each actual animation transition", async () => {
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
+    const director = new FakeDirector();
+    const harness = createHarness({
+      frameClock: clock,
+      runtimeDirector: director,
+    });
+    await harness.runtime.setSnapshot(
+      rawSnapshot("1", { renderPolicy: "idle" }),
+    );
+    clock.now = 1_000;
+    expect(harness.runtime.framesPerSecond).toBe(15);
+
+    director.activeReaction = true;
+    harness.runtime.noteAnimationTransition();
+    expect(harness.runtime.framesPerSecond).toBe(60);
+    clock.now = 2_000;
+    expect(harness.runtime.framesPerSecond).toBe(30);
+
+    director.activeReaction = false;
+    expect(harness.runtime.framesPerSecond).toBe(15);
+  });
+
   it("disposes all owned resources and listeners exactly once", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));
@@ -255,6 +278,7 @@ describe("ProductionCharacterRuntime", () => {
 
 function createHarness(options: {
   deferInitialization?: boolean;
+  frameClock?: { nowMilliseconds(): number };
   runtimeDirector?: RuntimeDirector;
   runtimePlayback?: RuntimePlayback;
 } = {}) {
@@ -289,6 +313,7 @@ function createHarness(options: {
   const runtime = new ProductionCharacterRuntime({
     ambient,
     director: options.runtimeDirector ?? director,
+    frameClock: options.frameClock,
     nativeNotify: native,
     page,
     playback: options.runtimePlayback ?? playback,
@@ -372,9 +397,10 @@ class FakeDirector implements RuntimeDirector {
   public events: CharacterEvent[] = [];
   public pointers: Array<NormalizedPointer | null> = [];
   public dispose = vi.fn();
+  public activeReaction = false;
 
   public get hasActiveReaction(): boolean {
-    return false;
+    return this.activeReaction;
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
