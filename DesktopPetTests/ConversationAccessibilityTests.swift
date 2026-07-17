@@ -52,6 +52,19 @@ final class ConversationAccessibilityTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    func testUnsafeCompletionReplacesAStaleSafeAnnouncementWithFallback() {
+        let model = makeModel()
+        let announcer = ConversationAnnouncerSpy()
+        let observer = ConversationAccessibilityObserver(model: model, announcer: announcer)
+
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: "Open"))
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: " /Users/private/file"))
+        model.receive(.assistantCompleted(turnID: "turn", itemID: "item"))
+
+        XCTAssertEqual(announcer.messages, [ConversationExcerptPolicy.unsafeFallback])
+        withExtendedLifetime(observer) {}
+    }
+
     func testAnnouncementTextIsBoundedAndObserverDisposalStopsPosting() {
         let bounded = ConversationAnnouncementText.bounded(String(repeating: "x", count: 3_000))
         XCTAssertLessThanOrEqual(bounded.count, ConversationExcerptPolicy.graphemeLimit)

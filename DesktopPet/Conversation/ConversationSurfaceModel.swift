@@ -229,18 +229,16 @@ final class ConversationSurfaceModel: ObservableObject {
 
     private func finalize(_ key: ItemKey) {
         guard var projection = projections[key], !projection.isFinalized else { return }
-        if let pendingText = projection.pendingText {
-            projections[key] = projection
-            apply(pendingText, to: key, at: scheduler.now)
-            projection = projections[key] ?? projection
-        }
+        let finalText = ConversationExcerptPolicy.excerpt(from: projection.inspectedText)
+            ?? ConversationExcerptPolicy.unsafeFallback
         if let index = displayMessages.firstIndex(where: { $0.id == projection.displayID }) {
+            displayMessages[index].text = finalText
             displayMessages[index].finalizedAt = scheduler.now
         } else {
             append(
                 ConversationDisplayMessage(
                     id: projection.displayID,
-                    text: ConversationExcerptPolicy.unsafeFallback,
+                    text: finalText,
                     kind: .response,
                     finalizedAt: scheduler.now
                 )

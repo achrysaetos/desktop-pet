@@ -1716,7 +1716,6 @@ final class PetSessionTests: XCTestCase {
             )
         )
         await session.newTask()
-        try? await Task.sleep(for: .milliseconds(10))
 
         XCTAssertTrue(model.displayMessages.isEmpty)
         model.dispose()

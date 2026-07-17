@@ -57,6 +57,56 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertNotNil(model.displayMessages.first?.finalizedAt)
     }
 
+    func testUnsafeCompletionReplacesStaleSafeBubbleWithFallback() {
+        let model = makeModel()
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: "Open"))
+        model.receive(
+            .assistantDelta(
+                turnID: "turn",
+                itemID: "item",
+                delta: " /Users/private/file"
+            )
+        )
+
+        model.receive(.assistantCompleted(turnID: "turn", itemID: "item"))
+
+        XCTAssertEqual(model.displayMessages.map(\.text), [ConversationExcerptPolicy.unsafeFallback])
+        XCTAssertNotNil(model.displayMessages.first?.finalizedAt)
+    }
+
+    func testSafeParagraphAfterUnsafePrefixUsesTheSameItemEntry() throws {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        model.receive(
+            .assistantDelta(
+                turnID: "turn",
+                itemID: "item",
+                delta: "Open /Users/private/file"
+            )
+        )
+        XCTAssertTrue(model.displayMessages.isEmpty)
+
+        model.receive(
+            .assistantDelta(
+                turnID: "turn",
+                itemID: "item",
+                delta: "\n\nA safe paragraph."
+            )
+        )
+        let id = try XCTUnwrap(model.displayMessages.first?.id)
+        scheduler.now = date(0.25)
+        model.receive(
+            .assistantDelta(
+                turnID: "turn",
+                itemID: "item",
+                delta: "\n\nAnother safe paragraph."
+            )
+        )
+
+        XCTAssertEqual(model.displayMessages.first?.id, id)
+        XCTAssertEqual(model.displayMessages.first?.text, "A safe paragraph.\n\nAnother safe paragraph.")
+    }
+
     func testItemCompletionAppliesPendingCoalescedDeltaBeforeFinalizing() {
         let scheduler = ManualConversationScheduler(now: date(0))
         let model = makeModel(scheduler: scheduler)
