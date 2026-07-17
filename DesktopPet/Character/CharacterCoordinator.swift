@@ -533,7 +533,7 @@ final class CharacterCoordinator: NSObject {
             characterFrame: characterPanel.frame,
             visibleFrame: screen.visibleFrame
         )
-        petPanelController.setFrame(placement.frame)
+        petPanelController.setFrame(placement.frame, visibleFrame: screen.visibleFrame)
         if panelSide != placement.side {
             panelSide = placement.side
             if publishConfiguration {

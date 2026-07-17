@@ -66,7 +66,7 @@ private struct ApprovalRequestCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             }
 
             ViewThatFits {
@@ -142,7 +142,7 @@ private struct PermissionRequestCard: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
 
             HStack {
                 Button("Grant turn") {
@@ -364,7 +364,7 @@ private struct MCPRequestCard: View {
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 90)
                 .padding(5)
-                .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 

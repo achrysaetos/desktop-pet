@@ -52,7 +52,9 @@ Resuming shows the task name or preview and last-active time. The prior conversa
 
 ## Turns, steering, and settings
 
-An idle composer starts a turn. While a turn started by Desktop Pet is active, the same composer sends `turn/steer` with that turn's expected ID; **Stop** also applies only to that pet-owned turn. Text is cleared only after a successful submission and is restored without overwriting newly typed text after failure.
+Left-click the character to open its native conversation composer above or below the character. When the composer is inactive, a bounded passive thought history fades near the character. While a turn started by Desktop Pet is active, the same character composer sends `turn/steer` with that turn's expected ID; **Stop** also applies only to that pet-owned turn. Text is cleared only after a successful submission and is restored without overwriting newly typed text after failure.
+
+Right-click the character, or choose **Open Panel** from the status item, to open the settings and Activity panel. The panel contains attention requests, task and character settings, a session-only Activity disclosure with the full selectable latest response and diagnostics, and recovery controls. It no longer contains a conversation transcript or composer. Pending attention may reveal this panel with `orderFrontRegardless` without activating Desktop Pet, taking key focus, or interrupting work in another application.
 
 An externally active task resumed from CLI, VS Code, or another app-server client shows **Working**. Desktop Pet does not steer or stop that external turn, and its composer stays disabled until the task becomes idle.
 

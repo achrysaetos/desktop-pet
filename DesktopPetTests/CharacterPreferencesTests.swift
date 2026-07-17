@@ -160,7 +160,7 @@ final class CharacterPreferencesTests: XCTestCase {
             visibleFrame: visible
         )
         XCTAssertEqual(rightPlacement.side, .left)
-        XCTAssertEqual(rightPlacement.frame, NSRect(x: 812, y: 212, width: 376, height: 640))
+        XCTAssertEqual(rightPlacement.frame, NSRect(x: 768, y: 212, width: 420, height: 640))
 
         let leftCharacter = NSRect(x: 100, y: 700, width: 220, height: 352)
         let leftPlacement = CharacterPlacement.panelPlacement(
@@ -168,7 +168,7 @@ final class CharacterPreferencesTests: XCTestCase {
             visibleFrame: visible
         )
         XCTAssertEqual(leftPlacement.side, .right)
-        XCTAssertEqual(leftPlacement.frame, NSRect(x: 332, y: 360, width: 376, height: 640))
+        XCTAssertEqual(leftPlacement.frame, NSRect(x: 332, y: 348, width: 420, height: 640))
     }
 
     func testLegacyPositionClearsOnlyAfterNormalizedSaveSucceeds() throws {

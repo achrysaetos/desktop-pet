@@ -24,7 +24,7 @@ struct CharacterConversationPlacement: Equatable, Sendable {
 enum CharacterPlacement {
     static let resetRightInset: CGFloat = 24
     static let resetTopInset: CGFloat = 48
-    static let panelSize = NSSize(width: 376, height: 640)
+    static let panelSize = PetPanelGeometry.preferredSize
     static let panelGap: CGFloat = 12
     static let conversationGap: CGFloat = 10
     static let conversationVisibleInset: CGFloat = 12
@@ -141,20 +141,27 @@ enum CharacterPlacement {
         characterFrame: NSRect,
         visibleFrame: NSRect
     ) -> CharacterPanelPlacement {
-        let leftRoom = characterFrame.minX - visibleFrame.minX
-        let rightRoom = visibleFrame.maxX - characterFrame.maxX
+        let panelFrame = PetPanelGeometry.frame(origin: .zero, visibleFrame: visibleFrame)
+        let panelSize = panelFrame.size
+        let usableFrame = NSRect(
+            x: visibleFrame.minX + PetPanelGeometry.visibleInset,
+            y: visibleFrame.minY + PetPanelGeometry.visibleInset,
+            width: max(visibleFrame.width - PetPanelGeometry.visibleInset * 2, 0),
+            height: max(visibleFrame.height - PetPanelGeometry.visibleInset * 2, 0)
+        )
+        let leftRoom = characterFrame.minX - usableFrame.minX
+        let rightRoom = usableFrame.maxX - characterFrame.maxX
         let side: CharacterPanelSide = rightRoom >= leftRoom ? .right : .left
         let proposedX = side == .right
             ? characterFrame.maxX + panelGap
             : characterFrame.minX - panelGap - panelSize.width
         let proposedY = characterFrame.maxY - panelSize.height
-        let origin = clampedOrigin(
-            NSPoint(x: proposedX, y: proposedY),
-            size: panelSize,
-            in: visibleFrame
+        let frame = PetPanelGeometry.frame(
+            origin: NSPoint(x: proposedX, y: proposedY),
+            visibleFrame: visibleFrame
         )
         return CharacterPanelPlacement(
-            frame: NSRect(origin: origin, size: panelSize),
+            frame: frame,
             side: side
         )
     }
