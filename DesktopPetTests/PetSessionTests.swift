@@ -1619,6 +1619,113 @@ final class PetSessionTests: XCTestCase {
         XCTAssertFalse(String(reflecting: session.presentationState).contains("private raw error"))
     }
 
+    func testShutdownPublishesClearedActiveAndTerminalPresentationWithoutDisconnectEvent() async {
+        let activeService = FakeCodexService()
+        let activeSession = makeConnectedSession(service: activeService)
+        await activeSession.connect()
+        activeSession.composerText = "Start"
+        await activeSession.send()
+        activeSession.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                item: .object([
+                    "id": .string("tool-1"),
+                    "type": .string("commandExecution"),
+                ])
+            )
+        )
+        XCTAssertEqual(activeSession.presentationState.activeToolCount, 1)
+
+        await activeSession.shutdown()
+
+        XCTAssertEqual(activeSession.presentationState.health, .offline)
+        XCTAssertNil(activeSession.presentationState.taskID)
+        XCTAssertNil(activeSession.presentationState.turnID)
+        XCTAssertFalse(activeSession.presentationState.petOwnsTurn)
+        XCTAssertNil(activeSession.presentationState.turnStatus)
+        XCTAssertEqual(activeSession.presentationState.activeToolCount, 0)
+
+        let terminalService = FakeCodexService()
+        let terminalSession = makeConnectedSession(service: terminalService)
+        await terminalSession.connect()
+        terminalSession.composerText = "Finish"
+        await terminalSession.send()
+        terminalSession.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertEqual(terminalSession.presentationState.turnStatus, .completed)
+
+        await terminalSession.shutdown()
+
+        XCTAssertNil(terminalSession.presentationState.turnStatus)
+        XCTAssertEqual(terminalSession.presentationState.health, .offline)
+    }
+
+    func testExternalSelectedTurnTracksToolsWithoutRenderingResponseContent() async {
+        let service = FakeCodexService(initialThreadStatus: .active)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.receive(.turnStarted(threadId: "live-thread", turnId: "external-turn"))
+        let tool: JSONValue = .object([
+            "id": .string("external-tool"),
+            "type": .string("commandExecution"),
+        ])
+
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "foreign-turn",
+                item: tool
+            )
+        )
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "external-turn",
+                item: tool
+            )
+        )
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "external-turn",
+                item: .object([
+                    "id": .string("external-message"),
+                    "type": .string("agentMessage"),
+                ])
+            )
+        )
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "external-turn",
+                itemId: "external-message",
+                delta: "must remain private to the external task"
+            )
+        )
+
+        XCTAssertEqual(session.presentationState.turnID, "external-turn")
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+        XCTAssertEqual(session.presentationState.activeToolCount, 1)
+        XCTAssertEqual(session.presentationState.responseRevision, 0)
+        XCTAssertTrue(session.responseText.isEmpty)
+
+        session.receive(
+            .itemCompleted(
+                threadId: "live-thread",
+                turnId: "external-turn",
+                item: tool
+            )
+        )
+        XCTAssertEqual(session.presentationState.activeToolCount, 0)
+    }
+
     func testResponseRevisionChangesOnlyWhenVisibleResponseChanges() async {
         let service = FakeCodexService()
         let session = makeConnectedSession(service: service)

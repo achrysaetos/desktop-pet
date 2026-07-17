@@ -267,6 +267,9 @@ final class PetSession: ObservableObject {
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = false
+        turnStatus = nil
+        activeToolItemIDs.removeAll()
+        publishPresentationState()
     }
 
     func send() async {
@@ -726,12 +729,13 @@ final class PetSession: ObservableObject {
         case let .itemStarted(threadID, turnID, item):
             guard
                 threadID == threadInfo?.id,
-                turnID == petOwnedTurnID
+                turnID == activeTurnID
             else { return }
-            cacheFileChange(item)
             if let itemID = Self.activeToolItemID(from: item) {
                 activeToolItemIDs.insert(itemID)
             }
+            guard turnID == petOwnedTurnID else { return }
+            cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: false) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
@@ -742,12 +746,13 @@ final class PetSession: ObservableObject {
         case let .itemCompleted(threadID, turnID, item):
             guard
                 threadID == threadInfo?.id,
-                turnID == petOwnedTurnID
+                turnID == activeTurnID
             else { return }
-            cacheFileChange(item)
             if let itemID = Self.activeToolItemID(from: item) {
                 activeToolItemIDs.remove(itemID)
             }
+            guard turnID == petOwnedTurnID else { return }
+            cacheFileChange(item)
             if let activity = Self.activity(from: item, completed: true) {
                 toolActivity.append(activity)
                 if toolActivity.count > 30 {
