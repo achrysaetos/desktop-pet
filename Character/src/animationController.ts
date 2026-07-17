@@ -53,6 +53,7 @@ export interface AnimationControllerOptions {
   onStateChange?: (snapshot: ControllerSnapshot) => void;
   onAvatarCommitted?: (vrm: VRM) => void;
   onProceduralUpdate?: (vrm: VRM, delta: number) => void;
+  onOneShotCompleted?: (id: MotionId) => void;
 }
 
 interface PlaybackBundle {
@@ -75,6 +76,7 @@ interface ActiveFade {
 }
 
 interface ActiveOneShot {
+  id: MotionId;
   action: AnimationAction;
   generation: number;
   returnTo: MotionId;
@@ -386,6 +388,7 @@ export class AnimationController {
           generation: oneShot.generation,
           motion: oneShot.returnTo,
         };
+        this.options.onOneShotCompleted?.(oneShot.id);
       }
     };
     mixer.addEventListener("finished", finishedListener);
@@ -464,6 +467,7 @@ export class AnimationController {
       this.oneShot = null;
     } else {
       this.oneShot = {
+        id,
         action,
         generation: this.playbackGeneration,
         returnTo: this.persistentMotion,

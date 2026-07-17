@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import html from "../index.html?raw";
 import { CHARACTER_VITE_CONFIG } from "../vite.config";
+import mainSource from "./main.ts?raw";
 
 describe("production character entry", () => {
   it("builds relocatable URLs without production source maps", () => {
@@ -19,5 +20,18 @@ describe("production character entry", () => {
     expect(html).not.toContain("<select");
     expect(html).not.toContain("<button");
     expect(html).not.toContain('id="controls"');
+  });
+
+  it("waits for native configuration and surfaces renderer failures", () => {
+    expect(mainSource).toContain("installCharacterFacade");
+    expect(mainSource).toContain("bootstrap_failed");
+    expect(mainSource).toContain("context_lost");
+    expect(mainSource).toMatch(
+      /onContextRestored:\s*\(\)\s*=>\s*callbacks\.ready\(\)/,
+    );
+    expect(mainSource).not.toContain('controller.initialize("female")');
+    expect(mainSource.indexOf("try {")).toBeLessThan(
+      mainSource.indexOf('requiredElement("character-canvas"'),
+    );
   });
 });

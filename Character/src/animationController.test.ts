@@ -100,6 +100,7 @@ function createHarness() {
   const snapshots: unknown[] = [];
   const committed: VRM[] = [];
   const proceduralUpdate = vi.fn((_vrm: VRM, _delta: number) => undefined);
+  const motionCompleted = vi.fn((_id: MotionId) => undefined);
   const options = {
     scene,
     assets,
@@ -107,6 +108,7 @@ function createHarness() {
     onStateChange: (snapshot: ControllerSnapshot) => snapshots.push(snapshot),
     onAvatarCommitted: (vrm: VRM) => committed.push(vrm),
     onProceduralUpdate: proceduralUpdate,
+    onOneShotCompleted: motionCompleted,
   };
   const controller = new AnimationController(options);
 
@@ -125,6 +127,7 @@ function createHarness() {
     loadMotions,
     mixers,
     motions,
+    motionCompleted,
     prepareVrm,
     proceduralUpdate,
     scene,
@@ -442,6 +445,9 @@ describe("AnimationController", () => {
     harness.controller.update(0.3);
 
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
+    expect(harness.motionCompleted).toHaveBeenCalledWith(
+      "arms_hip_hop_dance",
+    );
     expect(arms_hip_hop_dance.paused).toBe(true);
     expect(arms_hip_hop_dance.isScheduled()).toBe(true);
     expect(pose.isRunning()).toBe(true);
