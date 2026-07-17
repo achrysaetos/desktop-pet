@@ -21,7 +21,7 @@ describe("production bundle verifier", () => {
 
     expect(result.models).toBe(2);
     expect(result.motions).toBe(6);
-    expect(result.files).toBeGreaterThan(8);
+    expect(result.files).toBe(11);
   });
 
   it.each([
@@ -30,7 +30,6 @@ describe("production bundle verifier", () => {
     ["TypeScript", async (fixture) => writeFile(join(fixture.output, "assets/source.ts"), "export {}")],
     ["test", async (fixture) => writeFile(join(fixture.output, "assets/app.test.js"), "")],
     ["absolute URL", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script src="/assets/app.js"></script>')],
-    ["remote URL", async (fixture) => writeFile(join(fixture.output, "assets/app.js"), 'fetch("https://example.com")')],
   ])("rejects a %s", async (_label, mutate) => {
     const fixture = await createFixture();
     await mutate(fixture);
@@ -38,6 +37,18 @@ describe("production bundle verifier", () => {
     await expect(
       verifyProductionBuild(fixture.output, fixture.publicRoot),
     ).rejects.toThrow();
+  });
+
+  it("rejects a remote URL in an otherwise allowed executable", async () => {
+    const fixture = await createFixture();
+    await writeFile(
+      join(fixture.output, "assets/character-fixture.js"),
+      'fetch("https://example.com")',
+    );
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow("remote or localhost URL is forbidden");
   });
 
   it("rejects a catalog asset whose hash differs from public", async () => {
