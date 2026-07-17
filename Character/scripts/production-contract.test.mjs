@@ -70,6 +70,7 @@ describe("production character build contract", () => {
     expect(packageJson.scripts["sync:embedded"]).toContain("vite.embedded.config.ts");
     expect(packageJson.scripts["verify:embedded"]).toContain("verify-embedded-build.mjs");
     expect(packageJson.scripts["check:embedded"]).toContain("check-embedded-build.mjs");
+    expect(packageJson.scripts.check).toContain("check:embedded");
 
     const config = await readFile(
       new URL("vite.embedded.config.ts", root),

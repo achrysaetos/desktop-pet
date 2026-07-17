@@ -17,7 +17,7 @@
     "verify:embedded": "node scripts/verify-embedded-build.mjs Embedded",
     "check:embedded": "node scripts/check-embedded-build.mjs",
     "check:production": "npm run build:production && npm run verify:production",
-    "check": "npm test && npm run build && npm run check:production"
+    "check": "npm test && npm run build && npm run check:production && npm run check:embedded"
   },
   "dependencies": {
     "@pixiv/three-vrm": "3.5.5",
