@@ -22,7 +22,7 @@ one-shots and return to Standing Idle when finished.
 ```sh
 npm test
 npm run build
-# or both:
+# Run the complete renderer gate, including production and embedded artifacts:
 npm run check
 ```
 
@@ -32,10 +32,26 @@ The production-only gate is also available separately:
 npm run check:production
 ```
 
-The macOS Xcode build runs the same pinned local TypeScript/Vite toolchain and
-bundle verifier. It does not run `npm install`, `npm ci`, `npx`, or any network
-operation. If `node_modules` is absent, bootstrap it explicitly with
-`cd Character && npm ci`.
+After changing renderer TypeScript, HTML, CSS, or build configuration, regenerate
+the tracked browser artifacts and review their diff:
+
+```sh
+npm run sync:embedded
+npm run check:embedded
+```
+
+`sync:embedded` uses the repository's pinned TypeScript and Vite dependencies.
+If `node_modules` is absent, bootstrap it explicitly with
+`cd Character && npm ci`. `check:embedded` performs a clean temporary build and
+requires it to be byte-identical to the three tracked files under `Embedded/`.
+The complete `npm run check` command includes this freshness check.
+
+Normal macOS Xcode builds do not require Node.js or `node_modules`. The sandboxed
+resource phase performs filesystem-only staging of the three reviewed
+`Embedded/` files plus the two models and six motions. Its exact input and
+output file lists prevent dependency directories, development files, or other
+incidental content from entering the application bundle. Xcode never runs
+`npm`, `npx`, TypeScript, Vite, or a network operation.
 
 Manual smoke test:
 
@@ -62,7 +78,8 @@ change. `talking.vrma` is used as a persistent speech loop only after a manual
 seam review; if it does not loop cleanly, production uses standing idle with
 bounded procedural vowel expressions.
 
-Production resources are built from these tracked sources. Generated `dist/`,
+Production resources are generated from the tracked sources and committed under
+`Embedded/` for deterministic native packaging. Generated `dist/`,
 `node_modules`, TypeScript sources, tests, source maps, development controls,
 and remote references in executable HTML, JavaScript, or CSS are not shipped in
 the macOS application bundle. The byte-identical VRM files retain inert
@@ -77,5 +94,8 @@ loop-seam review before its catalog entry is marked persistent-suitable.
 Renderer failure is intentionally nonfatal to the desktop app. The native
 status menu exposes **Retry Character** after fallback while the Codex session,
 panel, and pending requests continue operating. For a build-time failure, run
-`npm run check:production` first; for a missing dependency failure, run the
-explicit bootstrap command above.
+`npm run check` first. If an embedded freshness check fails, run
+`npm run sync:embedded`, inspect the generated diff, and run the check again. A
+missing dependency affects renderer development only; use the explicit
+bootstrap command above. It does not prevent a normal Xcode build from staging
+the already-reviewed embedded renderer.
