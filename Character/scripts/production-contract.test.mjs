@@ -136,9 +136,23 @@ describe("production character build contract", () => {
       "$(SRCROOT)/Character/public/motions/thoughtful_head_nod.vrma",
       "$(SRCROOT)/Character/public/motions/thoughtful_head_shake.vrma",
     ]);
-    expect(outputs).toContain("/Character/assets/character.js");
-    expect(outputs).toContain("/Character/models/female.vrm");
-    expect(outputs).toContain("/Character/motions/thoughtful_head_shake.vrma");
+    expect(outputs.trim().split("\n")).toEqual([
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/production.html",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/character.js",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/production.css",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models/female.vrm",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models/male.vrm",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/arms_hip_hop_dance.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/snake_hip_hop_dance.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/standing_idle.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/talking.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/thoughtful_head_nod.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/thoughtful_head_shake.vrma",
+    ]);
     expect(project).toContain("XcodeCharacterOutputs.xcfilelist");
     expect(project).toContain("ENABLE_USER_SCRIPT_SANDBOXING = YES");
     expect(project).not.toContain("desktop-pet-character.stamp");
