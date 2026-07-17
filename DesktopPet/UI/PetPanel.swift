@@ -137,11 +137,6 @@ final class PetPanelController: NSObject {
         ensureGeometry()
     }
 
-    func screenDidChange(visibleFrame: NSRect) {
-        self.visibleFrame = visibleFrame
-        ensureGeometry()
-    }
-
     var isVisible: Bool { panel.isVisible }
 
     private func setVisibility(collapsed: Bool) {

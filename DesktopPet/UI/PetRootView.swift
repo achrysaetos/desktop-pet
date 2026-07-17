@@ -6,8 +6,23 @@ struct PetRootView: View {
     let onCollapseChanged: (Bool) -> Void
 
     var body: some View {
+        let viewState = PetPanelViewState(
+            connectionState: session.connectionState,
+            health: session.healthState,
+            hasPendingRequests: !session.pendingRequests.isEmpty,
+            hasSelectedFolder: session.selectedFolderPath != nil,
+            canRetryCharacter: characterSettings.state.canRetry,
+            hasResponse: !session.responseText.isEmpty,
+            hasToolActivity: !session.toolActivity.isEmpty,
+            hasResumedThread: session.resumedThreadInfo != nil,
+            hasWarning: session.connectionInfo?.warning != nil || session.discoveryWarning != nil,
+            hasError: session.lastError != nil || session.operationalError != nil,
+            hasDiagnostics: session.connectionInfo != nil || session.threadInfo != nil
+        )
+
         VStack(spacing: 0) {
             PetPanelHeader(session: session)
+                .accessibilityIdentifier("pet.panel.region.header")
             Divider()
 
             ScrollView {
@@ -25,13 +40,18 @@ struct PetRootView: View {
                     Divider().padding(.horizontal, 16)
                     PetCharacterSection(characterSettings: characterSettings)
                     Divider().padding(.horizontal, 16)
-                    PetActivitySection(session: session)
+                    PetActivitySection(
+                        session: session,
+                        details: viewState.activityDetails
+                    )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .accessibilityIdentifier("pet.panel.region.scrolling-form")
 
             Divider()
             PetPanelFooter(session: session, viewState: viewState)
+                .accessibilityIdentifier("pet.panel.region.footer")
         }
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -42,20 +62,5 @@ struct PetRootView: View {
         .onChange(of: session.isCollapsed) { _, value in
             onCollapseChanged(value)
         }
-    }
-
-    private var viewState: PetPanelViewState {
-        PetPanelViewState(
-            health: session.healthState,
-            hasPendingRequests: !session.pendingRequests.isEmpty,
-            hasSelectedFolder: session.selectedFolderPath != nil,
-            canRetryCharacter: characterSettings.state.canRetry,
-            hasResponse: !session.responseText.isEmpty,
-            hasToolActivity: !session.toolActivity.isEmpty,
-            hasResumedThread: session.resumedThreadInfo != nil,
-            hasWarning: session.connectionInfo?.warning != nil || session.discoveryWarning != nil,
-            hasError: session.lastError != nil || session.operationalError != nil,
-            hasDiagnostics: session.connectionInfo != nil || session.threadInfo != nil
-        )
     }
 }

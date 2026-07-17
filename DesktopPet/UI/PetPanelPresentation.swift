@@ -5,34 +5,43 @@ enum PetPanelGeometry {
     static let visibleInset: CGFloat = 12
 
     static func frame(origin: NSPoint, visibleFrame: NSRect) -> NSRect {
-        let availableWidth = max(visibleFrame.width - visibleInset * 2, 0)
-        let availableHeight = max(visibleFrame.height - visibleInset * 2, 0)
-        let size = NSSize(
-            width: min(preferredSize.width, availableWidth),
-            height: min(preferredSize.height, availableHeight)
+        let visibleFrame = visibleFrame.standardized
+        let horizontal = axis(
+            proposedOrigin: origin.x,
+            visibleMinimum: visibleFrame.minX,
+            visibleLength: visibleFrame.width,
+            preferredLength: preferredSize.width
         )
-        let minimumX = visibleFrame.minX + visibleInset
-        let minimumY = visibleFrame.minY + visibleInset
-        let maximumX = max(minimumX, visibleFrame.maxX - visibleInset - size.width)
-        let maximumY = max(minimumY, visibleFrame.maxY - visibleInset - size.height)
+        let vertical = axis(
+            proposedOrigin: origin.y,
+            visibleMinimum: visibleFrame.minY,
+            visibleLength: visibleFrame.height,
+            preferredLength: preferredSize.height
+        )
         return NSRect(
-            origin: NSPoint(
-                x: min(max(origin.x, minimumX), maximumX),
-                y: min(max(origin.y, minimumY), maximumY)
-            ),
-            size: size
+            x: horizontal.origin,
+            y: vertical.origin,
+            width: horizontal.length,
+            height: vertical.length
         )
     }
-}
 
-enum PetPanelRegion: Equatable {
-    case fixedHeader
-    case scrollingForm
-    case fixedFooter
-}
+    private static func axis(
+        proposedOrigin: CGFloat,
+        visibleMinimum: CGFloat,
+        visibleLength: CGFloat,
+        preferredLength: CGFloat
+    ) -> (origin: CGFloat, length: CGFloat) {
+        guard visibleLength >= visibleInset * 2 else {
+            return (visibleMinimum + visibleLength / 2, 0)
+        }
 
-enum PetPanelLayoutContract {
-    static let regions: [PetPanelRegion] = [.fixedHeader, .scrollingForm, .fixedFooter]
+        let length = min(preferredLength, visibleLength - visibleInset * 2)
+        let minimum = visibleMinimum + visibleInset
+        let maximum = visibleMinimum + visibleLength - visibleInset - length
+        let finiteOrigin = proposedOrigin.isFinite ? proposedOrigin : minimum
+        return (min(max(finiteOrigin, minimum), maximum), length)
+    }
 }
 
 enum PetPanelSection: Equatable {
@@ -67,10 +76,10 @@ struct PetPanelViewState: Equatable {
     let sections: [PetPanelSection]
     let attentionReasons: [PetPanelAttentionReason]
     let activityDetails: [PetPanelActivityDetail]
-    let showsReconnect: Bool
     let reconnectProminence: PetPanelReconnectProminence
 
     init(
+        connectionState: PetConnectionState,
         health: PetHealthState,
         hasPendingRequests: Bool,
         hasSelectedFolder: Bool,
@@ -108,11 +117,10 @@ struct PetPanelViewState: Equatable {
         if hasDiagnostics { activityDetails.append(.diagnostics) }
         self.activityDetails = activityDetails
 
-        showsReconnect = true
-        switch health {
-        case .offline, .error:
+        switch connectionState {
+        case .disconnected, .failed:
             reconnectProminence = .prominent
-        default:
+        case .connecting, .connected:
             reconnectProminence = .quiet
         }
     }

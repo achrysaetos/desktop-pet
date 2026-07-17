@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import DesktopPet
 
@@ -33,6 +34,50 @@ final class PetPanelGeometryTests: XCTestCase {
         XCTAssertEqual(frame, NSRect(x: 312, y: -488, width: 336, height: 456))
     }
 
+    func testWidthsBelowInsetDiameterCollapseAtVisibleMidpoint() {
+        let cases: [(NSRect, CGFloat)] = [
+            (NSRect(x: -80, y: 30, width: 23, height: 700), -68.5),
+            (NSRect(x: 140, y: 30, width: 11, height: 700), 145.5),
+            (NSRect(x: -12, y: 30, width: 0, height: 700), -12),
+            (NSRect(x: -50, y: 30, width: -11, height: 700), -55.5),
+        ]
+
+        for (visibleFrame, expectedX) in cases {
+            let standardized = visibleFrame.standardized
+            let frame = PetPanelGeometry.frame(
+                origin: NSPoint(x: 9_999, y: -9_999),
+                visibleFrame: visibleFrame
+            )
+
+            XCTAssertEqual(frame.width, 0, "visibleFrame: \(visibleFrame)")
+            XCTAssertEqual(frame.midX, expectedX, "visibleFrame: \(visibleFrame)")
+            XCTAssertGreaterThanOrEqual(frame.minX, standardized.minX)
+            XCTAssertLessThanOrEqual(frame.maxX, standardized.maxX)
+        }
+    }
+
+    func testHeightsBelowInsetDiameterCollapseAtVisibleMidpoint() {
+        let cases: [(NSRect, CGFloat)] = [
+            (NSRect(x: -700, y: -80, width: 900, height: 23), -68.5),
+            (NSRect(x: -700, y: 140, width: 900, height: 11), 145.5),
+            (NSRect(x: -700, y: -12, width: 900, height: 0), -12),
+            (NSRect(x: -700, y: -50, width: 900, height: -11), -55.5),
+        ]
+
+        for (visibleFrame, expectedY) in cases {
+            let standardized = visibleFrame.standardized
+            let frame = PetPanelGeometry.frame(
+                origin: NSPoint(x: 9_999, y: -9_999),
+                visibleFrame: visibleFrame
+            )
+
+            XCTAssertEqual(frame.height, 0, "visibleFrame: \(visibleFrame)")
+            XCTAssertEqual(frame.midY, expectedY, "visibleFrame: \(visibleFrame)")
+            XCTAssertGreaterThanOrEqual(frame.minY, standardized.minY)
+            XCTAssertLessThanOrEqual(frame.maxY, standardized.maxY)
+        }
+    }
+
     func testCharacterPlacementUsesInsetClampedPanelGeometry() {
         let visibleFrame = NSRect(x: 100, y: 50, width: 390, height: 500)
         let characterFrame = NSRect(x: 420, y: 80, width: 60, height: 100)
@@ -50,7 +95,7 @@ final class PetPanelGeometryTests: XCTestCase {
 @MainActor
 final class PetPanelControllerTests: XCTestCase {
     func testConstructionOpenPendingAndScreenChangeAllApplyGeometry() {
-        let session = makeSession(collapsed: true)
+        let session = makePetPanelSession(collapsed: true)
         let window = PetPanelWindowSpy()
         let initialVisibleFrame = NSRect(x: 0, y: 0, width: 1_000, height: 800)
         let controller = PetPanelController(
@@ -90,19 +135,21 @@ final class PetPanelControllerTests: XCTestCase {
         )
 
         let changedVisibleFrame = NSRect(x: -800, y: 30, width: 500, height: 550)
-        controller.screenDidChange(visibleFrame: changedVisibleFrame)
+        let changedPlacement = NSRect(x: -760, y: 80, width: 420, height: 640)
+        controller.setFrame(changedPlacement, visibleFrame: changedVisibleFrame)
         XCTAssertEqual(
             window.frame,
             PetPanelGeometry.frame(
-                origin: NSPoint(x: 900, y: 700),
+                origin: changedPlacement.origin,
                 visibleFrame: changedVisibleFrame
             )
         )
     }
 
     func testPendingAttentionOrdersOnceWithoutActivationOrKeyFocus() {
-        let session = makeSession(collapsed: true)
+        let session = makePetPanelSession(collapsed: true)
         let window = PetPanelWindowSpy()
+        window.firstResponderOwner = "external-editor"
         var activationCount = 0
         let controller = PetPanelController(
             session: session,
@@ -113,31 +160,20 @@ final class PetPanelControllerTests: XCTestCase {
         )
 
         controller.presentForPendingRequest()
+        let geometryUpdateCount = window.setFrames.count
         controller.presentForPendingRequest()
 
         XCTAssertFalse(session.isCollapsed)
         XCTAssertEqual(window.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(window.setFrames.count, geometryUpdateCount)
         XCTAssertEqual(window.makeKeyAndOrderFrontCount, 0)
+        XCTAssertFalse(window.isKeyWindow)
+        XCTAssertEqual(window.firstResponderOwner, "external-editor")
         XCTAssertEqual(activationCount, 0)
-    }
-
-    private func makeSession(collapsed: Bool) -> PetSession {
-        PetSession(
-            serviceFactory: { PetPanelUnusedService() },
-            preferencesStore: PetPanelPreferencesStore(isCollapsed: collapsed),
-            cwd: ""
-        )
     }
 }
 
 final class PetPanelViewStateTests: XCTestCase {
-    func testLayoutHasFixedHeaderScrollingFormAndFixedFooter() {
-        XCTAssertEqual(
-            PetPanelLayoutContract.regions,
-            [.fixedHeader, .scrollingForm, .fixedFooter]
-        )
-    }
-
     func testOrdinarySectionOrderExcludesAttention() {
         let state = makeState(health: .ready, hasSelectedFolder: true)
 
@@ -177,21 +213,19 @@ final class PetPanelViewStateTests: XCTestCase {
         XCTAssertTrue(makeState().activityDetails.isEmpty)
     }
 
-    func testReconnectIsAlwaysAvailableAndOnlyProminentForRecovery() {
-        for health in [PetHealthState.ready, .working, .connecting, .needsInput] {
-            let state = makeState(health: health)
-            XCTAssertTrue(state.showsReconnect)
-            XCTAssertEqual(state.reconnectProminence, .quiet)
-        }
+    func testReconnectProminenceUsesConnectionStateAcrossHealthStates() {
+        let healthStates: [PetHealthState] = [.ready, .working, .offline, .error("operational")]
 
-        for health in [PetHealthState.offline, .error("boom")] {
-            let state = makeState(health: health)
-            XCTAssertTrue(state.showsReconnect)
-            XCTAssertEqual(state.reconnectProminence, .prominent)
+        for health in healthStates {
+            XCTAssertEqual(makeState(connectionState: .connected, health: health).reconnectProminence, .quiet)
+            XCTAssertEqual(makeState(connectionState: .connecting, health: health).reconnectProminence, .quiet)
+            XCTAssertEqual(makeState(connectionState: .disconnected, health: health).reconnectProminence, .prominent)
+            XCTAssertEqual(makeState(connectionState: .failed("transport"), health: health).reconnectProminence, .prominent)
         }
     }
 
     private func makeState(
+        connectionState: PetConnectionState = .connected,
         health: PetHealthState = .unknown,
         hasPendingRequests: Bool = false,
         hasSelectedFolder: Bool = true,
@@ -204,6 +238,7 @@ final class PetPanelViewStateTests: XCTestCase {
         hasDiagnostics: Bool = false
     ) -> PetPanelViewState {
         PetPanelViewState(
+            connectionState: connectionState,
             health: health,
             hasPendingRequests: hasPendingRequests,
             hasSelectedFolder: hasSelectedFolder,
@@ -214,6 +249,31 @@ final class PetPanelViewStateTests: XCTestCase {
             hasWarning: hasWarning,
             hasError: hasError,
             hasDiagnostics: hasDiagnostics
+        )
+    }
+}
+
+@MainActor
+final class PetPanelHostedStructureTests: XCTestCase {
+    func testHostedRootContainsFixedHeaderScrollingFormAndFixedFooterInOrder() {
+        let host = NSHostingView(
+            rootView: PetRootView(
+                session: makePetPanelSession(collapsed: false),
+                characterSettings: CharacterSettingsModel(),
+                onCollapseChanged: { _ in }
+            )
+        )
+        let identifiers = reflectedStrings(in: host.rootView.body).filter {
+            $0.hasPrefix("pet.panel.region.")
+        }
+
+        XCTAssertEqual(
+            identifiers,
+            [
+                "pet.panel.region.header",
+                "pet.panel.region.scrolling-form",
+                "pet.panel.region.footer",
+            ]
         )
     }
 }
@@ -233,16 +293,55 @@ final class PetPanelSourceContractTests: XCTestCase {
     }
 
     func testActivityIsSessionOnlySelectableAndReadsTheFullSessionResponse() throws {
-        let source = try source(named: "PetPanelSections.swift")
+        let source = try activitySource()
+        let activity = try activitySection(in: source)
 
-        XCTAssertTrue(source.contains("@State private var isActivityExpanded = false"))
-        XCTAssertTrue(source.contains("Text(verbatim: session.responseText)"))
-        XCTAssertTrue(source.contains(".textSelection(.enabled)"))
-        XCTAssertFalse(source.contains("session.responseText.prefix"))
+        XCTAssertTrue(activity.contains("@State private var isActivityExpanded = false"))
+        XCTAssertTrue(activity.contains("Text(verbatim: session.responseText)"))
+        XCTAssertFalse(activity.contains("session.responseText.prefix"))
+        XCTAssertFalse(activity.contains(".lineLimit("))
+        XCTAssertFalse(activity.contains(".truncationMode("))
+        XCTAssertEqual(
+            activity.components(separatedBy: ".textSelection(.enabled)").count - 1,
+            1
+        )
+        let normalizedActivity = activity
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        XCTAssertTrue(
+            normalizedActivity.contains("DisclosureGroup(isExpanded: $isActivityExpanded) { Group {"),
+            "Selection must wrap both populated and empty expanded Activity details."
+        )
+        XCTAssertNotNil(
+            activity.range(
+                of: #"\.padding\(\.top,\s*8\)\s*\.textSelection\(\.enabled\)"#,
+                options: .regularExpression
+            ),
+            "The expanded Activity detail container must enable selection for every detail."
+        )
+    }
+
+    func testRootPassesComputedActivityDetailsWithoutRebuildingViewState() throws {
+        let root = try source(named: "PetRootView.swift")
+        let activity = try activitySection(in: activitySource())
+
+        XCTAssertTrue(root.contains("details: viewState.activityDetails"))
+        XCTAssertTrue(root.contains("let viewState = PetPanelViewState("))
+        XCTAssertEqual(root.components(separatedBy: "PetPanelViewState(").count - 1, 1)
+        XCTAssertFalse(root.contains("private var viewState: PetPanelViewState"))
+        XCTAssertFalse(activity.contains("PetPanelViewState("))
     }
 
     func testTaskAndCharacterActionsRemainWiredToTheirExistingOwners() throws {
-        let source = try source(named: "PetPanelSections.swift")
+        let source = try combinedSource(
+            names: [
+                "PetTaskSection.swift",
+                "PetCharacterSection.swift",
+                "PetAttentionSection.swift",
+                "PetPanelSections.swift",
+            ]
+        )
         let requiredCalls = [
             "session.selectFolder", "session.resumeRecentThread", "session.newTask",
             "session.selectModel", "session.selectReviewer", "characterSettings.selectAvatar",
@@ -258,7 +357,17 @@ final class PetPanelSourceContractTests: XCTestCase {
     }
 
     func testTouchedPanelSourcesUseNoHardCodedBlackOrWhiteFills() throws {
-        for name in ["PetRootView.swift", "PetPanelSections.swift", "PendingRequestCard.swift"] {
+        let names = [
+            "PetRootView.swift",
+            "PetPanelSections.swift",
+            "PetPanelHeaderFooter.swift",
+            "PetAttentionSection.swift",
+            "PetTaskSection.swift",
+            "PetCharacterSection.swift",
+            "PetActivitySection.swift",
+            "PendingRequestCard.swift",
+        ]
+        for name in names where sourceExists(named: name) {
             let source = try source(named: name)
             XCTAssertFalse(source.contains(".background(.black"), name)
             XCTAssertFalse(source.contains(".background(.white"), name)
@@ -276,6 +385,39 @@ final class PetPanelSourceContractTests: XCTestCase {
             encoding: .utf8
         )
     }
+
+    private func combinedSource(names: [String]) throws -> String {
+        try names
+            .filter(sourceExists(named:))
+            .map(source(named:))
+            .joined(separator: "\n")
+    }
+
+    private func sourceExists(named name: String) -> Bool {
+        let repository = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return FileManager.default.fileExists(
+            atPath: repository.appendingPathComponent("DesktopPet/UI/\(name)").path
+        )
+    }
+
+    private func activitySource() throws -> String {
+        do {
+            return try source(named: "PetActivitySection.swift")
+        } catch {
+            return try source(named: "PetPanelSections.swift")
+        }
+    }
+
+    private func activitySection(in source: String) throws -> String {
+        guard let start = source.range(of: "struct PetActivitySection")?.lowerBound else {
+            throw PetPanelTestError.missingActivitySection
+        }
+        let remaining = source[start...]
+        let end = remaining.range(of: "struct PetPanelFooter")?.lowerBound ?? source.endIndex
+        return String(source[start..<end])
+    }
 }
 
 @MainActor
@@ -285,6 +427,8 @@ private final class PetPanelWindowSpy: PetPanelWindowing {
     private(set) var setFrames: [NSRect] = []
     private(set) var orderFrontRegardlessCount = 0
     private(set) var makeKeyAndOrderFrontCount = 0
+    private(set) var isKeyWindow = false
+    var firstResponderOwner: String?
 
     func setFrame(_ frame: NSRect, display _: Bool) {
         self.frame = frame
@@ -303,7 +447,45 @@ private final class PetPanelWindowSpy: PetPanelWindowing {
     func makeKeyAndOrderFront(_: Any?) {
         makeKeyAndOrderFrontCount += 1
         isVisible = true
+        isKeyWindow = true
+        firstResponderOwner = "pet-panel"
     }
+}
+
+@MainActor
+private func makePetPanelSession(collapsed: Bool) -> PetSession {
+    PetSession(
+        serviceFactory: { PetPanelUnusedService() },
+        preferencesStore: PetPanelPreferencesStore(isCollapsed: collapsed),
+        cwd: ""
+    )
+}
+
+private func reflectedStrings(
+    in value: Any,
+    depth: Int = 0,
+    visitedObjects: inout Set<ObjectIdentifier>
+) -> [String] {
+    if let string = value as? String { return [string] }
+    guard depth < 24 else { return [] }
+
+    let mirror = Mirror(reflecting: value)
+    if mirror.displayStyle == .class {
+        let identifier = ObjectIdentifier(value as AnyObject)
+        guard visitedObjects.insert(identifier).inserted else { return [] }
+    }
+    return mirror.children.flatMap {
+        reflectedStrings(
+            in: $0.value,
+            depth: depth + 1,
+            visitedObjects: &visitedObjects
+        )
+    }
+}
+
+private func reflectedStrings(in value: Any) -> [String] {
+    var visitedObjects: Set<ObjectIdentifier> = []
+    return reflectedStrings(in: value, visitedObjects: &visitedObjects)
 }
 
 private final class PetPanelPreferencesStore: PetPreferencesStoring, @unchecked Sendable {
@@ -344,4 +526,5 @@ private actor PetPanelUnusedService: CodexServing {
 
 private enum PetPanelTestError: Error {
     case unused
+    case missingActivitySection
 }
