@@ -1632,8 +1632,12 @@ final class PetSessionTests: XCTestCase {
             "id": .string("tool-1"),
             "type": .string("commandExecution"),
         ])
-        let assistant: JSONValue = .object([
+        let firstAssistant: JSONValue = .object([
             "id": .string("assistant-1"),
+            "type": .string("agentMessage"),
+        ])
+        let secondAssistant: JSONValue = .object([
+            "id": .string("assistant-2"),
             "type": .string("agentMessage"),
         ])
 
@@ -1646,7 +1650,16 @@ final class PetSessionTests: XCTestCase {
             )
         )
         session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: tool))
-        session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: assistant))
+        session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: firstAssistant))
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "assistant-2",
+                delta: "A second bounded reply."
+            )
+        )
+        session.receive(.itemCompleted(threadId: "live-thread", turnId: "turn-1", item: secondAssistant))
         session.receive(
             .turnCompleted(
                 threadId: "live-thread",
@@ -1656,7 +1669,7 @@ final class PetSessionTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(session.responseText, "A bounded reply.")
+        XCTAssertEqual(session.responseText, "A bounded reply.A second bounded reply.")
         XCTAssertEqual(
             events,
             [
@@ -1666,10 +1679,47 @@ final class PetSessionTests: XCTestCase {
                     delta: "A bounded reply."
                 ),
                 .assistantCompleted(turnID: "turn-1", itemID: "assistant-1"),
+                .assistantDelta(
+                    turnID: "turn-1",
+                    itemID: "assistant-2",
+                    delta: "A second bounded reply."
+                ),
+                .assistantCompleted(turnID: "turn-1", itemID: "assistant-2"),
                 .turnCompleted(turnID: "turn-1"),
             ]
         )
         withExtendedLifetime(observation) {}
+    }
+
+    func testProjectionEventsCannotReappearAfterThreadReplacement() async {
+        let service = FakeCodexService(startedThreadIDs: ["live-thread", "replacement-thread"])
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        let model = ConversationSurfaceModel(session: session)
+
+        session.composerText = "Start"
+        await session.send()
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "assistant-1",
+                delta: "Reply from the replaced task."
+            )
+        )
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+        await session.newTask()
+        try? await Task.sleep(for: .milliseconds(10))
+
+        XCTAssertTrue(model.displayMessages.isEmpty)
+        model.dispose()
     }
 
     func testShutdownPublishesClearedActiveAndTerminalPresentationWithoutDisconnectEvent() async {

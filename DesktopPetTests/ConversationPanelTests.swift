@@ -36,7 +36,7 @@ final class ConversationPanelTests: XCTestCase {
             isSubmittingInput: false
         )
         XCTAssertEqual(context.controller.renderSignal.revision, 0)
-        XCTAssertTrue(context.controller.panel.isVisible)
+        XCTAssertFalse(context.controller.panel.isVisible)
         XCTAssertTrue(context.controller.panel.ignoresMouseEvents)
         XCTAssertFalse(context.controller.panel.isKeyWindow)
 
@@ -338,8 +338,8 @@ final class ConversationPanelTests: XCTestCase {
         )
 
         XCTAssertEqual(context.session.composerText, "Preserve me")
-        XCTAssertEqual(context.model.surfaceState, .passive)
-        XCTAssertTrue(context.controller.panel.isVisible)
+        XCTAssertEqual(context.model.surfaceState, .hidden)
+        XCTAssertFalse(context.controller.panel.isVisible)
         XCTAssertTrue(context.controller.panel.ignoresMouseEvents)
         XCTAssertFalse(context.controller.panel.isKeyWindow)
     }

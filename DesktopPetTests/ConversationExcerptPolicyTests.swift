@@ -207,4 +207,13 @@ final class ConversationExcerptPolicyTests: XCTestCase {
         XCTAssertEqual(excerpt?.count, 600)
         XCTAssertEqual(excerpt?.utf8.count, 600)
     }
+
+    func testUTF8PrefixBoundsVeryLargeInputWithoutSplittingGraphemes() {
+        let input = String(repeating: "👨‍👩‍👧‍👦", count: 100_000)
+
+        let prefix = ConversationExcerptPolicy.utf8Prefix(input, byteLimit: 8 * 1024)
+
+        XCTAssertLessThanOrEqual(prefix.utf8.count, 8 * 1024)
+        XCTAssertEqual(prefix, String(repeating: "👨‍👩‍👧‍👦", count: 327))
+    }
 }

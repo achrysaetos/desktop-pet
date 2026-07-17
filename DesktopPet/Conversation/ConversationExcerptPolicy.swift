@@ -48,19 +48,17 @@ enum ConversationExcerptPolicy {
         return result
     }
 
-    private static func utf8Prefix(_ value: String, byteLimit: Int) -> String {
+    static func utf8Prefix(_ value: String, byteLimit: Int) -> String {
         guard byteLimit > 0 else { return "" }
-        let data = Data(value.utf8)
-        guard data.count > byteLimit else { return value }
-
-        var length = byteLimit
-        while length > 0 {
-            if let prefix = String(data: data.prefix(length), encoding: .utf8) {
-                return prefix
-            }
-            length -= 1
+        var result = ""
+        var byteCount = 0
+        for character in value {
+            let characterBytes = String(character).utf8.count
+            guard byteCount + characterBytes <= byteLimit else { break }
+            result.append(character)
+            byteCount += characterBytes
         }
-        return ""
+        return result
     }
 
     private static func isUnsafe(_ paragraph: String) -> Bool {

@@ -46,6 +46,31 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.displayMessages.first?.finalizedAt, date(0.25))
     }
 
+    func testUnsafeStreamingItemStaysSilentUntilCompletionFallback() {
+        let model = makeModel()
+
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: "Run `git status`."))
+        XCTAssertTrue(model.displayMessages.isEmpty)
+
+        model.receive(.assistantCompleted(turnID: "turn", itemID: "item"))
+        XCTAssertEqual(model.displayMessages.first?.text, ConversationExcerptPolicy.unsafeFallback)
+        XCTAssertNotNil(model.displayMessages.first?.finalizedAt)
+    }
+
+    func testItemCompletionAppliesPendingCoalescedDeltaBeforeFinalizing() {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: "First"))
+        scheduler.now = date(0.1)
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: " reply."))
+
+        model.receive(.assistantCompleted(turnID: "turn", itemID: "item"))
+
+        XCTAssertEqual(model.displayMessages.first?.text, "First reply.")
+        XCTAssertEqual(model.displayMessages.first?.finalizedAt, date(0.1))
+        XCTAssertTrue(scheduler.activeDeadlines.isEmpty)
+    }
+
     func testTurnCompletionFinalizesEveryOpenAssistantItem() {
         let model = makeModel()
         model.receive(.assistantDelta(turnID: "turn", itemID: "one", delta: "One."))
@@ -54,6 +79,19 @@ final class ConversationSurfaceModelTests: XCTestCase {
         model.receive(.turnCompleted(turnID: "turn"))
 
         XCTAssertTrue(model.displayMessages.allSatisfy { $0.finalizedAt != nil })
+    }
+
+    func testTurnCompletionAppliesPendingDeltaAsFallbackFinalization() {
+        let scheduler = ManualConversationScheduler(now: date(0))
+        let model = makeModel(scheduler: scheduler)
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: "First"))
+        scheduler.now = date(0.1)
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: " reply."))
+
+        model.receive(.turnCompleted(turnID: "turn"))
+
+        XCTAssertEqual(model.displayMessages.first?.text, "First reply.")
+        XCTAssertEqual(model.displayMessages.first?.finalizedAt, date(0.1))
     }
 
     func testFourthEntryImmediatelyEvictsOldestAndEntriesDoNotAgeOut() {
@@ -83,6 +121,34 @@ final class ConversationSurfaceModelTests: XCTestCase {
 
         XCTAssertTrue(model.displayMessages.isEmpty)
         XCTAssertTrue(scheduler.activeDeadlines.isEmpty)
+    }
+
+    func testReplacementAfterTransientNilClearsProjection() {
+        let model = makeModel()
+        model.receive(.assistantDelta(turnID: "turn", itemID: "item", delta: "Old reply."))
+        model.update(presentation: state(taskID: nil), isSubmittingInput: false)
+        model.update(presentation: state(taskID: "replacement"), isSubmittingInput: false)
+
+        XCTAssertTrue(model.displayMessages.isEmpty)
+    }
+
+    func testActionEligibilityRetainsTaskAndTurnPredicates() {
+        let model = makeModel()
+
+        model.update(presentation: state(health: .ready, taskID: nil), isSubmittingInput: false)
+        XCTAssertNil(model.eligibleAction)
+        model.update(presentation: state(health: .ready, taskID: "task"), isSubmittingInput: false)
+        XCTAssertEqual(model.eligibleAction, .send)
+        model.update(
+            presentation: state(health: .unknown, taskID: "task", turnID: "turn", petOwnsTurn: true),
+            isSubmittingInput: false
+        )
+        XCTAssertEqual(model.eligibleAction, .steer)
+        model.update(
+            presentation: state(health: .working, taskID: "task", turnID: nil, petOwnsTurn: true),
+            isSubmittingInput: false
+        )
+        XCTAssertNil(model.eligibleAction)
     }
 
     func testOnlyActionableStatusesReplaceInPlaceResolveAndCountTowardCap() throws {
@@ -200,13 +266,15 @@ private func request(_ kind: PetPresentationRequestKind) -> PetPresentationReque
 private func state(
     health: PetPresentationHealth = .unknown,
     taskID: String? = "task",
+    turnID: String? = nil,
+    petOwnsTurn: Bool = true,
     requests: [PetPresentationRequest] = []
 ) -> PetPresentationState {
     PetPresentationState(
         health: health,
         taskID: taskID,
-        turnID: nil,
-        petOwnsTurn: true,
+        turnID: turnID,
+        petOwnsTurn: petOwnsTurn,
         turnStatus: nil,
         responseRevision: 0,
         activeToolCount: 0,

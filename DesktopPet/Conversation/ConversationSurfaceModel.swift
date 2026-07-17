@@ -91,7 +91,6 @@ final class ConversationSurfaceModel: ObservableObject {
     private let scheduler: any ConversationScheduling
     private var cancellables: Set<AnyCancellable> = []
     private var latestPresentation: PetPresentationState
-    private var latestIsSubmittingInput: Bool
     private var lastNonNilTaskID: String?
     private var projections: [ItemKey: ItemProjection] = [:]
     private var scheduledCoalescer: (any ConversationScheduledCancellation)?
@@ -105,7 +104,6 @@ final class ConversationSurfaceModel: ObservableObject {
     ) {
         self.scheduler = scheduler
         latestPresentation = session.presentationState
-        latestIsSubmittingInput = session.isSubmittingInput
         lastNonNilTaskID = session.presentationState.taskID
         eligibleAction = Self.action(for: session.presentationState, isSubmittingInput: session.isSubmittingInput)
 
@@ -117,7 +115,6 @@ final class ConversationSurfaceModel: ObservableObject {
             }
             .store(in: &cancellables)
         session.conversationProjectionEvents
-            .receive(on: RunLoop.main)
             .sink { [weak self] event in self?.receive(event) }
             .store(in: &cancellables)
     }
@@ -129,7 +126,6 @@ final class ConversationSurfaceModel: ObservableObject {
     ) {
         self.scheduler = scheduler
         latestPresentation = initialPresentation
-        latestIsSubmittingInput = isSubmittingInput
         lastNonNilTaskID = initialPresentation.taskID
         eligibleAction = Self.action(for: initialPresentation, isSubmittingInput: isSubmittingInput)
     }
@@ -153,8 +149,7 @@ final class ConversationSurfaceModel: ObservableObject {
 
     func update(
         presentation: PetPresentationState,
-        isSubmittingInput: Bool,
-        responseText: String? = nil
+        isSubmittingInput: Bool
     ) {
         guard !disposed else { return }
         let previous = latestPresentation
@@ -163,7 +158,6 @@ final class ConversationSurfaceModel: ObservableObject {
             && presentation.taskID != lastNonNilTaskID
         if let taskID = presentation.taskID { lastNonNilTaskID = taskID }
         latestPresentation = presentation
-        latestIsSubmittingInput = isSubmittingInput
         eligibleAction = Self.action(for: presentation, isSubmittingInput: isSubmittingInput)
         if Self.hasAttention(presentation), !Self.hasAttention(previous) { attentionRevision &+= 1 }
 
@@ -212,8 +206,10 @@ final class ConversationSurfaceModel: ObservableObject {
         var projection = projections[key] ?? ItemProjection(displayID: UUID())
         guard !projection.isFinalized else { return }
         projection.inspectedText = Self.appendedWithinInspectionLimit(projection.inspectedText, delta)
-        let text = ConversationExcerptPolicy.excerpt(from: projection.inspectedText)
-            ?? ConversationExcerptPolicy.unsafeFallback
+        guard let text = ConversationExcerptPolicy.excerpt(from: projection.inspectedText) else {
+            projections[key] = projection
+            return
+        }
         if projection.lastProjectionAt == nil {
             projections[key] = projection
             append(ConversationDisplayMessage(id: projection.displayID, text: text, kind: .response, finalizedAt: nil))
@@ -228,7 +224,6 @@ final class ConversationSurfaceModel: ObservableObject {
             projections[key] = projection
             apply(text, to: key, at: scheduler.now)
         }
-        removeThinkingStatus()
         reconcileSurfaceState()
     }
 
@@ -241,6 +236,15 @@ final class ConversationSurfaceModel: ObservableObject {
         }
         if let index = displayMessages.firstIndex(where: { $0.id == projection.displayID }) {
             displayMessages[index].finalizedAt = scheduler.now
+        } else {
+            append(
+                ConversationDisplayMessage(
+                    id: projection.displayID,
+                    text: ConversationExcerptPolicy.unsafeFallback,
+                    kind: .response,
+                    finalizedAt: scheduler.now
+                )
+            )
         }
         projection.pendingText = nil
         projection.inspectedText = ""
@@ -317,7 +321,6 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     private func removeStatus() { displayMessages.removeAll { $0.kind == .status } }
-    private func removeThinkingStatus() { displayMessages.removeAll { $0.kind == .status && $0.text == "Thinking…" } }
 
     private func clearForReplacement() {
         displayMessages.removeAll()
@@ -334,20 +337,15 @@ final class ConversationSurfaceModel: ObservableObject {
     private static func appendedWithinInspectionLimit(_ value: String, _ delta: String) -> String {
         let remaining = ConversationExcerptPolicy.inspectionByteLimit - value.utf8.count
         guard remaining > 0 else { return value }
-        let data = Data(delta.utf8)
-        guard data.count > remaining else { return value + delta }
-        var length = remaining
-        while length > 0 {
-            if let prefix = String(data: data.prefix(length), encoding: .utf8) { return value + prefix }
-            length -= 1
-        }
-        return value
+        return value + ConversationExcerptPolicy.utf8Prefix(delta, byteLimit: remaining)
     }
 
     private static func action(for presentation: PetPresentationState, isSubmittingInput: Bool) -> ConversationSurfaceAction? {
         guard !isSubmittingInput else { return nil }
-        if presentation.health == .ready { return .send }
-        if presentation.health == .working, presentation.petOwnsTurn, presentation.turnID != nil { return .steer }
+        if presentation.turnID != nil, presentation.petOwnsTurn { return .steer }
+        if presentation.health == .ready, presentation.taskID != nil, presentation.turnID == nil {
+            return .send
+        }
         return nil
     }
 
