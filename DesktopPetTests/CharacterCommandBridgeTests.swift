@@ -129,6 +129,49 @@ struct CharacterCommandBridgeTests {
     }
 
     @Test
+    func rejectedSwitchDoesNotDiscardNewerConfigurationQueuedInFlight() async throws {
+        let caller = RecordingCharacterJavaScriptCaller()
+        let bridge = CharacterCommandBridge(caller: caller)
+        var retainedActiveAvatar = false
+        bridge.onFailure = { error in
+            guard let rejection = error as? CharacterCommandRejection,
+                  case let .avatarConfigurationFailed(_, retained) = rejection else { return }
+            retainedActiveAvatar = retained
+        }
+        await bridge.markReady()
+        await bridge.configure(configuration(avatar: .female))
+
+        caller.suspendNextCall()
+        let rejectedSwitch = Task {
+            await bridge.configure(configuration(avatar: .male))
+        }
+        await caller.waitUntilCallCount(2)
+
+        await bridge.configure(.init(
+            avatar: .female,
+            reduceMotion: true,
+            maximumPixelRatio: 1.25
+        ))
+        caller.failSuspendedCall(with: CharacterCommandRejection.avatarConfigurationFailed(
+            "avatar unusable",
+            retainedActiveAvatar: false
+        ))
+        await rejectedSwitch.value
+        await bridge.setVisibility(false)
+
+        #expect(retainedActiveAvatar)
+        #expect(caller.calls.map(\.operation) == [
+            .configure,
+            .configure,
+            .configure,
+            .setVisibility,
+        ])
+        #expect(caller.calls[2].payload.objectValue?["avatar"] == .string("female"))
+        #expect(caller.calls[2].payload.objectValue?["reduceMotion"] == .bool(true))
+        #expect(caller.calls[3].payload.objectValue?["visible"] == .bool(false))
+    }
+
+    @Test
     func disposeIsTerminalAndEmittedAtMostOnce() async throws {
         let caller = RecordingCharacterJavaScriptCaller()
         let bridge = CharacterCommandBridge(caller: caller)
@@ -162,7 +205,7 @@ private final class RecordingCharacterJavaScriptCaller: CharacterJavaScriptCalli
     private(set) var calls: [SerializedCharacterCommand] = []
     private var shouldSuspendNextCall = false
     private var suspendedContinuation: CheckedContinuation<Void, Never>?
-    private var suspendedError: RecordingCharacterJavaScriptCallerError?
+    private var suspendedError: Error?
 
     func call(_ command: SerializedCharacterCommand) async throws {
         calls.append(command)
@@ -187,8 +230,10 @@ private final class RecordingCharacterJavaScriptCaller: CharacterJavaScriptCalli
         suspendedContinuation = nil
     }
 
-    func failSuspendedCall() {
-        suspendedError = .rejected
+    func failSuspendedCall(
+        with error: Error = RecordingCharacterJavaScriptCallerError.rejected
+    ) {
+        suspendedError = error
         resumeSuspendedCall()
     }
 

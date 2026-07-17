@@ -99,6 +99,10 @@ protocol CharacterJavaScriptCalling: AnyObject {
     func call(_ command: SerializedCharacterCommand) async throws
 }
 
+enum CharacterCommandRejection: Error, Equatable {
+    case avatarConfigurationFailed(String, retainedActiveAvatar: Bool)
+}
+
 @MainActor
 final class CharacterCommandBridge {
     var onFailure: ((Error) -> Void)?
@@ -202,6 +206,21 @@ final class CharacterCommandBridge {
                 if commandGeneration != readyGeneration {
                     continue
                 }
+                if let rejection = error as? CharacterCommandRejection,
+                   case let .avatarConfigurationFailed(message, _) = rejection,
+                   case let .configure(configuration) = command {
+                    if sentConfiguration != nil {
+                        retainActiveConfiguration(afterRejecting: configuration)
+                        onFailure?(CharacterCommandRejection.avatarConfigurationFailed(
+                            message,
+                            retainedActiveAvatar: true
+                        ))
+                        continue
+                    }
+                    if latestConfiguration != configuration {
+                        continue
+                    }
+                }
                 isReady = false
                 pendingReaction = nil
                 resetSentState()
@@ -215,6 +234,21 @@ final class CharacterCommandBridge {
         if isDisposed {
             await emitDispose()
         }
+    }
+
+    private func retainActiveConfiguration(
+        afterRejecting rejectedConfiguration: CharacterConfiguration
+    ) {
+        guard latestConfiguration == rejectedConfiguration,
+              let sentConfiguration else { return }
+
+        let retainedConfiguration = CharacterConfiguration(
+            avatar: sentConfiguration.avatar,
+            reduceMotion: rejectedConfiguration.reduceMotion,
+            maximumPixelRatio: rejectedConfiguration.maximumPixelRatio
+        )
+        latestConfiguration = retainedConfiguration
+        self.sentConfiguration = retainedConfiguration
     }
 
     private func nextCommand() -> CharacterCommand? {

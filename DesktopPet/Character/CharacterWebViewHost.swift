@@ -152,7 +152,20 @@ final class WKCharacterJavaScriptCaller: CharacterJavaScriptCalling {
     if (!character || typeof character.receive !== "function") {
       throw new Error("Character runtime is unavailable");
     }
-    return await character.receive(operation, payload);
+    try {
+      await character.receive(operation, payload);
+      return { status: "applied" };
+    } catch (error) {
+      if (operation !== "configure") {
+        throw error;
+      }
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      return {
+        status: "rejected",
+        code: "avatar_configuration_failed",
+        message: rawMessage.slice(0, 512)
+      };
+    }
     """
 
     weak var webView: WKWebView?
@@ -166,8 +179,9 @@ final class WKCharacterJavaScriptCaller: CharacterJavaScriptCalling {
                 underlying: CharacterWebViewHostError.missingRuntime
             )
         }
+        let result: Any?
         do {
-            _ = try await webView.callAsyncJavaScript(
+            result = try await webView.callAsyncJavaScript(
                 Self.functionBody,
                 arguments: command.arguments,
                 in: nil,
@@ -177,6 +191,15 @@ final class WKCharacterJavaScriptCaller: CharacterJavaScriptCalling {
             throw CharacterJavaScriptCallFailure(
                 generation: callGeneration,
                 underlying: error
+            )
+        }
+
+        if let response = result as? [String: Any],
+           response["status"] as? String == "rejected",
+           response["code"] as? String == "avatar_configuration_failed" {
+            throw CharacterCommandRejection.avatarConfigurationFailed(
+                response["message"] as? String ?? "Avatar configuration failed",
+                retainedActiveAvatar: false
             )
         }
     }
@@ -206,6 +229,7 @@ enum CharacterWebViewState: Equatable {
 @MainActor
 final class CharacterWebViewHost: NSObject {
     static let messageHandlerName = "desktopPetRenderer"
+    private static let disposalGracePeriod = Duration.milliseconds(200)
 
     private(set) var webView: WKWebView!
     private(set) var state: CharacterWebViewState = .loading
@@ -214,6 +238,11 @@ final class CharacterWebViewHost: NSObject {
 
     var onStateChange: ((CharacterWebViewState) -> Void)?
     var onCallback: ((CharacterCallback) -> Void)?
+    var onWebViewChange: ((WKWebView?) -> Void)? {
+        didSet {
+            onWebViewChange?(webView)
+        }
+    }
 
     private let runtime: CharacterRuntimeResource
     private let navigationPolicy: CharacterNavigationPolicy
@@ -269,7 +298,19 @@ final class CharacterWebViewHost: NSObject {
     func dispose() async {
         guard state != .disposed else { return }
         transition(to: .disposed)
-        await commandBridge.dispose()
+        let gate = CharacterDisposalGate()
+        let gracefulDisposal = Task { @MainActor [commandBridge] in
+            await commandBridge.dispose()
+            gate.finish()
+        }
+        let disposalTimeout = Task { @MainActor in
+            try? await Task.sleep(for: Self.disposalGracePeriod)
+            guard !Task.isCancelled else { return }
+            gate.finish()
+        }
+        await gate.wait()
+        gracefulDisposal.cancel()
+        disposalTimeout.cancel()
         dismantleCurrentWebView()
         caller.webView = nil
     }
@@ -318,6 +359,7 @@ final class CharacterWebViewHost: NSObject {
         webView = newWebView
         caller.generation = loadGeneration
         caller.webView = newWebView
+        onWebViewChange?(newWebView)
         if automaticallyLoad {
             newWebView.loadFileURL(
                 runtime.indexURL,
@@ -335,9 +377,11 @@ final class CharacterWebViewHost: NSObject {
             contentWorld: .page
         )
         webView.stopLoading()
+        webView.removeFromSuperview()
         messageProxy = nil
         caller.webView = nil
         self.webView = nil
+        onWebViewChange?(nil)
     }
 
     fileprivate func receive(_ message: WKScriptMessage, generation: Int) {
@@ -414,6 +458,13 @@ final class CharacterWebViewHost: NSObject {
     }
 
     private func handleCommandFailure(_ error: Error) {
+        if let rejection = error as? CharacterCommandRejection,
+           case let .avatarConfigurationFailed(_, retainedActiveAvatar) = rejection {
+            if !retainedActiveAvatar {
+                enterFallback(.rendererError("avatar_configuration_failed"))
+            }
+            return
+        }
         if let callFailure = error as? CharacterJavaScriptCallFailure,
            callFailure.generation != loadGeneration {
             return
@@ -449,6 +500,30 @@ final class CharacterWebViewHost: NSObject {
         #else
         false
         #endif
+    }
+}
+
+@MainActor
+private final class CharacterDisposalGate {
+    private var didFinish = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        guard !didFinish else { return }
+        await withCheckedContinuation { continuation in
+            if didFinish {
+                continuation.resume()
+            } else {
+                self.continuation = continuation
+            }
+        }
+    }
+
+    func finish() {
+        guard !didFinish else { return }
+        didFinish = true
+        continuation?.resume()
+        continuation = nil
     }
 }
 

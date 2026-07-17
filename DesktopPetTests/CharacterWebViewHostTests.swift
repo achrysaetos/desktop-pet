@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import WebKit
@@ -160,6 +161,53 @@ struct CharacterWebViewHostTests {
     }
 
     @Test
+    func attachedSurfaceSwapsRecoveredAndRetriedWebViews() async throws {
+        let fixture = try RuntimeFixture()
+        defer { fixture.remove() }
+        let host = try CharacterWebViewHost(runtimeRootURL: fixture.rootURL, automaticallyLoad: false)
+        let surface = NSView()
+        var publishedWebViews: [WKWebView?] = []
+
+        host.onWebViewChange = { webView in
+            publishedWebViews.append(webView)
+            if let webView {
+                surface.addSubview(webView)
+            }
+        }
+
+        let initialWebView = try #require(host.webView)
+        #expect(initialWebView.superview === surface)
+
+        host.webViewWebContentProcessDidTerminate(initialWebView)
+        let recoveredWebView = try #require(host.webView)
+        #expect(recoveredWebView !== initialWebView)
+        #expect(initialWebView.superview == nil)
+        #expect(recoveredWebView.superview === surface)
+
+        host.webViewWebContentProcessDidTerminate(recoveredWebView)
+        #expect(host.state == .nativeFallback(.webContentTerminated))
+        #expect(recoveredWebView.superview == nil)
+        #expect(surface.subviews.isEmpty)
+
+        host.retry()
+        let retriedWebView = try #require(host.webView)
+        #expect(retriedWebView !== recoveredWebView)
+        #expect(retriedWebView.superview === surface)
+        #expect(publishedWebViews.count == 5)
+        #expect(publishedWebViews[0] === initialWebView)
+        #expect(publishedWebViews[1] == nil)
+        #expect(publishedWebViews[2] === recoveredWebView)
+        #expect(publishedWebViews[3] == nil)
+        #expect(publishedWebViews[4] === retriedWebView)
+
+        await host.dispose()
+        #expect(retriedWebView.superview == nil)
+        #expect(surface.subviews.isEmpty)
+        #expect(publishedWebViews.count == 6)
+        #expect(publishedWebViews[5] == nil)
+    }
+
+    @Test
     func malformedCallbackMakesFallbackTerminalUntilRetry() async throws {
         let fixture = try RuntimeFixture()
         defer { fixture.remove() }
@@ -237,6 +285,103 @@ struct CharacterWebViewHostTests {
         await host.dispose()
     }
 
+    @Test
+    func hostedRejectedAvatarSwitchKeepsActiveAvatarAndWebView() async throws {
+        let fixture = try HostedRuntimeFixture(rejectedAvatar: .male)
+        defer { fixture.remove() }
+        let host = try CharacterWebViewHost(runtimeRootURL: fixture.rootURL)
+
+        await host.commandBridge.configure(.init(
+            avatar: .female,
+            reduceMotion: false,
+            maximumPixelRatio: 1
+        ))
+        try await waitUntil { host.state == .ready }
+        let activeWebView = try #require(host.webView)
+        let activeGeneration = host.loadGeneration
+
+        await host.commandBridge.configure(.init(
+            avatar: .male,
+            reduceMotion: true,
+            maximumPixelRatio: 1.25
+        ))
+
+        #expect(host.state == .ready)
+        #expect(host.loadGeneration == activeGeneration)
+        #expect(host.webView === activeWebView)
+        let activeAvatar = try await activeWebView.evaluateJavaScript("globalThis.activeAvatar")
+        #expect(activeAvatar as? String == "female")
+
+        await host.commandBridge.setVisibility(false)
+        let operation = try await activeWebView.evaluateJavaScript(
+            "globalThis.commands.at(-1).operation"
+        )
+        #expect(operation as? String == "setVisibility")
+        await host.dispose()
+    }
+
+    @Test
+    func hostedRejectedInitialAvatarEntersFallback() async throws {
+        let fixture = try HostedRuntimeFixture(rejectedAvatar: .female)
+        defer { fixture.remove() }
+        let host = try CharacterWebViewHost(runtimeRootURL: fixture.rootURL)
+
+        await host.commandBridge.configure(.init(
+            avatar: .female,
+            reduceMotion: false,
+            maximumPixelRatio: 1
+        ))
+        try await waitUntil {
+            host.state == .nativeFallback(.rendererError("avatar_configuration_failed"))
+        }
+
+        #expect(host.webView == nil)
+        await host.dispose()
+    }
+
+    @Test
+    func disposeDismantlesWebViewWhenCommandNeverResolves() async throws {
+        let fixture = try HostedRuntimeFixture(suspendedOperation: .setIntent)
+        defer { fixture.remove() }
+        let host = try CharacterWebViewHost(runtimeRootURL: fixture.rootURL)
+
+        await host.commandBridge.configure(.init(
+            avatar: .female,
+            reduceMotion: false,
+            maximumPixelRatio: 1
+        ))
+        try await waitUntil { host.state == .ready }
+        let activeWebView = try #require(host.webView)
+
+        let commandTask = Task {
+            await host.commandBridge.setIntent(.init(
+                base: .ready,
+                mood: .curious,
+                speaking: false,
+                attention: .none
+            ))
+        }
+        try await waitUntil {
+            (try? await activeWebView.evaluateJavaScript(
+                "globalThis.commandIsSuspended === true"
+            ) as? Bool) == true
+        }
+
+        let disposeTask = Task { await host.dispose() }
+        try await Task.sleep(for: .milliseconds(350))
+        let didDismantle = host.webView == nil
+        #expect(host.state == .disposed)
+        #expect(didDismantle)
+
+        if !didDismantle {
+            _ = try? await activeWebView.evaluateJavaScript(
+                "globalThis.resumeSuspendedCommand()"
+            )
+        }
+        await disposeTask.value
+        commandTask.cancel()
+    }
+
     private var validReadyCallback: [String: Any] {
         [
             "capabilities": CharacterOperation.allCases.map(\.rawValue),
@@ -311,7 +456,10 @@ private struct EscapingIndexFixture {
 private struct HostedRuntimeFixture {
     let rootURL: URL
 
-    init() throws {
+    init(
+        rejectedAvatar: CharacterAvatar? = nil,
+        suspendedOperation: CharacterOperation? = nil
+    ) throws {
         rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("CharacterWebViewHostedTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
@@ -324,12 +472,32 @@ private struct HostedRuntimeFixture {
         let capabilities = CharacterOperation.allCases
             .map { "\"\($0.rawValue)\"" }
             .joined(separator: ",")
+        let rejectedAvatarLiteral = rejectedAvatar.map { "\"\($0.rawValue)\"" } ?? "null"
+        let suspendedOperationLiteral = suspendedOperation.map { "\"\($0.rawValue)\"" } ?? "null"
         try """
+        globalThis.activeAvatar = null;
+        globalThis.commandIsSuspended = false;
+        globalThis.resumeSuspendedCommand = () => {};
         globalThis.desktopPetCharacter = Object.freeze({
           receive: async (operation, payload) => {
+            if (operation === "configure" && payload.avatar === \(rejectedAvatarLiteral)) {
+              throw new Error("avatar unusable");
+            }
             const command = JSON.parse(JSON.stringify({ operation, payload }));
             globalThis.lastCommand = command;
             globalThis.commands.push(command);
+            if (operation === "configure") {
+              globalThis.activeAvatar = payload.avatar;
+            }
+            if (operation === \(suspendedOperationLiteral)) {
+              globalThis.commandIsSuspended = true;
+              await new Promise((resolve) => {
+                globalThis.resumeSuspendedCommand = () => {
+                  globalThis.commandIsSuspended = false;
+                  resolve();
+                };
+              });
+            }
             return { applied: true };
           }
         });
