@@ -3,6 +3,7 @@ import {
   AnimationMixer,
   Group,
   NumberKeyframeTrack,
+  type Object3D,
   Scene,
 } from "three";
 import type { VRM } from "@pixiv/three-vrm";
@@ -44,7 +45,10 @@ function deferred<T>() {
   return { promise, reject, resolve };
 }
 
-function createHarness() {
+function createHarness(options: {
+  preflightAvatar?: (vrm: VRM) => void;
+  onMixerCreated?: (mixer: AnimationMixer, root: Object3D) => void;
+} = {}) {
   const avatars = {
     female: fakeVrm("female"),
     male: fakeVrm("male"),
@@ -71,6 +75,7 @@ function createHarness() {
     createMixer(root) {
       const mixer = new AnimationMixer(root);
       mixers.push(mixer);
+      options.onMixerCreated?.(mixer, root);
       return mixer;
     },
     createClip: vi.fn((id, _animation, vrm) => {
@@ -92,7 +97,7 @@ function createHarness() {
     assets,
     adapters,
     onStateChange: (snapshot) => snapshots.push(snapshot),
-    onAvatarCommitted: (vrm) => committed.push(vrm),
+    preflightAvatar: options.preflightAvatar ?? ((vrm) => committed.push(vrm)),
     onTransitionStarted: (id) => transitionStarts.push(id),
   });
 
@@ -219,6 +224,47 @@ describe("AnimationController", () => {
       motion: "standing_idle",
       loading: false,
       error: "male unavailable",
+    });
+  });
+
+  it("keeps the previous bundle when replacement preflight fails", async () => {
+    let candidateMixer: AnimationMixer | null = null;
+    const harness = createHarness({
+      preflightAvatar: (vrm) => {
+        if (vrm.scene.name === "male") {
+          throw new Error("male framing failed");
+        }
+      },
+      onMixerCreated: (mixer, root) => {
+        if (root.name === "male") {
+          candidateMixer = mixer;
+          vi.spyOn(mixer, "stopAllAction");
+          vi.spyOn(mixer, "uncacheRoot");
+        }
+      },
+    });
+    await harness.controller.initialize("female");
+    const previousMixer = harness.mixers[0]!;
+    const previousStop = vi.spyOn(previousMixer, "stopAllAction");
+    const previousUncache = vi.spyOn(previousMixer, "uncacheRoot");
+
+    await expect(harness.controller.switchAvatar("male")).rejects.toThrow(
+      "male framing failed",
+    );
+
+    expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
+    expect(previousStop).not.toHaveBeenCalled();
+    expect(previousUncache).not.toHaveBeenCalled();
+    expect(harness.disposed).toEqual([harness.avatars.male]);
+    expect(candidateMixer).not.toBeNull();
+    expect(vi.mocked(candidateMixer!.stopAllAction)).toHaveBeenCalledOnce();
+    expect(vi.mocked(candidateMixer!.uncacheRoot)).toHaveBeenCalledOnce();
+    expect(harness.controller.snapshot).toMatchObject({
+      avatar: "female",
+      motion: "standing_idle",
+      requestedAvatar: null,
+      loading: false,
+      error: "male framing failed",
     });
   });
 

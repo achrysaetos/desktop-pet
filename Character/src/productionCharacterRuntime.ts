@@ -42,7 +42,7 @@ export function createProductionCharacterRuntime(
     assets: repository,
     adapters: THREE_VRM_PLAYBACK,
     applyBehavior: (vrm) => applicator.applyTo(vrm),
-    onAvatarCommitted: (vrm) => renderer.frameAvatar(vrm),
+    preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
     onTransitionStarted: () => runtime?.noteAnimationTransition(),
   });
 

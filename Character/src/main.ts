@@ -51,7 +51,7 @@ const controller = new AnimationController({
   assets: repository,
   adapters: THREE_VRM_PLAYBACK,
   onStateChange: renderState,
-  onAvatarCommitted: (vrm) => renderer.frameAvatar(vrm),
+  preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
 });
 
 for (const [id, button] of motionButtons) {

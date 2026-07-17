@@ -49,7 +49,7 @@ export interface AnimationControllerOptions {
   assets: AnimationAssets;
   adapters: PlaybackAdapters;
   onStateChange?: (snapshot: ControllerSnapshot) => void;
-  onAvatarCommitted?: (vrm: VRM) => void;
+  preflightAvatar?: (vrm: VRM) => void;
   onTransitionStarted?: (motion: MotionId) => void;
   applyBehavior?: (vrm: VRM, delta: number) => void;
 }
@@ -288,6 +288,12 @@ export class AnimationController {
 
       const replacement = this.buildBundle(vrm);
       vrm = null;
+      try {
+        this.options.preflightAvatar?.(replacement.vrm);
+      } catch (error) {
+        this.disposeBundle(replacement);
+        throw error;
+      }
       const previous = this.bundle;
 
       this.options.scene.add(replacement.vrm.scene);
@@ -310,7 +316,6 @@ export class AnimationController {
         loading: false,
         error: null,
       });
-      this.options.onAvatarCommitted?.(replacement.vrm);
       return "applied";
     } catch (error) {
       if (vrm !== null) {
