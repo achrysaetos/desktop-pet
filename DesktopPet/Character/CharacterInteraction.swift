@@ -101,6 +101,10 @@ protocol CharacterInteractionOverlayDelegate: AnyObject {
         _ overlay: CharacterInteractionOverlay,
         didHoverAt point: NSPoint?
     )
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didChangeDirectInteraction isActive: Bool
+    )
     func characterInteractionOverlayRequestedMenu(
         _ overlay: CharacterInteractionOverlay,
         event: NSEvent
@@ -150,6 +154,8 @@ final class CharacterInteractionOverlay: NSView {
 
     override func mouseDown(with event: NSEvent) {
         interaction.begin(at: screenPoint(for: event))
+        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: true)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -158,6 +164,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: false)
         if interaction.end() {
             delegate?.characterInteractionOverlayDidTogglePanel(self)
         }

@@ -108,7 +108,12 @@ struct CharacterBridgeInvocation {
     }
 
     static let dispose = CharacterBridgeInvocation(
-        body: "return await globalThis.desktopPetCharacter?.dispose?.();",
+        body: """
+        return await Promise.race([
+          Promise.resolve().then(() => globalThis.desktopPetCharacter?.dispose?.()),
+          new Promise((resolve) => setTimeout(() => resolve(false), 500))
+        ]);
+        """,
         arguments: [:]
     )
 }
@@ -144,6 +149,11 @@ final class CharacterWebViewHost: NSObject {
     private static let disposeTimeout: Duration = .seconds(1)
 
     var hasPendingDisposeTask: Bool { disposeTask != nil }
+    var hasPendingBridgeTask: Bool { bridgeTask != nil }
+
+    private var isInTerminalFallback: Bool {
+        recovery.phase == .fallback
+    }
 
     convenience init?(
         frame: NSRect = .zero,
@@ -365,7 +375,7 @@ final class CharacterWebViewHost: NSObject {
         _ message: WKScriptMessage,
         documentGeneration callbackGeneration: UInt64
     ) {
-        guard !disposed else { return }
+        guard !disposed, !isInTerminalFallback else { return }
         let result = CharacterRendererMessageValidator.validate(message.body)
         guard case let .success(rendererMessage) = result else { return }
         let source = CharacterCallbackSource(
@@ -387,7 +397,7 @@ final class CharacterWebViewHost: NSObject {
     }
 
     func handleTrustedRendererMessage(_ rendererMessage: CharacterRendererMessage) {
-        guard !disposed else { return }
+        guard !disposed, !isInTerminalFallback else { return }
         switch rendererMessage {
         case let .ready(runtimeID):
             guard currentRuntimeID == nil else { return }
@@ -418,12 +428,16 @@ final class CharacterWebViewHost: NSObject {
     }
 
     private func drainQueue() {
-        guard !disposed, let command = queue.nextCommand() else { return }
+        guard
+            !disposed,
+            !isInTerminalFallback,
+            let command = queue.nextCommand()
+        else { return }
         let generation = bridgeGeneration
         let invocation = CharacterBridgeInvocation.command(command)
         let commandWebView = webView
         bridgeTask = Task { @MainActor [weak self, weak commandWebView] in
-            guard let self, let commandWebView else { return }
+            guard let commandWebView else { return }
             do {
                 let result = try await commandWebView.callAsyncJavaScript(
                     invocation.body,
@@ -431,7 +445,7 @@ final class CharacterWebViewHost: NSObject {
                     in: nil,
                     contentWorld: .page
                 )
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.bridgeTask = nil
                 self.complete(
                     command,
@@ -439,7 +453,7 @@ final class CharacterWebViewHost: NSObject {
                     succeeded: CharacterBridgeResult.isAccepted(result)
                 )
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.bridgeTask = nil
                 self.complete(command, generation: generation, succeeded: false)
             }
@@ -451,7 +465,11 @@ final class CharacterWebViewHost: NSObject {
         generation: UInt64,
         succeeded: Bool
     ) {
-        guard !disposed, bridgeGeneration == generation else { return }
+        guard
+            !disposed,
+            !isInTerminalFallback,
+            bridgeGeneration == generation
+        else { return }
         queue.commandCompleted(succeeded: succeeded)
         guard succeeded else {
             perform(recovery.bridgeRejected(at: now()))
@@ -492,12 +510,25 @@ final class CharacterWebViewHost: NSObject {
             case .resetReplacementBudget:
                 break
             case .enterFallback:
-                queue.rendererBecameUnavailable()
-                currentRuntimeID = nil
-                setStatus(.fallback)
+                enterTerminalFallback()
             }
         }
         scheduleRecoveryDeadline()
+    }
+
+    private func enterTerminalFallback() {
+        guard !disposed else { return }
+        bridgeGeneration &+= 1
+        bridgeTask?.cancel()
+        bridgeTask = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        queue.rendererBecameUnavailable()
+        currentRuntimeID = nil
+        currentNavigation = nil
+        documentGeneration &+= 1
+        tearDown(webView, handler: scriptMessageHandler, removeFromContainer: true)
+        setStatus(.fallback)
     }
 
     private func setStatus(_ status: CharacterWebViewHostStatus) {
@@ -547,7 +578,11 @@ extension CharacterWebViewHost: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard self.webView === webView, !disposed else { return }
+        guard
+            self.webView === webView,
+            !disposed,
+            !isInTerminalFallback
+        else { return }
         queue.rendererBecameUnavailable()
         currentRuntimeID = nil
         perform(recovery.webProcessTerminated(at: now()))
@@ -579,7 +614,7 @@ extension CharacterWebViewHost: WKNavigationDelegate {
                 webViewGenerations[ObjectIdentifier(webView)] == documentGeneration,
             navigationMatches: navigation === currentNavigation
         )
-        guard source.isCurrent, !disposed else { return }
+        guard source.isCurrent, !disposed, !isInTerminalFallback else { return }
         queue.rendererBecameUnavailable()
         currentRuntimeID = nil
         perform(recovery.webProcessTerminated(at: now()))

@@ -93,6 +93,32 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(delegate.toggleCount, 0)
     }
 
+    func testDirectPressAlsoForwardsPointerActivityToRendererBridge() throws {
+        let overlay = CharacterInteractionOverlay(
+            frame: NSRect(x: 0, y: 0, width: 100, height: 100)
+        )
+        let delegate = InteractionDelegateSpy()
+        overlay.delegate = delegate
+        let press = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 25, y: 75),
+                modifierFlags: [],
+                timestamp: 1,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+
+        overlay.mouseDown(with: press)
+
+        XCTAssertEqual(delegate.directInteractionChanges, [true])
+        XCTAssertEqual(delegate.hoverPoints, [NSPoint(x: 0.25, y: 0.75)])
+    }
+
     func testStatusMenuContainsRequiredCommandsAndSafeContextSubset() {
         XCTAssertEqual(
             CharacterMenuCommand.statusCommands,
@@ -132,7 +158,8 @@ final class CharacterInteractionTests: XCTestCase {
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
                 panelSide: .left,
-                systemReducedMotion: true
+                systemReducedMotion: true,
+                renderPolicy: .suspended
             ),
             CharacterSnapshotConfiguration(
                 reducedMotion: true,
@@ -149,17 +176,101 @@ final class CharacterInteractionTests: XCTestCase {
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
                 panelSide: nil,
-                systemReducedMotion: false
+                systemReducedMotion: false,
+                renderPolicy: .idle
             ).renderPolicy,
-            .active
+            .idle
         )
         XCTAssertTrue(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
                 panelSide: nil,
-                systemReducedMotion: false
+                systemReducedMotion: false,
+                renderPolicy: .idle
             ).reducedMotion
         )
+    }
+
+    func testRendererSurfaceKeepsFallbackUntilSnapshotAcknowledgedReady() {
+        XCTAssertEqual(CharacterRendererSurface(status: .loading), .nativeFallback)
+        XCTAssertEqual(CharacterRendererSurface(status: .fallback), .nativeFallback)
+        XCTAssertEqual(CharacterRendererSurface(status: .ready), .webView)
+    }
+
+    func testRenderPolicyPrecedenceCoversLifecycleWorkAndDirectActivity() {
+        var inputs = CharacterRenderPolicyInputs(
+            isPaused: false,
+            isScreenAsleep: false,
+            isCharacterOccluded: false,
+            hasActiveTool: false,
+            hasAttention: false,
+            hasDirectInteraction: false,
+            health: .ready
+        )
+        XCTAssertEqual(inputs.policy, .idle)
+
+        inputs.health = .working
+        XCTAssertEqual(inputs.policy, .active)
+        inputs.health = .ready
+        inputs.hasActiveTool = true
+        XCTAssertEqual(inputs.policy, .active)
+        inputs.hasActiveTool = false
+        inputs.hasAttention = true
+        XCTAssertEqual(inputs.policy, .active)
+        inputs.hasAttention = false
+        inputs.hasDirectInteraction = true
+        XCTAssertEqual(inputs.policy, .active)
+
+        inputs.isPaused = true
+        XCTAssertEqual(inputs.policy, .suspended)
+        inputs.isPaused = false
+        inputs.isScreenAsleep = true
+        XCTAssertEqual(inputs.policy, .suspended)
+        inputs.isScreenAsleep = false
+        inputs.isCharacterOccluded = true
+        XCTAssertEqual(inputs.policy, .suspended)
+    }
+
+    func testRenderLifecycleMapsWorkspaceNotificationsAndDeduplicatesTransitions() throws {
+        var lifecycle = CharacterRenderLifecycleState()
+        XCTAssertEqual(
+            CharacterRenderLifecycleEvent(
+                workspaceNotificationName: NSWorkspace.screensDidSleepNotification
+            ),
+            .screenSleep
+        )
+        XCTAssertEqual(
+            CharacterRenderLifecycleEvent(
+                workspaceNotificationName: NSWorkspace.screensDidWakeNotification
+            ),
+            .screenWake
+        )
+        XCTAssertNil(
+            CharacterRenderLifecycleEvent(
+                workspaceNotificationName: NSWorkspace.didLaunchApplicationNotification
+            )
+        )
+
+        XCTAssertTrue(lifecycle.apply(.screenSleep))
+        XCTAssertFalse(lifecycle.apply(.screenSleep))
+        XCTAssertTrue(lifecycle.isScreenAsleep)
+        XCTAssertTrue(lifecycle.apply(.screenWake))
+        XCTAssertFalse(lifecycle.isScreenAsleep)
+        XCTAssertTrue(lifecycle.apply(.occlusionChanged(isVisible: false)))
+        XCTAssertTrue(lifecycle.isCharacterOccluded)
+        XCTAssertFalse(lifecycle.apply(.occlusionChanged(isVisible: false)))
+        XCTAssertTrue(lifecycle.apply(.pointerPresenceChanged(true)))
+        XCTAssertTrue(lifecycle.hasDirectInteraction)
+        XCTAssertTrue(lifecycle.apply(.pointerPresenceChanged(false)))
+        XCTAssertFalse(lifecycle.hasDirectInteraction)
+        XCTAssertTrue(lifecycle.apply(.pointerPressChanged(true)))
+        XCTAssertTrue(lifecycle.hasDirectInteraction)
+        XCTAssertTrue(lifecycle.apply(.screenSleep))
+        XCTAssertFalse(lifecycle.hasDirectInteraction)
+        XCTAssertTrue(lifecycle.apply(.screenWake))
+        XCTAssertTrue(lifecycle.apply(.pointerPressChanged(true)))
+        XCTAssertTrue(lifecycle.apply(.occlusionChanged(isVisible: false)))
+        XCTAssertFalse(lifecycle.hasDirectInteraction)
     }
 
     func testRetryCommandIsConditionalForBothMenus() {
@@ -189,6 +300,8 @@ final class CharacterInteractionTests: XCTestCase {
 private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate {
     private(set) var toggleCount = 0
     private(set) var requestOpenCount = 0
+    private(set) var hoverPoints: [NSPoint?] = []
+    private(set) var directInteractionChanges: [Bool] = []
 
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
         toggleCount += 1
@@ -206,7 +319,16 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
         didHoverAt point: NSPoint?
-    ) {}
+    ) {
+        hoverPoints.append(point)
+    }
+
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didChangeDirectInteraction isActive: Bool
+    ) {
+        directInteractionChanges.append(isActive)
+    }
 
     func characterInteractionOverlayRequestedMenu(
         _ overlay: CharacterInteractionOverlay,

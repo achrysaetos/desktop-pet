@@ -57,8 +57,14 @@ final class CharacterWebViewHostTests: XCTestCase {
         )
         XCTAssertEqual(
             CharacterBridgeInvocation.dispose.body,
-            "return await globalThis.desktopPetCharacter?.dispose?.();"
+            """
+            return await Promise.race([
+              Promise.resolve().then(() => globalThis.desktopPetCharacter?.dispose?.()),
+              new Promise((resolve) => setTimeout(() => resolve(false), 500))
+            ]);
+            """
         )
+        XCTAssertTrue(CharacterBridgeInvocation.dispose.arguments.isEmpty)
     }
 
     func testCallbackSourceAllowsCurrentDocumentBootstrapOnlyForReadyAndLoadFailure() {
@@ -164,7 +170,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertTrue(restoredReady)
     }
 
-    func testDisposeTaskIsCanceledWhenRendererNeverResolves() async throws {
+    func testDisposeTaskCompletesWhenRendererNeverResolves() async throws {
         let fixture = try makeBridgeFixture(disposeNeverResolves: true)
         defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
         let host = fixture.host
@@ -174,20 +180,86 @@ final class CharacterWebViewHostTests: XCTestCase {
         host.dispose()
 
         XCTAssertTrue(host.hasPendingDisposeTask)
-        let canceled = await waitUntil(timeoutIterations: 150) { !host.hasPendingDisposeTask }
-        XCTAssertTrue(canceled)
+        let completed = await waitUntil(timeoutIterations: 150) { !host.hasPendingDisposeTask }
+        XCTAssertTrue(completed)
+    }
+
+    func testDisposeTaskDoesNotRetainHostWhileRendererNeverResolves() async throws {
+        var fixture: (host: CharacterWebViewHost, pageURL: URL)? = try makeBridgeFixture(
+            disposeNeverResolves: true
+        )
+        let pageURL = try XCTUnwrap(fixture?.pageURL)
+        defer { try? FileManager.default.removeItem(at: pageURL) }
+        var host: CharacterWebViewHost? = try XCTUnwrap(fixture?.host)
+        fixture = nil
+        let pageLoaded = await waitUntilPageLoaded(in: try XCTUnwrap(host))
+        XCTAssertTrue(pageLoaded)
+        weak var weakHost = host
+
+        host?.dispose()
+        host = nil
+
+        let released = await waitUntil { weakHost == nil }
+        XCTAssertTrue(released)
+    }
+
+    func testTerminalFallbackDetachesDocumentRejectsLateCallbacksAndRetriesFresh()
+        async throws
+    {
+        let fixture = try makeBridgeFixture(snapshotNeverResolves: true)
+        defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
+        let host = fixture.host
+        defer { host.dispose() }
+        let delegate = CharacterWebViewHostDelegateSpy()
+        host.delegate = delegate
+
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        let replacementLoaded = await waitUntilPageLoaded(in: host)
+        XCTAssertTrue(replacementLoaded)
+        host.replaceSnapshot(snapshot(revision: 42))
+        host.handleTrustedRendererMessage(.ready(runtimeID: "replacement-runtime"))
+        let bridgeBecamePending = await waitUntil { host.hasPendingBridgeTask }
+        XCTAssertTrue(bridgeBecamePending)
+        let failedDocument = host.webView
+
+        host.webViewWebContentProcessDidTerminate(failedDocument)
+
+        XCTAssertEqual(host.status, .fallback)
+        XCTAssertFalse(host.hasPendingBridgeTask)
+        XCTAssertTrue(host.view.subviews.isEmpty)
+        XCTAssertNil(failedDocument.navigationDelegate)
+        XCTAssertNil(failedDocument.uiDelegate)
+        let receivedBeforeLateCallbacks = delegate.messages
+
+        host.handleTrustedRendererMessage(.ready(runtimeID: "late-runtime"))
+        host.handleTrustedRendererMessage(.contextRestored)
+
+        XCTAssertEqual(host.status, .fallback)
+        XCTAssertEqual(delegate.messages, receivedBeforeLateCallbacks)
+        XCTAssertTrue(host.view.subviews.isEmpty)
+
+        host.retry()
+
+        XCTAssertEqual(host.status, .loading)
+        XCTAssertFalse(host.webView === failedDocument)
+        XCTAssertEqual(host.view.subviews.count, 1)
+        XCTAssertTrue(host.view.subviews.first === host.webView)
     }
 
     private func makeBridgeFixture(
-        disposeNeverResolves: Bool = false
+        disposeNeverResolves: Bool = false,
+        snapshotNeverResolves: Bool = false
     ) throws -> (host: CharacterWebViewHost, pageURL: URL) {
         let disposeBody = disposeNeverResolves
+            ? "return new Promise(() => {});"
+            : "return true;"
+        let snapshotBody = snapshotNeverResolves
             ? "return new Promise(() => {});"
             : "return true;"
         let html = """
         <html><body><script>
         globalThis.desktopPetCharacter = {
-          setSnapshot: async () => true,
+          setSnapshot: async () => { \(snapshotBody) },
           setPointer: async () => true,
           dispatchEvent: async () => true,
           dispose: async () => { \(disposeBody) }
@@ -245,5 +317,17 @@ final class CharacterWebViewHostTests: XCTestCase {
             scale: .medium,
             panelSide: nil
         )
+    }
+}
+
+@MainActor
+private final class CharacterWebViewHostDelegateSpy: CharacterWebViewHostDelegate {
+    private(set) var messages: [CharacterRendererMessage] = []
+
+    func characterWebViewHost(
+        _ host: CharacterWebViewHost,
+        didReceive message: CharacterRendererMessage
+    ) {
+        messages.append(message)
     }
 }

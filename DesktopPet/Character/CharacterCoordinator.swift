@@ -1,6 +1,96 @@
 import AppKit
 import Combine
 
+enum CharacterRendererSurface: Equatable, Sendable {
+    case nativeFallback
+    case webView
+
+    init(status: CharacterWebViewHostStatus) {
+        self = status == .ready ? .webView : .nativeFallback
+    }
+}
+
+struct CharacterRenderPolicyInputs: Equatable, Sendable {
+    var isPaused: Bool
+    var isScreenAsleep: Bool
+    var isCharacterOccluded: Bool
+    var hasActiveTool: Bool
+    var hasAttention: Bool
+    var hasDirectInteraction: Bool
+    var health: PetPresentationHealth
+
+    var policy: CharacterRenderPolicy {
+        if isPaused || isScreenAsleep || isCharacterOccluded {
+            return .suspended
+        }
+        if
+            hasActiveTool
+                || hasAttention
+                || hasDirectInteraction
+                || health == .working
+                || health == .needsApproval
+                || health == .needsInput
+                || health == .needsAttention
+        {
+            return .active
+        }
+        return .idle
+    }
+}
+
+enum CharacterRenderLifecycleEvent: Equatable, Sendable {
+    case screenSleep
+    case screenWake
+    case occlusionChanged(isVisible: Bool)
+    case pointerPresenceChanged(Bool)
+    case pointerPressChanged(Bool)
+
+    init?(workspaceNotificationName: Notification.Name) {
+        switch workspaceNotificationName {
+        case NSWorkspace.screensDidSleepNotification:
+            self = .screenSleep
+        case NSWorkspace.screensDidWakeNotification:
+            self = .screenWake
+        default:
+            return nil
+        }
+    }
+}
+
+struct CharacterRenderLifecycleState: Equatable, Sendable {
+    private(set) var isScreenAsleep = false
+    private(set) var isCharacterOccluded = false
+    private var isPointerPresent = false
+    private var isPointerPressed = false
+
+    var hasDirectInteraction: Bool {
+        isPointerPresent || isPointerPressed
+    }
+
+    mutating func apply(_ event: CharacterRenderLifecycleEvent) -> Bool {
+        let previous = self
+        switch event {
+        case .screenSleep:
+            isScreenAsleep = true
+            isPointerPresent = false
+            isPointerPressed = false
+        case .screenWake:
+            isScreenAsleep = false
+        case let .occlusionChanged(isVisible):
+            isCharacterOccluded = !isVisible
+            if !isVisible {
+                isPointerPresent = false
+                isPointerPressed = false
+            }
+        case let .pointerPresenceChanged(isPresent):
+            isPointerPresent = isPresent
+        case let .pointerPressChanged(isPressed):
+            isPointerPressed = isPressed
+        }
+        return self != previous
+    }
+}
+
 @MainActor
 final class CharacterCoordinator: NSObject {
     private let session: PetSession
@@ -18,6 +108,7 @@ final class CharacterCoordinator: NSObject {
     private var statusItem: NSStatusItem?
     private var cancellables: Set<AnyCancellable> = []
     private var disposed = false
+    private var renderLifecycle = CharacterRenderLifecycleState()
     private lazy var nativeFallbackView = CharacterNativeFallbackView(frame: .zero)
 
     private var isRetryAvailable: Bool {
@@ -55,11 +146,12 @@ final class CharacterCoordinator: NSObject {
     static func snapshotConfiguration(
         preferences: CharacterPreferences,
         panelSide: CharacterPanelSide?,
-        systemReducedMotion: Bool
+        systemReducedMotion: Bool,
+        renderPolicy: CharacterRenderPolicy
     ) -> CharacterSnapshotConfiguration {
         CharacterSnapshotConfiguration(
             reducedMotion: preferences.forceReducedMotion || systemReducedMotion,
-            renderPolicy: preferences.pausedAnimations ? .suspended : .active,
+            renderPolicy: renderPolicy,
             avatar: preferences.avatar,
             scale: preferences.scale,
             panelSide: panelSide
@@ -100,15 +192,11 @@ final class CharacterCoordinator: NSObject {
         webViewHost = host
         rendererStatus = host == nil ? .fallback : .loading
 
-        let rendererView: NSView
         if let host {
-            rendererView = host.view
             host.delegate = self
-        } else {
-            rendererView = nativeFallbackView
         }
 
-        characterPanel = CharacterPanel(frame: frame, rendererView: rendererView)
+        characterPanel = CharacterPanel(frame: frame, rendererView: nativeFallbackView)
         characterPanel.interactionOverlay.delegate = self
         characterPanel.ignoresMouseEvents = preferences.clickThrough
 
@@ -134,6 +222,7 @@ final class CharacterCoordinator: NSObject {
         configureStatusItem()
         observeState()
         characterPanel.orderFrontRegardless()
+        updateCharacterOcclusion()
 
         if !session.isCollapsed {
             positionPetPanel()
@@ -185,6 +274,30 @@ final class CharacterCoordinator: NSObject {
         )
         .sink { [weak self] _ in
             self?.publishCurrentConfiguration()
+        }
+        .store(in: &cancellables)
+
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        workspaceNotifications.publisher(for: NSWorkspace.screensDidSleepNotification)
+            .merge(
+                with: workspaceNotifications.publisher(
+                    for: NSWorkspace.screensDidWakeNotification
+                )
+            )
+            .compactMap {
+                CharacterRenderLifecycleEvent(workspaceNotificationName: $0.name)
+            }
+            .sink { [weak self] event in
+                self?.applyRenderLifecycle(event)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(
+            for: NSWindow.didChangeOcclusionStateNotification,
+            object: characterPanel
+        )
+        .sink { [weak self] _ in
+            self?.updateCharacterOcclusion()
         }
         .store(in: &cancellables)
     }
@@ -303,10 +416,33 @@ final class CharacterCoordinator: NSObject {
     }
 
     private func currentSnapshotConfiguration() -> CharacterSnapshotConfiguration {
-        Self.snapshotConfiguration(
+        let presentation = session.presentationState
+        let renderPolicy = CharacterRenderPolicyInputs(
+            isPaused: preferences.pausedAnimations,
+            isScreenAsleep: renderLifecycle.isScreenAsleep,
+            isCharacterOccluded: renderLifecycle.isCharacterOccluded,
+            hasActiveTool: presentation.activeToolCount > 0,
+            hasAttention: !presentation.pendingAttentionRequests.isEmpty,
+            hasDirectInteraction: renderLifecycle.hasDirectInteraction,
+            health: presentation.health
+        ).policy
+        return Self.snapshotConfiguration(
             preferences: preferences,
             panelSide: panelSide,
-            systemReducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            systemReducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            renderPolicy: renderPolicy
+        )
+    }
+
+    private func applyRenderLifecycle(_ event: CharacterRenderLifecycleEvent) {
+        guard !disposed, renderLifecycle.apply(event) else { return }
+        publishCurrentConfiguration()
+    }
+
+    private func updateCharacterOcclusion() {
+        guard characterPanel != nil else { return }
+        applyRenderLifecycle(
+            .occlusionChanged(isVisible: characterPanel.occlusionState.contains(.visible))
         )
     }
 
@@ -475,7 +611,7 @@ final class CharacterCoordinator: NSObject {
     @objc private func retryCharacter(_ sender: Any?) {
         if let webViewHost {
             rendererStatus = .loading
-            characterPanel.installRendererView(webViewHost.view)
+            characterPanel.installRendererView(nativeFallbackView)
             webViewHost.retry()
             rebuildStatusMenu()
             return
@@ -495,7 +631,7 @@ final class CharacterCoordinator: NSObject {
         webViewHost = replacement
         hostRecreationFailed = false
         rendererStatus = .loading
-        characterPanel.installRendererView(replacement.view)
+        characterPanel.installRendererView(nativeFallbackView)
         rebuildStatusMenu()
     }
 
@@ -550,9 +686,17 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
         _ overlay: CharacterInteractionOverlay,
         didHoverAt point: NSPoint?
     ) {
+        applyRenderLifecycle(.pointerPresenceChanged(point != nil))
         webViewHost?.replacePointer(
             point.flatMap { CharacterPointer(x: $0.x, y: $0.y) }
         )
+    }
+
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didChangeDirectInteraction isActive: Bool
+    ) {
+        applyRenderLifecycle(.pointerPressChanged(isActive))
     }
 
     func characterInteractionOverlayRequestedMenu(
@@ -574,10 +718,10 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
     ) {
         guard host === webViewHost else { return }
         rendererStatus = status
-        switch status {
-        case .loading, .ready:
+        switch CharacterRendererSurface(status: status) {
+        case .webView:
             characterPanel.installRendererView(host.view)
-        case .fallback:
+        case .nativeFallback:
             characterPanel.installRendererView(nativeFallbackView)
         }
         rebuildStatusMenu()
