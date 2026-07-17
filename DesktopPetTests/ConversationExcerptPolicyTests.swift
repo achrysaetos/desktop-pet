@@ -48,6 +48,32 @@ final class ConversationExcerptPolicyTests: XCTestCase {
         }
     }
 
+    func testRejectsInlineCodeAndUnmatchedBackticksWithoutRejectingQuotedProse() {
+        let unsafeParagraphs = [
+            "Ran `git status` with bash.",
+            "The command begins `git status and never closes.",
+            "The command ends after git status` without opening.",
+            "Use ``git status`` to inspect the tree.",
+        ]
+
+        for paragraph in unsafeParagraphs {
+            XCTAssertNil(ConversationExcerptPolicy.excerpt(from: paragraph), paragraph)
+        }
+
+        let safeParagraphs = [
+            "It's ready for review.",
+            "The assistant said \"the task is complete\" in ordinary prose.",
+            "This remains safe (with useful context).",
+        ]
+        for paragraph in safeParagraphs {
+            XCTAssertEqual(
+                ConversationExcerptPolicy.excerpt(from: paragraph),
+                paragraph,
+                paragraph
+            )
+        }
+    }
+
     func testRejectsUnfencedCallsJSONAndSQLWithoutRejectingProseParentheticals() {
         let unsafeParagraphs = [
             "print(secret)",

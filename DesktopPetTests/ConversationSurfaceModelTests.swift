@@ -401,6 +401,44 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(response(in: model)?.finalizedAt, date(0))
     }
 
+    func testInlineCodeOnlyCompletedResponseUsesExactFallback() {
+        let unsafeResponses = [
+            "Ran `git status` with bash.",
+            "Started `git status but did not close the span.",
+            "Finished git status` after an unmatched delimiter.",
+        ]
+
+        for unsafeResponse in unsafeResponses {
+            let scheduler = ManualConversationScheduler(now: date(0))
+            let model = makeModel(scheduler: scheduler)
+            model.update(
+                presentation: state(
+                    health: .working,
+                    turnID: "turn",
+                    responseRevision: 1
+                ),
+                isSubmittingInput: false,
+                responseText: unsafeResponse
+            )
+            XCTAssertNil(response(in: model), unsafeResponse)
+
+            model.update(
+                presentation: state(
+                    health: .unknown,
+                    turnStatus: .completed,
+                    responseRevision: 1
+                ),
+                isSubmittingInput: false
+            )
+
+            XCTAssertEqual(
+                response(in: model)?.text,
+                ConversationExcerptPolicy.unsafeFallback,
+                unsafeResponse
+            )
+        }
+    }
+
     func testCompletedTurnWithoutResponseActivityDoesNotCreateFallback() {
         let scheduler = ManualConversationScheduler(now: date(0))
         let model = makeModel(scheduler: scheduler)

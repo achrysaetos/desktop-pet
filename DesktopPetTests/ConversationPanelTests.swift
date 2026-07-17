@@ -184,17 +184,51 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
     }
 
-    func testConnectorSideFlipWhileComposingRefocusesReplacementEditor() {
+    func testActivationThenAttentionCollapsesConversationPreservesDraftAndPresentsSettingsNonactivating() {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        let settingsWindow = PanelSettingsWindowSpy()
+        settingsWindow.firstResponderOwner = "external-editor"
+        let settingsController = PetPanelController(
+            session: context.session,
+            panel: settingsWindow,
+            initialOrigin: .zero,
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 800),
+            activateApplication: { XCTFail("pending attention must not activate the app") }
+        )
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+
+        context.controller.activateFromCharacter()
+        context.session.composerText = "Keep this draft"
+        XCTAssertEqual(context.model.surfaceState, .composing)
+
+        context.model.update(
+            presentation: panelPresentation(
+                health: .needsApproval,
+                requests: [
+                    PetPresentationRequest(id: .integer(1), kind: .commandApproval),
+                ]
+            ),
+            isSubmittingInput: false
+        )
+        settingsController.presentForPendingRequest()
+
+        XCTAssertEqual(context.model.surfaceState, .passive)
+        XCTAssertEqual(context.session.composerText, "Keep this draft")
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
+        XCTAssertEqual(settingsWindow.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(settingsWindow.makeKeyAndOrderFrontCount, 0)
+        XCTAssertFalse(settingsWindow.isKeyWindow)
+        XCTAssertEqual(settingsWindow.firstResponderOwner, "external-editor")
+    }
+
+    func testConnectorSideFlipWhileComposingPreservesEditorIdentityAndFocus() {
         let deferred = PanelDeferredActionQueue()
-        var rejectNextFocus = false
         let context = makeController(
-            focusAttempt: { panel, editor in
-                if rejectNextFocus {
-                    rejectNextFocus = false
-                    return false
-                }
-                return panel.makeFirstResponder(editor)
-            },
             deferredFocusScheduler: deferred.schedule
         )
         defer { context.controller.dispose() }
@@ -206,32 +240,24 @@ final class ConversationPanelTests: XCTestCase {
         context.controller.activateFromCharacter()
         let originalEditor = context.controller.panel.firstResponder as? NSTextView
         XCTAssertNotNil(originalEditor)
+        XCTAssertEqual(deferred.count, 0)
 
-        rejectNextFocus = true
         context.controller.setAnchor(
             characterFrame: NSRect(x: 300, y: 700, width: 220, height: 180),
             visibleFrame: visible
         )
         XCTAssertEqual(context.controller.connectorSide, .below)
-        XCTAssertEqual(deferred.count, 1)
-        XCTAssertFalse(context.controller.panel.firstResponder === originalEditor)
-        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
-        deferred.runAll()
-
-        let replacementEditor = context.controller.panel.firstResponder as? NSTextView
-        XCTAssertNotNil(replacementEditor)
-        XCTAssertFalse(replacementEditor === originalEditor)
+        XCTAssertTrue(context.controller.panel.firstResponder === originalEditor)
+        XCTAssertEqual(deferred.count, 0)
     }
 
-    func testConnectorSideFlipDeferredFocusCannotWinAfterCollapse() {
+    func testConnectorSideFlipDoesNotAttemptOrQueueReplacementFocus() {
         let deferred = PanelDeferredActionQueue()
-        var rejectNextFocus = false
+        var focusAttemptCount = 0
         let context = makeController(
             focusAttempt: { panel, editor in
-                if rejectNextFocus {
-                    rejectNextFocus = false
-                    return false
-                }
+                focusAttemptCount += 1
+                if focusAttemptCount > 1 { return false }
                 return panel.makeFirstResponder(editor)
             },
             deferredFocusScheduler: deferred.schedule
@@ -243,19 +269,60 @@ final class ConversationPanelTests: XCTestCase {
             visibleFrame: visible
         )
         context.controller.activateFromCharacter()
+        let originalEditor = context.controller.panel.firstResponder
+        XCTAssertEqual(focusAttemptCount, 1)
 
-        rejectNextFocus = true
         context.controller.setAnchor(
             characterFrame: NSRect(x: 300, y: 700, width: 220, height: 180),
             visibleFrame: visible
         )
-        XCTAssertEqual(deferred.count, 1)
-        context.controller.collapseComposition()
-        deferred.runAll()
 
-        XCTAssertFalse(context.controller.panel.isKeyWindow)
-        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
-        XCTAssertNotEqual(context.model.surfaceState, .composing)
+        XCTAssertEqual(context.controller.connectorSide, .below)
+        XCTAssertEqual(focusAttemptCount, 1)
+        XCTAssertEqual(deferred.count, 0)
+        XCTAssertTrue(context.controller.panel.firstResponder === originalEditor)
+        XCTAssertEqual(context.model.surfaceState, .composing)
+    }
+
+    func testFadingMessageRetainsIdentityAndFadeStateAcrossConnectorSideFlip() throws {
+        let scheduler = PanelManualConversationScheduler(now: Date(timeIntervalSince1970: 0))
+        let context = makeController(scheduler: scheduler)
+        defer { context.controller.dispose() }
+        let visible = NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: visible
+        )
+        context.model.update(
+            presentation: panelPresentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 1
+            ),
+            isSubmittingInput: false,
+            responseText: "Stable fading reply"
+        )
+        context.model.update(
+            presentation: panelPresentation(
+                health: .unknown,
+                turnStatus: .completed,
+                responseRevision: 1
+            ),
+            isSubmittingInput: false
+        )
+        scheduler.advance(to: Date(timeIntervalSince1970: 8))
+        let before = try XCTUnwrap(context.model.displayMessages.first)
+        XCTAssertEqual(before.fadeState, .fading(targetOpacity: 0, duration: 22))
+
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 700, width: 220, height: 180),
+            visibleFrame: visible
+        )
+
+        let after = try XCTUnwrap(context.model.displayMessages.first)
+        XCTAssertEqual(context.controller.connectorSide, .below)
+        XCTAssertEqual(after.id, before.id)
+        XCTAssertEqual(after.fadeState, before.fadeState)
     }
 
     func testEscapeAndResignKeyCollapseAfterOrderingOutAndPreserveDraft() {
@@ -362,6 +429,7 @@ final class ConversationPanelTests: XCTestCase {
     }
 
     private func makeController(
+        scheduler: any ConversationScheduling = PanelConversationScheduler(),
         activationHandler: @escaping @MainActor () -> Void = {},
         focusAttempt: @escaping @MainActor (ConversationPanel, NSTextView) -> Bool = {
             panel,
@@ -386,7 +454,7 @@ final class ConversationPanelTests: XCTestCase {
         let model = ConversationSurfaceModel(
             initialPresentation: panelPresentation(health: .ready),
             isSubmittingInput: false,
-            scheduler: PanelConversationScheduler()
+            scheduler: scheduler
         )
         let controller = ConversationPanelController(
             session: session,
@@ -433,6 +501,29 @@ final class ConversationPanelTests: XCTestCase {
     }
 }
 
+final class ConversationPanelSourceContractTests: XCTestCase {
+    func testSideChangesUseStableHostedRootAndLayoutChildren() throws {
+        let panelSource = try conversationSource(named: "ConversationPanel.swift")
+        let viewSource = try conversationSource(named: "ConversationSurfaceView.swift")
+
+        XCTAssertFalse(panelSource.contains("hostingController.rootView ="))
+        XCTAssertTrue(panelSource.contains("ConversationPanelPresentation"))
+        XCTAssertTrue(viewSource.contains("@ObservedObject var presentation"))
+        XCTAssertTrue(viewSource.contains("struct ConversationConnectedSurfaceLayout: Layout"))
+        XCTAssertFalse(viewSource.contains("if side == .below"))
+    }
+
+    private func conversationSource(named name: String) throws -> String {
+        let repository = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return try String(
+            contentsOf: repository.appendingPathComponent("DesktopPet/Conversation/\(name)"),
+            encoding: .utf8
+        )
+    }
+}
+
 @MainActor
 private final class PanelDeferredActionQueue {
     private var actions: [@MainActor () -> Void] = []
@@ -467,8 +558,84 @@ private final class PanelConversationScheduler: ConversationScheduling {
 }
 
 @MainActor
+private final class PanelManualConversationScheduler: ConversationScheduling {
+    final class Cancellation: ConversationScheduledCancellation {
+        var isCancelled = false
+        var isFinished = false
+
+        func cancel() {
+            isCancelled = true
+        }
+    }
+
+    struct Entry {
+        let deadline: Date
+        let action: @MainActor () -> Void
+        let cancellation: Cancellation
+    }
+
+    var now: Date
+    private var entries: [Entry] = []
+
+    init(now: Date) {
+        self.now = now
+    }
+
+    func schedule(
+        at deadline: Date,
+        action: @escaping @MainActor () -> Void
+    ) -> any ConversationScheduledCancellation {
+        let cancellation = Cancellation()
+        entries.append(Entry(deadline: deadline, action: action, cancellation: cancellation))
+        return cancellation
+    }
+
+    func advance(to target: Date) {
+        while let index = entries.indices
+            .filter({ !entries[$0].cancellation.isCancelled && !entries[$0].cancellation.isFinished })
+            .filter({ entries[$0].deadline <= target })
+            .min(by: { entries[$0].deadline < entries[$1].deadline }) {
+            now = entries[index].deadline
+            entries[index].cancellation.isFinished = true
+            entries[index].action()
+        }
+        now = target
+    }
+}
+
+@MainActor
 private final class PanelNoopAnnouncer: ConversationAccessibilityAnnouncing {
     func announce(_ message: String) {}
+}
+
+@MainActor
+private final class PanelSettingsWindowSpy: PetPanelWindowing {
+    var frame = NSRect.zero
+    var isVisible = false
+    private(set) var orderFrontRegardlessCount = 0
+    private(set) var makeKeyAndOrderFrontCount = 0
+    private(set) var isKeyWindow = false
+    var firstResponderOwner: String?
+
+    func setFrame(_ frame: NSRect, display _: Bool) {
+        self.frame = frame
+    }
+
+    func orderOut(_: Any?) {
+        isVisible = false
+    }
+
+    func orderFrontRegardless() {
+        orderFrontRegardlessCount += 1
+        isVisible = true
+    }
+
+    func makeKeyAndOrderFront(_: Any?) {
+        makeKeyAndOrderFrontCount += 1
+        isVisible = true
+        isKeyWindow = true
+        firstResponderOwner = "settings-panel"
+    }
 }
 
 private final class PanelUnusedCodexService: CodexServing {
@@ -494,6 +661,8 @@ private func panelPresentation(
     health: PetPresentationHealth,
     turnID: String? = nil,
     petOwnsTurn: Bool = true,
+    turnStatus: PetPresentationTurnStatus? = nil,
+    responseRevision: UInt64 = 0,
     requests: [PetPresentationRequest] = []
 ) -> PetPresentationState {
     PetPresentationState(
@@ -501,8 +670,8 @@ private func panelPresentation(
         taskID: "task",
         turnID: turnID,
         petOwnsTurn: petOwnsTurn,
-        turnStatus: nil,
-        responseRevision: 0,
+        turnStatus: turnStatus,
+        responseRevision: responseRevision,
         activeToolCount: 0,
         pendingAttentionRequests: requests
     )

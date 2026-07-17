@@ -53,6 +53,16 @@ final class ConversationPanelRenderSignal: ObservableObject {
 }
 
 @MainActor
+final class ConversationPanelPresentation: ObservableObject {
+    @Published private(set) var side: CharacterConversationSide = .above
+
+    func setSide(_ side: CharacterConversationSide) {
+        guard self.side != side else { return }
+        self.side = side
+    }
+}
+
+@MainActor
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
     static let contentWidth: CGFloat = 300
 
@@ -98,7 +108,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private(set) var panel: ConversationPanel
     private(set) var renderSignal = ConversationPanelRenderSignal()
-    private(set) var connectorSide: CharacterConversationSide = .above
+    let presentation = ConversationPanelPresentation()
+    var connectorSide: CharacterConversationSide { presentation.side }
     private(set) var presentationTransitionRevision: UInt64 = 0
     var activeActionTaskCount: Int { actionTasks.count }
 
@@ -548,27 +559,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private func refitAndReanchor() {
         guard !disposed, hostingController != nil else { return }
         hostingController.view.layoutSubtreeIfNeeded()
-        var size = fittingSize()
+        let size = fittingSize()
         if let characterFrame, let visibleFrame {
             let placement = CharacterPlacement.conversationPlacement(
                 surfaceSize: size,
                 characterFrame: characterFrame,
                 visibleFrame: visibleFrame
             )
-            let shouldRefocus = placement.side != connectorSide
-                && model.surfaceState == .composing
-                && panel.isVisible
-                && panel.isKeyWindow
-            if placement.side != connectorSide {
-                invalidatePendingFocus()
-                if shouldRefocus {
-                    panel.makeFirstResponder(nil)
-                }
-                connectorSide = placement.side
-                editor = nil
-                hostingController.rootView = makeRootView()
-                hostingController.view.layoutSubtreeIfNeeded()
-                size = fittingSize()
+            if placement.side != presentation.side {
+                presentation.setSide(placement.side)
             }
             let resolved = CharacterPlacement.conversationPlacement(
                 surfaceSize: size,
@@ -576,9 +575,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 visibleFrame: visibleFrame
             )
             panel.setFrame(resolved.frame, display: panel.isVisible)
-            if shouldRefocus {
-                requestEditorFocus()
-            }
             return
         }
         panel.setContentSize(size)
@@ -600,7 +596,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             model: model,
             characterSettings: characterSettings,
             renderSignal: renderSignal,
-            side: connectorSide,
+            presentation: presentation,
             onSubmit: { [weak self] in
                 self?.submitFromSurface()
             },

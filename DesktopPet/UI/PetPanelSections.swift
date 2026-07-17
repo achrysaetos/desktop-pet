@@ -61,7 +61,7 @@ enum PetHealthDisplay {
         case .needsInput: "Needs input"
         case .needsAttention: "Needs attention"
         case .unknown: "Status unavailable"
-        case let .error(message): "Error: \(message)"
+        case .error: "Something went wrong"
         }
     }
 

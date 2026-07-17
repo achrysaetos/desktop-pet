@@ -3,6 +3,19 @@ import SwiftUI
 import XCTest
 @testable import DesktopPet
 
+final class PetPanelSurfaceStyleTests: XCTestCase {
+    func testMaterialAndOpaqueModesFollowReduceTransparency() {
+        XCTAssertEqual(
+            PetPanelSurfaceStyle.resolve(reduceTransparency: false),
+            .material
+        )
+        XCTAssertEqual(
+            PetPanelSurfaceStyle.resolve(reduceTransparency: true),
+            .opaque
+        )
+    }
+}
+
 @MainActor
 final class PetPanelGeometryTests: XCTestCase {
     func testPreferredSizeAndInsetAreTheApprovedValues() {
@@ -174,6 +187,31 @@ final class PetPanelControllerTests: XCTestCase {
 }
 
 final class PetPanelViewStateTests: XCTestCase {
+    func testErrorDisplayPolicyUsesGenericCopyForEveryAssociatedMessage() {
+        let rawMessages = [
+            "/Users/alice/private/project failed",
+            "https://internal.example.test/diagnostic",
+            String(repeating: "long diagnostic ", count: 100),
+        ]
+
+        for rawMessage in rawMessages {
+            XCTAssertEqual(
+                PetHealthDisplay.text(for: .error(rawMessage)),
+                "Something went wrong",
+                rawMessage
+            )
+        }
+    }
+
+    func testErrorStateKeepsGenericSummaryAndExpandedActivityOwnership() {
+        let rawError = "/private/tmp/secret.log: transport failed"
+        let state = makeState(health: .error(rawError), hasError: true)
+
+        XCTAssertEqual(PetHealthDisplay.text(for: .error(rawError)), "Something went wrong")
+        XCTAssertTrue(state.attentionReasons.contains(.connectionRecovery))
+        XCTAssertTrue(state.activityDetails.contains(.errors))
+    }
+
     func testOrdinarySectionOrderExcludesAttention() {
         let state = makeState(health: .ready, hasSelectedFolder: true)
 
@@ -276,6 +314,38 @@ final class PetPanelHostedStructureTests: XCTestCase {
             ]
         )
     }
+
+    func testHostedSummariesAreGenericWhileActivityRetainsFullErrorDetail() {
+        let rawError = "/Users/alice/private/project: https://internal.example.test/failure"
+        let session = makePetPanelSession(collapsed: false)
+        session.receive(
+            .compatibilityError(threadId: nil, turnId: nil, message: rawError)
+        )
+        let characterSettings = CharacterSettingsModel()
+        let reasons: [PetPanelAttentionReason] = [.connectionRecovery]
+
+        let header = NSHostingView(rootView: PetPanelHeader(session: session))
+        let attention = NSHostingView(
+            rootView: PetAttentionSection(
+                session: session,
+                characterSettings: characterSettings,
+                reasons: reasons
+            )
+        )
+        let activity = NSHostingView(
+            rootView: PetActivitySection(session: session, details: [.errors])
+        )
+
+        let headerStrings = reflectedViewStrings(in: header.rootView.body)
+        let attentionStrings = reflectedViewStrings(in: attention.rootView.body)
+        let activityStrings = reflectedViewStrings(in: activity.rootView.body)
+        for strings in [headerStrings, attentionStrings, activityStrings] {
+            XCTAssertTrue(strings.contains("Something went wrong"), strings.joined(separator: " | "))
+        }
+        XCTAssertFalse(headerStrings.contains(rawError))
+        XCTAssertFalse(attentionStrings.contains(rawError))
+        XCTAssertTrue(activityStrings.contains(rawError))
+    }
 }
 
 final class PetPanelSourceContractTests: XCTestCase {
@@ -290,6 +360,21 @@ final class PetPanelSourceContractTests: XCTestCase {
         XCTAssertFalse(source.contains("Button(\"Stop\""))
         XCTAssertTrue(source.contains("PetPanelHeader"))
         XCTAssertTrue(source.contains("PetPanelFooter"))
+    }
+
+    func testRootUsesSemanticReduceTransparencySurfaceDecision() throws {
+        let source = try source(named: "PetRootView.swift")
+
+        XCTAssertTrue(source.contains("@Environment(\\.accessibilityReduceTransparency)"))
+        XCTAssertTrue(
+            source.contains(
+                "PetPanelSurfaceStyle.resolve(reduceTransparency: reduceTransparency)"
+            )
+        )
+        XCTAssertTrue(source.contains("Color(nsColor: .windowBackgroundColor)"))
+        XCTAssertTrue(source.contains(".fill(.ultraThickMaterial)"))
+        XCTAssertTrue(source.contains(".clipShape(RoundedRectangle"))
+        XCTAssertTrue(source.contains(".stroke(Color(nsColor: .separatorColor)"))
     }
 
     func testActivityIsSessionOnlySelectableAndReadsTheFullSessionResponse() throws {
@@ -320,6 +405,24 @@ final class PetPanelSourceContractTests: XCTestCase {
             ),
             "The expanded Activity detail container must enable selection for every detail."
         )
+    }
+
+    func testRawErrorsAreOwnedOnlyByExpandedActivityDetail() throws {
+        let displayPolicy = try source(named: "PetPanelSections.swift")
+        let header = try source(named: "PetPanelHeaderFooter.swift")
+        let attention = try source(named: "PetAttentionSection.swift")
+        let activity = try activitySection(in: activitySource())
+
+        XCTAssertFalse(displayPolicy.contains("case let .error(message)"))
+        XCTAssertTrue(displayPolicy.contains("case .error: \"Something went wrong\""))
+        XCTAssertFalse(header.contains("session.lastError"))
+        XCTAssertFalse(header.contains("session.operationalError"))
+        XCTAssertFalse(attention.contains("session.lastError"))
+        XCTAssertFalse(attention.contains("session.operationalError"))
+        XCTAssertTrue(activity.contains("return PetHealthDisplay.text(for: session.healthState)"))
+        XCTAssertTrue(activity.contains("if let error = session.lastError"))
+        XCTAssertTrue(activity.contains("if let error = session.operationalError"))
+        XCTAssertTrue(activity.contains("diagnosticText(error, color: .red)"))
     }
 
     func testRootPassesComputedActivityDetailsWithoutRebuildingViewState() throws {
@@ -486,6 +589,16 @@ private func reflectedStrings(
 private func reflectedStrings(in value: Any) -> [String] {
     var visitedObjects: Set<ObjectIdentifier> = []
     return reflectedStrings(in: value, visitedObjects: &visitedObjects)
+}
+
+private func reflectedViewStrings(in value: Any, depth: Int = 0) -> [String] {
+    if let string = value as? String { return [string] }
+    guard depth < 32 else { return [] }
+    let mirror = Mirror(reflecting: value)
+    guard mirror.displayStyle != .class else { return [] }
+    return mirror.children.flatMap {
+        reflectedViewStrings(in: $0.value, depth: depth + 1)
+    }
 }
 
 private final class PetPanelPreferencesStore: PetPreferencesStoring, @unchecked Sendable {

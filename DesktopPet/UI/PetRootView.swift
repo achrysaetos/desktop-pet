@@ -1,9 +1,21 @@
+import AppKit
 import SwiftUI
+
+enum PetPanelSurfaceStyle: Equatable {
+    case material
+    case opaque
+
+    static func resolve(reduceTransparency: Bool) -> PetPanelSurfaceStyle {
+        reduceTransparency ? .opaque : .material
+    }
+}
 
 struct PetRootView: View {
     @ObservedObject var session: PetSession
     @ObservedObject var characterSettings: CharacterSettingsModel
     let onCollapseChanged: (Bool) -> Void
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let viewState = PetPanelViewState(
@@ -53,7 +65,7 @@ struct PetRootView: View {
             PetPanelFooter(session: session, viewState: viewState)
                 .accessibilityIdentifier("pet.panel.region.footer")
         }
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background { panelSurface }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -61,6 +73,17 @@ struct PetRootView: View {
         }
         .onChange(of: session.isCollapsed) { _, value in
             onCollapseChanged(value)
+        }
+    }
+
+    @ViewBuilder
+    private var panelSurface: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        switch PetPanelSurfaceStyle.resolve(reduceTransparency: reduceTransparency) {
+        case .material:
+            shape.fill(.ultraThickMaterial)
+        case .opaque:
+            shape.fill(Color(nsColor: .windowBackgroundColor))
         }
     }
 }

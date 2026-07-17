@@ -68,6 +68,39 @@ final class ConversationAccessibilityTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    func testInlineCommandResponseAnnouncesOnlyBoundedFallbackOnce() {
+        let scheduler = AccessibilityConversationScheduler()
+        let model = ConversationSurfaceModel(
+            initialPresentation: presentation(),
+            isSubmittingInput: false,
+            scheduler: scheduler
+        )
+        let announcer = ConversationAnnouncerSpy()
+        let observer = ConversationAccessibilityObserver(model: model, announcer: announcer)
+
+        model.update(
+            presentation: presentation(health: .working, turnID: "turn", revision: 1),
+            isSubmittingInput: false,
+            responseText: "Ran `git status` with bash."
+        )
+        XCTAssertTrue(model.displayMessages.allSatisfy { $0.kind != .response })
+        XCTAssertTrue(announcer.messages.isEmpty)
+
+        model.update(
+            presentation: presentation(health: .unknown, status: .completed, revision: 1),
+            isSubmittingInput: false
+        )
+        model.update(
+            presentation: presentation(health: .unknown, status: .completed, revision: 1),
+            isSubmittingInput: false
+        )
+
+        XCTAssertEqual(announcer.messages, [ConversationExcerptPolicy.unsafeFallback])
+        XCTAssertFalse(announcer.messages.joined().contains("git status"))
+        XCTAssertFalse(announcer.messages.joined().contains("bash"))
+        withExtendedLifetime(observer) {}
+    }
+
     func testAnnouncementTextIsBoundedSanitizedAndObserverDisposalStopsPosting() {
         let unsafe = "  Reply\n\n" + String(repeating: "x", count: 2_000)
         let bounded = ConversationAnnouncementText.bounded(unsafe)

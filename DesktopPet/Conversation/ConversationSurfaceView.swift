@@ -1,14 +1,63 @@
 import AppKit
 import SwiftUI
 
+struct ConversationConnectedSurfaceLayout: Layout {
+    let side: CharacterConversationSide
+    let spacing: CGFloat
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        let bubbleSize = subviews[0].sizeThatFits(childProposal)
+        let connectorSize = subviews[1].sizeThatFits(childProposal)
+        return CGSize(
+            width: proposal.width ?? max(bubbleSize.width, connectorSize.width),
+            height: bubbleSize.height + spacing + connectorSize.height
+        )
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard subviews.count == 2 else { return }
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let bubbleSize = subviews[0].sizeThatFits(childProposal)
+        let connectorSize = subviews[1].sizeThatFits(childProposal)
+        let bubbleY = side == .above
+            ? bounds.minY
+            : bounds.minY + connectorSize.height + spacing
+        let connectorY = side == .above
+            ? bounds.minY + bubbleSize.height + spacing
+            : bounds.minY
+
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bubbleY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bubbleSize.height)
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX, y: connectorY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: connectorSize.height)
+        )
+    }
+}
+
 @MainActor
 struct ConversationSurfaceView: View {
     @ObservedObject var session: PetSession
     @ObservedObject var model: ConversationSurfaceModel
     @ObservedObject var characterSettings: CharacterSettingsModel
     @ObservedObject var renderSignal: ConversationPanelRenderSignal
+    @ObservedObject var presentation: ConversationPanelPresentation
 
-    let side: CharacterConversationSide
     let onSubmit: () -> Void
     let onStop: () -> Void
     let onCollapse: () -> Void
@@ -22,6 +71,8 @@ struct ConversationSurfaceView: View {
     private var reduceMotion: Bool {
         systemReducedMotion || characterSettings.state.effectiveReducedMotion
     }
+
+    private var side: CharacterConversationSide { presentation.side }
 
     var body: some View {
         connectedSurface {
@@ -57,16 +108,9 @@ struct ConversationSurfaceView: View {
     private func connectedSurface<Content: View>(
         @ViewBuilder content: () -> Content
     ) -> some View {
-        if side == .below {
-            VStack(spacing: 3) {
-                connector
-                bubble(content: content)
-            }
-        } else {
-            VStack(spacing: 3) {
-                bubble(content: content)
-                connector
-            }
+        ConversationConnectedSurfaceLayout(side: side, spacing: 3) {
+            bubble(content: content)
+            connector
         }
     }
 

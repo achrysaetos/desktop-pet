@@ -50,6 +50,7 @@ enum ConversationExcerptPolicy {
         let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
 
+        if paragraph.contains("`") { return true }
         if isStructurallyCodeLike(paragraph) { return true }
 
         let unsafeContentPatterns = [
