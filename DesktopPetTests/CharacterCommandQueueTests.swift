@@ -87,6 +87,42 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 21)))
     }
 
+    func testNewerSnapshotDiscardsEventBoundToSupersededSnapshot() {
+        var queue = CharacterCommandQueue()
+        queue.replaceSnapshot(snapshot(revision: 30))
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(snapshot(revision: 30), initial: true))
+        queue.commandCompleted(succeeded: true)
+
+        queue.enqueue(event(sequence: 31))
+        queue.replaceSnapshot(snapshot(revision: 32))
+
+        XCTAssertEqual(queue.nextCommand(), .snapshot(snapshot(revision: 32), initial: false))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertNil(queue.nextCommand())
+    }
+
+    func testPendingEventKeepsHigherImportanceAndNewerWinsTies() {
+        var queue = CharacterCommandQueue()
+        let current = snapshot(revision: 40)
+        queue.replaceSnapshot(current)
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+
+        let failure = event(sequence: 41, importance: .critical, kind: .turnFailed)
+        queue.enqueue(failure)
+        queue.enqueue(event(sequence: 42, importance: .attention, kind: .requestArrived))
+        XCTAssertEqual(queue.nextCommand(), .event(failure))
+        queue.commandCompleted(succeeded: true)
+
+        let first = event(sequence: 43, importance: .normal)
+        let newer = event(sequence: 44, importance: .normal)
+        queue.enqueue(first)
+        queue.enqueue(newer)
+        XCTAssertEqual(queue.nextCommand(), .event(newer))
+    }
+
     func testSnapshotResyncAndContextRestoreAreExplicitAndDisposeIsIdempotent() {
         var queue = CharacterCommandQueue()
         let current = snapshot(revision: 8)
@@ -123,11 +159,15 @@ final class CharacterCommandQueueTests: XCTestCase {
         )
     }
 
-    private func event(sequence: UInt64) -> CharacterEvent {
+    private func event(
+        sequence: UInt64,
+        importance: CharacterEventImportance = .normal,
+        kind: CharacterEventKind = .turnCompleted(.standard)
+    ) -> CharacterEvent {
         CharacterEvent(
             sequence: sequence,
-            importance: .normal,
-            kind: .turnCompleted(.standard)
+            importance: importance,
+            kind: kind
         )
     }
 }
