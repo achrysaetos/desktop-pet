@@ -172,6 +172,7 @@
 /* Begin PBXShellScriptBuildPhase section */
 		F00000000000000000000052 /* Bundle Character Runtime */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);

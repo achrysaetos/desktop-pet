@@ -10,6 +10,7 @@ final class CharacterBuildConfigurationTests: XCTestCase {
         let project = try text(at: "DesktopPet.xcodeproj/project.pbxproj")
 
         XCTAssertTrue(project.contains("/* Bundle Character Runtime */"))
+        XCTAssertTrue(project.contains("alwaysOutOfDate = 1;"))
         XCTAssertTrue(project.contains("inputFileListPaths = (\"$(SRCROOT)/Character/CharacterBuildInputs.xcfilelist\",);"))
         XCTAssertTrue(project.contains("ENABLE_USER_SCRIPT_SANDBOXING = YES"))
         XCTAssertTrue(project.contains("$SRCROOT/Character/scripts/build-for-xcode.sh"))
