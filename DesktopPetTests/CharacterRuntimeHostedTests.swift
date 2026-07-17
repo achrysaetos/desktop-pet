@@ -7,58 +7,94 @@ import XCTest
 final class CharacterRuntimeHostedTests: XCTestCase {
     func testBundledRuntimeLoadsBothLocalDevelopmentAvatars() async throws {
         let runtime = try CharacterRuntimeResource.bundled()
-        let femaleURL = runtime.rootURL.appendingPathComponent("models/female.vrm")
-        let maleURL = runtime.rootURL.appendingPathComponent("models/male.vrm")
-        guard FileManager.default.isReadableFile(atPath: femaleURL.path),
-              FileManager.default.isReadableFile(atPath: maleURL.path) else {
-            throw XCTSkip("Local-development avatars are not installed")
-        }
-
         let host = CharacterWebViewHost(runtime: runtime)
-        var callbacks: [CharacterCallback] = []
-        host.onCallback = { callbacks.append($0) }
+        var appliedConfigurations: [CharacterConfiguration] = []
+        var rejectedConfigurations: [CharacterConfiguration] = []
+        var rendererErrors: [CharacterErrorCallback] = []
+        host.commandBridge.onConfigurationApplied = {
+            appliedConfigurations.append($0)
+        }
+        host.commandBridge.onConfigurationRejected = { configuration, _ in
+            rejectedConfigurations.append(configuration)
+        }
+        host.onCallback = { callback in
+            if case let .error(error) = callback {
+                rendererErrors.append(error)
+            }
+        }
         defer {
             Task { @MainActor in
                 await host.dispose()
             }
         }
 
-        await host.commandBridge.configure(.init(
+        let femaleConfiguration = CharacterConfiguration(
             avatar: .female,
             reduceMotion: false,
             maximumPixelRatio: 1
-        ))
+        )
+        await host.commandBridge.configure(femaleConfiguration)
         try await waitUntil(timeout: .seconds(30)) {
-            host.state == .ready || Self.isFallback(host.state)
+            appliedConfigurations.contains(femaleConfiguration)
+                || rejectedConfigurations.contains(femaleConfiguration)
+                || Self.isFallback(host.state)
         }
-        guard host.state == .ready else {
-            XCTFail("Bundled runtime failed to configure female avatar: \(callbacks)")
+        guard appliedConfigurations.contains(femaleConfiguration),
+              host.state == .ready,
+              let activeWebView = host.webView else {
+            XCTFail("Bundled runtime failed to configure female avatar: \(rendererErrors)")
+            await host.dispose()
+            return
+        }
+        let activeGeneration = host.loadGeneration
+        let bodyOverflow = try await activeWebView.evaluateJavaScript(
+            "getComputedStyle(document.body).overflow"
+        )
+        let scrollbarDisplay = try await activeWebView.evaluateJavaScript(
+            "getComputedStyle(document.documentElement, '::-webkit-scrollbar').display"
+        )
+        XCTAssertEqual(bodyOverflow as? String, "hidden")
+        XCTAssertEqual(scrollbarDisplay as? String, "none")
+
+        let maleConfiguration = CharacterConfiguration(
+            avatar: .male,
+            reduceMotion: false,
+            maximumPixelRatio: 1
+        )
+        await host.commandBridge.configure(maleConfiguration)
+        try await waitUntil(timeout: .seconds(30)) {
+            appliedConfigurations.contains(maleConfiguration)
+                || rejectedConfigurations.contains(maleConfiguration)
+                || Self.isFallback(host.state)
+        }
+        guard appliedConfigurations.contains(maleConfiguration),
+              host.state == .ready else {
+            XCTFail("Bundled runtime failed to configure male avatar: \(rendererErrors)")
             await host.dispose()
             return
         }
 
-        await host.commandBridge.configure(.init(
-            avatar: .male,
-            reduceMotion: true,
-            maximumPixelRatio: 1
+        await host.commandBridge.react(.init(reaction: .playfulDanceArms, sequence: 1))
+        await host.commandBridge.react(.init(reaction: .playfulDanceSnake, sequence: 2))
+        await host.commandBridge.react(.init(reaction: .acknowledge, sequence: 3))
+        await host.commandBridge.react(.init(reaction: .rejection, sequence: 4))
+        await host.commandBridge.setIntent(.init(
+            base: .waitingForApproval,
+            mood: .concerned,
+            speaking: true,
+            attention: .controlsPanel
         ))
-        try await Task.sleep(for: .milliseconds(100))
-        guard host.state == .ready, let webView = host.webView else {
-            XCTFail("Bundled runtime failed to configure male avatar: \(callbacks)")
-            await host.dispose()
-            return
-        }
-        let hasFacade = try await webView.evaluateJavaScript(
-            "typeof globalThis.desktopPetCharacter?.receive === 'function'"
-        )
-        XCTAssertEqual(hasFacade as? Bool, true)
-        XCTAssertFalse(callbacks.contains { callback in
-            if case .error = callback {
-                true
-            } else {
-                false
-            }
-        })
+        await host.commandBridge.setIntent(.init(
+            base: .ready,
+            mood: .neutral,
+            speaking: false,
+            attention: .none
+        ))
+
+        XCTAssertEqual(host.state, .ready)
+        XCTAssertEqual(host.loadGeneration, activeGeneration)
+        XCTAssertTrue(host.webView === activeWebView)
+        XCTAssertTrue(rendererErrors.isEmpty, "Renderer errors: \(rendererErrors)")
 
         await host.dispose()
     }

@@ -8,7 +8,10 @@ export function classicFileEntry(html: string): string {
   if (transformed === html) {
     throw new Error("Vite did not emit the expected single module entry");
   }
-  return transformed;
+  return transformed.replace(
+    /(<link rel="stylesheet") crossorigin( href="\.\/[^"\n]+">)/g,
+    "$1$2",
+  );
 }
 
 const classicFileEntryPlugin: Plugin = {

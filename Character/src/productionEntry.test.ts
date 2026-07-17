@@ -13,11 +13,13 @@ describe("production character entry", () => {
       base: "./",
       build: { sourcemap: false },
     });
-    expect(
-      classicFileEntry(
-        '<script type="module" crossorigin src="./assets/index-hash.js"></script>',
-      ),
-    ).toBe('<script defer src="./assets/index-hash.js"></script>');
+    expect(classicFileEntry(`
+      <script type="module" crossorigin src="./assets/index-hash.js"></script>
+      <link rel="stylesheet" crossorigin href="./assets/index-hash.css">
+    `)).toBe(`
+      <script defer src="./assets/index-hash.js"></script>
+      <link rel="stylesheet" href="./assets/index-hash.css">
+    `);
   });
 
   it("contains only the render canvas and a strict local-only policy", () => {
