@@ -51,6 +51,26 @@ describe("production bundle verifier", () => {
     ).rejects.toThrow("remote or localhost URL is forbidden");
   });
 
+  it.each([
+    ["hex-escaped scheme", 'fetch("https\\x3a//example.com")'],
+    ["unicode-escaped scheme", 'fetch("https\\u003a//example.com")'],
+    ["escaped localhost", 'const host="local\\x68ost"'],
+    [
+      "known license URL used as a network target",
+      'fetch("https://vrm.dev/licenses/1.0/")',
+    ],
+  ])("rejects a %s in an allowed executable", async (_label, source) => {
+    const fixture = await createFixture();
+    await writeFile(
+      join(fixture.output, "assets/character-fixture.js"),
+      source,
+    );
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow("remote or localhost URL is forbidden");
+  });
+
   it("rejects a catalog asset whose hash differs from public", async () => {
     const fixture = await createFixture();
     await writeFile(join(fixture.output, "models/female.vrm"), "tampered");

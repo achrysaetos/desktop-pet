@@ -20,6 +20,11 @@ const EXPECTED_STATIC_FILES = new Set([
 const CHARACTER_SCRIPT = /^assets\/character-[A-Za-z0-9_-]+\.js$/;
 const PRODUCTION_STYLE = /^assets\/production-[A-Za-z0-9_-]+\.css$/;
 const TEXT_EXTENSIONS = new Set([".css", ".html", ".js", ".json", ".txt"]);
+const INERT_JAVASCRIPT_REMOTE_REFERENCES = [
+  /document\.createElementNS\(\s*(["'`])http:\/\/www\.w3\.org\/1999\/xhtml\1\s*,/g,
+  /acceptLicenseUrls\s*=\s*[^,;\n]{0,120}?\?\?\s*\[\s*(["'`])https:\/\/vrm\.dev\/licenses\/1\.0\/\1\s*\]/g,
+  /\/\/ http:\/\/hacksoflife\.blogspot\.ch\/2009\/11\/per-pixel-tangent-space-normal-mapping\.html/g,
+];
 
 export async function verifyProductionBuild(
   outputDirectory,
@@ -62,7 +67,10 @@ export async function verifyProductionBuild(
 
     if (TEXT_EXTENSIONS.has(extname(name))) {
       const content = await readFile(join(output, ...parts), "utf8");
-      if (/https?:|localhost/i.test(content)) {
+      const remotelyScannable = extname(name) === ".js"
+        ? runtimeEquivalentJavaScript(stripKnownInertReferences(content))
+        : content;
+      if (/https?:|localhost/i.test(remotelyScannable)) {
         errors.push(`${path}: remote or localhost URL is forbidden`);
       }
       if (/id=["'](?:controls|motions|avatar)["']|\/src\/main\.ts/i.test(content)) {
@@ -107,6 +115,34 @@ export async function verifyProductionBuild(
     models: actualModels.length,
     motions: actualMotions.length,
   };
+}
+
+function stripKnownInertReferences(content) {
+  let result = content;
+  for (const pattern of INERT_JAVASCRIPT_REMOTE_REFERENCES) {
+    result = result.replace(pattern, (match) =>
+      match.replace(/https?:\/\/[^"'`\s]+/, "inert-reference")
+    );
+  }
+  return result;
+}
+
+function runtimeEquivalentJavaScript(content) {
+  return content
+    .replace(/\\u\{([0-9a-f]{1,6})\}/gi, (_match, digits) =>
+      safeCodePoint(digits)
+    )
+    .replace(/\\u([0-9a-f]{4})/gi, (_match, digits) =>
+      safeCodePoint(digits)
+    )
+    .replace(/\\x([0-9a-f]{2})/gi, (_match, digits) =>
+      safeCodePoint(digits)
+    );
+}
+
+function safeCodePoint(hexadecimal) {
+  const value = Number.parseInt(hexadecimal, 16);
+  return value <= 0x10ffff ? String.fromCodePoint(value) : "";
 }
 
 async function listFiles(root) {
