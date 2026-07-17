@@ -1,0 +1,12 @@
+$(SRCROOT)/Character/package.json
+$(SRCROOT)/Character/package-lock.json
+$(SRCROOT)/Character/index.html
+$(SRCROOT)/Character/tsconfig.json
+$(SRCROOT)/Character/vite.config.ts
+$(SRCROOT)/Character/src
+$(SRCROOT)/Character/scripts/build-for-xcode.sh
+$(SRCROOT)/Character/scripts/stage-assets.mjs
+$(SRCROOT)/Character/scripts/validate-assets.mjs
+$(SRCROOT)/Character/ProductionAssets
+$(SRCROOT)/Character/LocalAssets
+$(SRCROOT)/Character/node_modules
