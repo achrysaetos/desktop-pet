@@ -189,9 +189,27 @@ export class AnimationController {
       return;
     }
 
+    const role = motionDefinition(id).role;
+    if (role === "persistent") {
+      this.persistentMotion = id;
+    }
+
     if (this.fade !== null) {
       if (id === this.fade.targetId) {
         this.pendingRequest = null;
+        if (
+          role === "oneShot" &&
+          this.oneShot?.action === this.fade.target
+        ) {
+          this.playbackGeneration += 1;
+          this.queuedReturn = null;
+          this.oneShot = {
+            action: this.oneShot.action,
+            generation: this.playbackGeneration,
+            returnTo: this.persistentMotion,
+            onFinished,
+          };
+        }
       } else if (id !== this.pendingRequest?.id) {
         this.pendingRequest = { id, onFinished };
       }
