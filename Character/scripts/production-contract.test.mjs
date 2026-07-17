@@ -70,4 +70,37 @@ describe("production character build contract", () => {
     expect(builder).not.toContain("npm install");
     expect(builder).not.toMatch(/curl|wget/);
   });
+
+  it("defines a stable embedded renderer build independent of public assets", async () => {
+    const packageJson = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+    expect(packageJson.scripts["sync:embedded"]).toContain("vite.embedded.config.ts");
+    expect(packageJson.scripts["verify:embedded"]).toContain("verify-embedded-build.mjs");
+    expect(packageJson.scripts["check:embedded"]).toContain("check-embedded-build.mjs");
+
+    const config = await readFile(
+      new URL("vite.embedded.config.ts", root),
+      "utf8",
+    ).catch(() => "");
+    expect(config).toContain('base: "./"');
+    expect(config).toContain("publicDir: false");
+    expect(config).toContain("copyPublicDir: false");
+    expect(config).toContain("sourcemap: false");
+    expect(config).toContain('entryFileNames: "assets/character.js"');
+    expect(config).toContain('assetFileNames: "assets/[name][extname]"');
+  });
+
+  it("checks embedded freshness in a temporary directory with pinned tools", async () => {
+    const checker = await readFile(
+      new URL("scripts/check-embedded-build.mjs", root),
+      "utf8",
+    ).catch(() => "");
+    expect(checker).toContain("mkdtemp");
+    expect(checker).toContain("process.execPath");
+    expect(checker).toContain("node_modules/typescript/bin/tsc");
+    expect(checker).toContain("node_modules/vite/bin/vite.js");
+    expect(checker).toContain("verifyEmbeddedBuild");
+    expect(checker).toContain("finally");
+    expect(checker).toContain("recursive: true");
+    expect(checker).not.toMatch(/npm install|npm ci|npx|curl|wget/);
+  });
 });

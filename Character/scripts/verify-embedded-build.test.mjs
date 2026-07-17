@@ -1,0 +1,87 @@
+import { cp, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import * as verifier from "./verify-embedded-build.mjs";
+
+const temporaryDirectories = [];
+
+afterEach(async () => {
+  await Promise.all(
+    temporaryDirectories.splice(0).map((path) =>
+      rm(path, { force: true, recursive: true }),
+    ),
+  );
+});
+
+describe("embedded character bundle verifier", () => {
+  it("exports the embedded verifier", () => {
+    expect(verifier.verifyEmbeddedBuild).toBeTypeOf("function");
+  });
+
+  it("accepts exactly the stable browser artifacts and matching reference", async () => {
+    const fixture = await createFixture();
+
+    const result = await verifier.verifyEmbeddedBuild(
+      fixture.output,
+      fixture.reference,
+    );
+
+    expect(result).toEqual({ files: 3 });
+  });
+
+  it.each([
+    ["unexpected file", async (fixture) => writeFile(join(fixture.output, ".DS_Store"), "metadata")],
+    ["source map", async (fixture) => writeFile(join(fixture.output, "assets/character.js.map"), "{}")],
+    ["absolute URL", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script src="/assets/character.js"></script>')],
+    ["remote URL", async (fixture) => writeFile(join(fixture.output, "assets/character.js"), 'fetch("https://example.com")')],
+    ["escaped remote URL", async (fixture) => writeFile(join(fixture.output, "assets/character.js"), 'fetch("https\\x3a//example.com")')],
+    ["development controls", async (fixture) => writeFile(join(fixture.output, "production.html"), '<div id="controls"></div>')],
+    ["missing CSP", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script type="module" src="./assets/character.js"></script>')],
+  ])("rejects a %s", async (_label, mutate) => {
+    const fixture = await createFixture();
+    await mutate(fixture);
+
+    await expect(
+      verifier.verifyEmbeddedBuild(fixture.output),
+    ).rejects.toThrow();
+  });
+
+  it("rejects a symlink", async () => {
+    const fixture = await createFixture();
+    await symlink(
+      join(fixture.output, "assets/character.js"),
+      join(fixture.output, "linked.js"),
+    );
+
+    await expect(
+      verifier.verifyEmbeddedBuild(fixture.output),
+    ).rejects.toThrow("symlink");
+  });
+
+  it("rejects output that differs from the tracked reference", async () => {
+    const fixture = await createFixture();
+    await writeFile(join(fixture.reference, "assets/character.js"), "export{const stale=true};");
+
+    await expect(
+      verifier.verifyEmbeddedBuild(fixture.output, fixture.reference),
+    ).rejects.toThrow("does not match reference");
+  });
+});
+
+async function createFixture() {
+  const root = await mkdtemp(join(tmpdir(), "desktop-pet-embedded-verifier-"));
+  temporaryDirectories.push(root);
+  const output = join(root, "output");
+  const reference = join(root, "reference");
+  await mkdir(join(output, "assets"), { recursive: true });
+  await writeFile(
+    join(output, "production.html"),
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\'; connect-src \'self\'; img-src \'self\' blob: data:; font-src \'none\'; media-src \'none\'; object-src \'none\'; frame-src \'none\'; worker-src \'none\'; base-uri \'none\'; form-action \'none\'"><link rel="stylesheet" href="./assets/production.css"><script type="module" src="./assets/character.js"></script>',
+  );
+  await writeFile(join(output, "assets/production.css"), "html{background:transparent}");
+  await writeFile(join(output, "assets/character.js"), "export{};");
+  await cp(output, reference, { recursive: true });
+  return { output, reference };
+}

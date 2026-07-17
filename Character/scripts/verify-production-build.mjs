@@ -32,7 +32,7 @@ export async function verifyProductionBuild(
 ) {
   const output = resolve(outputDirectory);
   const publicRoot = resolve(publicDirectory);
-  const files = await listFiles(output);
+  const files = await listCharacterBuildFiles(output);
   const errors = [];
 
   if (!files.includes("production.html")) {
@@ -40,8 +40,6 @@ export async function verifyProductionBuild(
   }
 
   for (const path of files) {
-    const parts = path.split("/");
-    const name = basename(path);
     if (
       !EXPECTED_STATIC_FILES.has(path) &&
       !CHARACTER_SCRIPT.test(path) &&
@@ -49,40 +47,9 @@ export async function verifyProductionBuild(
     ) {
       errors.push(`${path}: unexpected file`);
     }
-    if (parts.includes("node_modules")) {
-      errors.push(`${path}: node_modules is forbidden`);
-    }
-    if (extname(name) === ".ts") {
-      errors.push(`${path}: TypeScript is forbidden`);
-    }
-    if (name.endsWith(".map")) {
-      errors.push(`${path}: source maps are forbidden`);
-    }
-    if (/(?:^|\.)test\.|(?:^|\.)spec\./i.test(name)) {
-      errors.push(`${path}: tests are forbidden`);
-    }
-    if (name === "index.html") {
-      errors.push(`${path}: development HTML is forbidden`);
-    }
-
-    if (TEXT_EXTENSIONS.has(extname(name))) {
-      const content = await readFile(join(output, ...parts), "utf8");
-      const remotelyScannable = extname(name) === ".js"
-        ? runtimeEquivalentJavaScript(stripKnownInertReferences(content))
-        : content;
-      if (/https?:|localhost/i.test(remotelyScannable)) {
-        errors.push(`${path}: remote or localhost URL is forbidden`);
-      }
-      if (/id=["'](?:controls|motions|avatar)["']|\/src\/main\.ts/i.test(content)) {
-        errors.push(`${path}: development controls are forbidden`);
-      }
-      if (extname(name) === ".html") {
-        validateHtmlUrls(path, content, errors);
-      } else if (extname(name) === ".css") {
-        validateCssUrls(path, content, errors);
-      }
-    }
   }
+
+  await validateCharacterWebFiles(output, files, errors);
 
   const actualModels = files.filter((path) => path.startsWith("models/"));
   const actualMotions = files.filter((path) => path.startsWith("motions/"));
@@ -117,6 +84,47 @@ export async function verifyProductionBuild(
   };
 }
 
+export async function validateCharacterWebFiles(outputDirectory, files, errors) {
+  const output = resolve(outputDirectory);
+  for (const path of files) {
+    const parts = path.split("/");
+    const name = basename(path);
+    if (parts.includes("node_modules")) {
+      errors.push(`${path}: node_modules is forbidden`);
+    }
+    if (extname(name) === ".ts") {
+      errors.push(`${path}: TypeScript is forbidden`);
+    }
+    if (name.endsWith(".map")) {
+      errors.push(`${path}: source maps are forbidden`);
+    }
+    if (/(?:^|\.)test\.|(?:^|\.)spec\./i.test(name)) {
+      errors.push(`${path}: tests are forbidden`);
+    }
+    if (name === "index.html") {
+      errors.push(`${path}: development HTML is forbidden`);
+    }
+
+    if (TEXT_EXTENSIONS.has(extname(name))) {
+      const content = await readFile(join(output, ...parts), "utf8");
+      const remotelyScannable = extname(name) === ".js"
+        ? runtimeEquivalentJavaScript(stripKnownInertReferences(content))
+        : content;
+      if (/https?:|localhost/i.test(remotelyScannable)) {
+        errors.push(`${path}: remote or localhost URL is forbidden`);
+      }
+      if (/id=["'](?:controls|motions|avatar)["']|\/src\/main\.ts/i.test(content)) {
+        errors.push(`${path}: development controls are forbidden`);
+      }
+      if (extname(name) === ".html") {
+        validateHtmlUrls(path, content, errors);
+      } else if (extname(name) === ".css") {
+        validateCssUrls(path, content, errors);
+      }
+    }
+  }
+}
+
 function stripKnownInertReferences(content) {
   let result = content;
   for (const pattern of INERT_JAVASCRIPT_REMOTE_REFERENCES) {
@@ -145,7 +153,7 @@ function safeCodePoint(hexadecimal) {
   return value <= 0x10ffff ? String.fromCodePoint(value) : "";
 }
 
-async function listFiles(root) {
+export async function listCharacterBuildFiles(root) {
   const result = [];
   async function visit(directory) {
     const entries = await readdir(directory, { withFileTypes: true });
