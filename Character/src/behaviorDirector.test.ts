@@ -9,6 +9,10 @@ import {
   type ProceduralBehavior,
 } from "./behaviorDirector";
 import type { CharacterEvent, CharacterSnapshot } from "./protocol";
+import {
+  VrmBehaviorApplicator,
+  type BehaviorMotionPort,
+} from "./vrmBehaviorApplicator";
 
 describe("BehaviorDirector", () => {
   it.each([
@@ -101,6 +105,7 @@ describe("BehaviorDirector", () => {
 
     expect(
       harness.director.setSnapshot(makeSnapshot(2n, {
+        panelSide: "right",
         renderPolicy: "idle",
         scale: "large",
       })),
@@ -113,6 +118,27 @@ describe("BehaviorDirector", () => {
       "nod",
       "head_shake",
     ]);
+  });
+
+  it("does not ask the motion port to return to idle for an orthogonal snapshot", () => {
+    const port: BehaviorMotionPort = {
+      cancelReaction: vi.fn(),
+      playReaction: vi.fn(),
+      requestMotion: vi.fn(),
+    };
+    const director = new BehaviorDirector(new VrmBehaviorApplicator(port));
+    director.setSnapshot(makeSnapshot(1n));
+    director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    vi.mocked(port.requestMotion).mockClear();
+
+    director.setSnapshot(makeSnapshot(2n, {
+      panelSide: "right",
+      renderPolicy: "idle",
+      scale: "large",
+    }));
+
+    expect(port.cancelReaction).not.toHaveBeenCalled();
+    expect(port.requestMotion).not.toHaveBeenCalled();
   });
 
   it("cancels a reaction when persistent behavior changes", () => {

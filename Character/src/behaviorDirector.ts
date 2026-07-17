@@ -93,7 +93,7 @@ export class BehaviorDirector {
       return false;
     }
 
-    this.applySnapshot(snapshot);
+    this.applySnapshot(snapshot, false);
     return true;
   }
 
@@ -105,7 +105,7 @@ export class BehaviorDirector {
     ) {
       return false;
     }
-    this.applySnapshot(snapshot);
+    this.applySnapshot(snapshot, true);
     return true;
   }
 
@@ -176,17 +176,22 @@ export class BehaviorDirector {
     }
   }
 
-  private applySnapshot(snapshot: CharacterSnapshot): void {
-    const pending = this.snapshot !== null && reactionInvalidatedBy(
-      this.snapshot,
-      snapshot,
-    )
+  private applySnapshot(
+    snapshot: CharacterSnapshot,
+    forcePersistent: boolean,
+  ): void {
+    const previous = this.snapshot;
+    const persistent = persistentBehavior(snapshot);
+    const behaviorChanged = forcePersistent || previous === null ||
+      !samePersistentBehavior(persistentBehavior(previous), persistent);
+    const pending = previous !== null && reactionInvalidatedBy(previous, snapshot)
       ? this.cancelActiveReaction()
       : null;
     this.snapshot = snapshot;
-    const persistent = persistentBehavior(snapshot);
     this.allowsProceduralGaze = persistent.gaze === "ambient";
-    this.sink.applyPersistent(persistent);
+    if (behaviorChanged) {
+      this.sink.applyPersistent(persistent);
+    }
     if (pending !== null) {
       this.startReaction(pending);
     }
@@ -243,15 +248,26 @@ function reactionInvalidatedBy(
     return true;
   }
 
-  const before = persistentBehavior(previous);
-  const after = persistentBehavior(next);
-  return before.motion !== after.motion ||
-    before.expression !== after.expression ||
-    before.expressionWeight !== after.expressionWeight ||
-    before.gaze !== after.gaze ||
-    before.placeholder !== after.placeholder ||
-    before.speaking !== after.speaking ||
-    before.panelSide !== after.panelSide;
+  return !samePersistentBehavior(
+    persistentBehavior(previous),
+    persistentBehavior(next),
+  );
+}
+
+function samePersistentBehavior(
+  before: PersistentBehavior,
+  after: PersistentBehavior,
+): boolean {
+  return before.motion === after.motion &&
+    before.expression === after.expression &&
+    before.expressionWeight === after.expressionWeight &&
+    before.gaze === after.gaze &&
+    before.placeholder === after.placeholder &&
+    before.speaking === after.speaking &&
+    (
+      before.gaze !== "panel" ||
+      before.panelSide === after.panelSide
+    );
 }
 
 export function pointerEasingFactor(delta: number): number {
