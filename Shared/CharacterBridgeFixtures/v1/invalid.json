@@ -1,0 +1,332 @@
+{
+  "commands": [
+    {
+      "name": "unknown operation",
+      "operation": "dance",
+      "payload": { "protocolVersion": 1 }
+    },
+    {
+      "name": "wrong command version",
+      "operation": "dispose",
+      "payload": { "protocolVersion": 2 }
+    },
+    {
+      "name": "unknown configure field",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "female",
+        "reduceMotion": false,
+        "maximumPixelRatio": 1,
+        "debug": true
+      }
+    },
+    {
+      "name": "missing configure field",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "female",
+        "reduceMotion": false
+      }
+    },
+    {
+      "name": "invalid avatar",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "other",
+        "reduceMotion": false,
+        "maximumPixelRatio": 1
+      }
+    },
+    {
+      "name": "invalid reduce motion",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "female",
+        "reduceMotion": 0,
+        "maximumPixelRatio": 1
+      }
+    },
+    {
+      "name": "pixel ratio below bound",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "female",
+        "reduceMotion": false,
+        "maximumPixelRatio": 0.49
+      }
+    },
+    {
+      "name": "pixel ratio above bound",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "male",
+        "reduceMotion": false,
+        "maximumPixelRatio": 1.51
+      }
+    },
+    {
+      "name": "non-numeric pixel ratio",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "female",
+        "reduceMotion": false,
+        "maximumPixelRatio": "NaN"
+      }
+    },
+    {
+      "name": "invalid base",
+      "operation": "setIntent",
+      "payload": {
+        "protocolVersion": 1,
+        "base": "busy",
+        "mood": "focused",
+        "speaking": false,
+        "attention": "none"
+      }
+    },
+    {
+      "name": "invalid mood",
+      "operation": "setIntent",
+      "payload": {
+        "protocolVersion": 1,
+        "base": "ready",
+        "mood": "happy",
+        "speaking": false,
+        "attention": "none"
+      }
+    },
+    {
+      "name": "invalid speaking flag",
+      "operation": "setIntent",
+      "payload": {
+        "protocolVersion": 1,
+        "base": "speaking",
+        "mood": "neutral",
+        "speaking": "yes",
+        "attention": "none"
+      }
+    },
+    {
+      "name": "invalid attention mode",
+      "operation": "setIntent",
+      "payload": {
+        "protocolVersion": 1,
+        "base": "ready",
+        "mood": "neutral",
+        "speaking": false,
+        "attention": "window"
+      }
+    },
+    {
+      "name": "invalid reaction",
+      "operation": "react",
+      "payload": {
+        "protocolVersion": 1,
+        "reaction": "wave",
+        "sequence": 1
+      }
+    },
+    {
+      "name": "zero reaction sequence",
+      "operation": "react",
+      "payload": {
+        "protocolVersion": 1,
+        "reaction": "click",
+        "sequence": 0
+      }
+    },
+    {
+      "name": "fractional reaction sequence",
+      "operation": "react",
+      "payload": {
+        "protocolVersion": 1,
+        "reaction": "pet",
+        "sequence": 1.5
+      }
+    },
+    {
+      "name": "unsafe reaction sequence",
+      "operation": "react",
+      "payload": {
+        "protocolVersion": 1,
+        "reaction": "success",
+        "sequence": 9007199254740992
+      }
+    },
+    {
+      "name": "attention x out of range",
+      "operation": "setAttentionTarget",
+      "payload": {
+        "protocolVersion": 1,
+        "x": -1.01,
+        "y": 0,
+        "active": true
+      }
+    },
+    {
+      "name": "attention y is not numeric",
+      "operation": "setAttentionTarget",
+      "payload": {
+        "protocolVersion": 1,
+        "x": 0,
+        "y": "Infinity",
+        "active": true
+      }
+    },
+    {
+      "name": "visibility is not boolean",
+      "operation": "setVisibility",
+      "payload": {
+        "protocolVersion": 1,
+        "visible": 1
+      }
+    },
+    {
+      "name": "dispose has unknown field",
+      "operation": "dispose",
+      "payload": {
+        "protocolVersion": 1,
+        "reason": "shutdown"
+      }
+    }
+  ],
+  "callbacks": [
+    {
+      "name": "unknown callback",
+      "allowMetrics": false,
+      "payload": { "type": "loaded", "protocolVersion": 1 }
+    },
+    {
+      "name": "wrong callback version",
+      "allowMetrics": false,
+      "payload": {
+        "type": "ready",
+        "protocolVersion": 2,
+        "capabilities": [
+          "configure",
+          "setIntent",
+          "react",
+          "setAttentionTarget",
+          "setVisibility",
+          "dispose"
+        ]
+      }
+    },
+    {
+      "name": "missing ready capability",
+      "allowMetrics": false,
+      "payload": {
+        "type": "ready",
+        "protocolVersion": 1,
+        "capabilities": [
+          "configure",
+          "setIntent",
+          "react",
+          "setAttentionTarget",
+          "setVisibility"
+        ]
+      }
+    },
+    {
+      "name": "duplicate ready capability",
+      "allowMetrics": false,
+      "payload": {
+        "type": "ready",
+        "protocolVersion": 1,
+        "capabilities": [
+          "configure",
+          "setIntent",
+          "react",
+          "setAttentionTarget",
+          "setVisibility",
+          "dispose",
+          "dispose"
+        ]
+      }
+    },
+    {
+      "name": "unknown ready field",
+      "allowMetrics": false,
+      "payload": {
+        "type": "ready",
+        "protocolVersion": 1,
+        "capabilities": [
+          "configure",
+          "setIntent",
+          "react",
+          "setAttentionTarget",
+          "setVisibility",
+          "dispose"
+        ],
+        "avatar": "female"
+      }
+    },
+    {
+      "name": "malformed error",
+      "allowMetrics": false,
+      "payload": {
+        "type": "error",
+        "protocolVersion": 1,
+        "code": 7,
+        "message": "Failed",
+        "recoverable": true
+      }
+    },
+    {
+      "name": "error has unknown field",
+      "allowMetrics": false,
+      "payload": {
+        "type": "error",
+        "protocolVersion": 1,
+        "code": "failed",
+        "message": "Failed",
+        "recoverable": false,
+        "detail": "raw path"
+      }
+    },
+    {
+      "name": "negative metric",
+      "allowMetrics": true,
+      "payload": {
+        "type": "metrics",
+        "protocolVersion": 1,
+        "counters": { "framesRendered": -1 }
+      }
+    },
+    {
+      "name": "fractional metric",
+      "allowMetrics": true,
+      "payload": {
+        "type": "metrics",
+        "protocolVersion": 1,
+        "counters": { "framesRendered": 1.5 }
+      }
+    },
+    {
+      "name": "metric counter is not numeric",
+      "allowMetrics": true,
+      "payload": {
+        "type": "metrics",
+        "protocolVersion": 1,
+        "counters": { "framesRendered": "many" }
+      }
+    },
+    {
+      "name": "metrics have unknown field",
+      "allowMetrics": true,
+      "payload": {
+        "type": "metrics",
+        "protocolVersion": 1,
+        "counters": { "framesRendered": 1 },
+        "memory": 12
+      }
+    }
+  ]
+}

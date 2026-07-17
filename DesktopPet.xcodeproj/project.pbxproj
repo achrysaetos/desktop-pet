@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		F00000000000000000000051 /* CharacterBridgeFixtures in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000050 /* CharacterBridgeFixtures */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		F00000000000000000000021 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -19,6 +23,7 @@
 /* Begin PBXFileReference section */
 		F00000000000000000000002 /* DesktopPet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DesktopPet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000003 /* DesktopPetTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DesktopPetTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000000000000000000050 /* CharacterBridgeFixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CharacterBridgeFixtures; path = Shared/CharacterBridgeFixtures; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -57,6 +62,7 @@
 			children = (
 				F00000000000000000000004 /* DesktopPet */,
 				F00000000000000000000005 /* DesktopPetTests */,
+				F00000000000000000000050 /* CharacterBridgeFixtures */,
 				F00000000000000000000007 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -159,7 +165,7 @@
 
 /* Begin PBXResourcesBuildPhase section */
 		F00000000000000000000013 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		F00000000000000000000016 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		F00000000000000000000016 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F00000000000000000000051 /* CharacterBridgeFixtures in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */

@@ -1,0 +1,121 @@
+{
+  "commands": [
+    {
+      "name": "configure female",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "female",
+        "reduceMotion": false,
+        "maximumPixelRatio": 1.5
+      }
+    },
+    {
+      "name": "configure male reduced motion",
+      "operation": "configure",
+      "payload": {
+        "protocolVersion": 1,
+        "avatar": "male",
+        "reduceMotion": true,
+        "maximumPixelRatio": 0.5
+      }
+    },
+    {
+      "name": "working intent",
+      "operation": "setIntent",
+      "payload": {
+        "protocolVersion": 1,
+        "base": "working",
+        "mood": "focused",
+        "speaking": false,
+        "attention": "controlsPanel"
+      }
+    },
+    {
+      "name": "speaking intent",
+      "operation": "setIntent",
+      "payload": {
+        "protocolVersion": 1,
+        "base": "speaking",
+        "mood": "pleased",
+        "speaking": true,
+        "attention": "speechBubble"
+      }
+    },
+    {
+      "name": "reaction",
+      "operation": "react",
+      "payload": {
+        "protocolVersion": 1,
+        "reaction": "acknowledge",
+        "sequence": 9007199254740991
+      }
+    },
+    {
+      "name": "attention target",
+      "operation": "setAttentionTarget",
+      "payload": {
+        "protocolVersion": 1,
+        "x": -1,
+        "y": 1,
+        "active": true
+      }
+    },
+    {
+      "name": "visibility",
+      "operation": "setVisibility",
+      "payload": {
+        "protocolVersion": 1,
+        "visible": false
+      }
+    },
+    {
+      "name": "dispose",
+      "operation": "dispose",
+      "payload": {
+        "protocolVersion": 1
+      }
+    }
+  ],
+  "callbacks": [
+    {
+      "name": "ready",
+      "allowMetrics": false,
+      "payload": {
+        "type": "ready",
+        "protocolVersion": 1,
+        "capabilities": [
+          "configure",
+          "setIntent",
+          "react",
+          "setAttentionTarget",
+          "setVisibility",
+          "dispose"
+        ]
+      }
+    },
+    {
+      "name": "recoverable error",
+      "allowMetrics": false,
+      "payload": {
+        "type": "error",
+        "protocolVersion": 1,
+        "code": "avatar-load-failed",
+        "message": "The selected avatar could not be prepared.",
+        "recoverable": true
+      }
+    },
+    {
+      "name": "debug metrics",
+      "allowMetrics": true,
+      "payload": {
+        "type": "metrics",
+        "protocolVersion": 1,
+        "counters": {
+          "framesRendered": 120,
+          "contextLosses": 0
+        }
+      }
+    }
+  ]
+}
