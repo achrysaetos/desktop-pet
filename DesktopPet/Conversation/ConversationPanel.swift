@@ -47,10 +47,30 @@ final class ConversationPanel: NSPanel {
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
     static let contentWidth: CGFloat = 300
 
+    private struct SubmissionOperation: Equatable {
+        let generation: UInt64
+        let action: ConversationSurfaceAction
+        let draft: String
+        let taskID: String
+        let attentionRevision: UInt64
+    }
+
+    private final class WeakControllerReference {
+        weak var value: ConversationPanelController?
+
+        init(_ value: ConversationPanelController) {
+            self.value = value
+        }
+    }
+
     private let session: PetSession
     private let model: ConversationSurfaceModel
     private let characterSettings: CharacterSettingsModel
     private let activationHandler: @MainActor () -> Void
+    private let focusAttempt: @MainActor (ConversationPanel, NSTextView) -> Bool
+    private let deferredFocusScheduler: @MainActor (
+        @escaping @MainActor () -> Void
+    ) -> Void
     private let accessibilityObserver: ConversationAccessibilityObserver
     private var hostingController: NSHostingController<ConversationSurfaceView>!
     private weak var editor: NSTextView?
@@ -60,10 +80,16 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var presentedState: ConversationSurfaceState = .hidden
     private var isChangingPresentation = false
     private var refitScheduled = false
+    private var focusGeneration: UInt64 = 0
+    private var submissionGeneration: UInt64 = 0
+    private var activeSubmissionOperation: SubmissionOperation?
+    private var actionTasks: [UUID: Task<Void, Never>] = [:]
     private var disposed = false
 
     private(set) var panel: ConversationPanel
     private(set) var connectorSide: CharacterConversationSide = .above
+    private(set) var presentationTransitionRevision: UInt64 = 0
+    var activeActionTaskCount: Int { actionTasks.count }
 
     init(
         session: PetSession,
@@ -73,12 +99,24 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             AppKitConversationAccessibilityAnnouncer(),
         activationHandler: @escaping @MainActor () -> Void = {
             NSApplication.shared.activate(ignoringOtherApps: true)
+        },
+        focusAttempt: @escaping @MainActor (ConversationPanel, NSTextView) -> Bool = {
+            panel,
+            editor in
+            panel.makeFirstResponder(editor)
+        },
+        deferredFocusScheduler: @escaping @MainActor (
+            @escaping @MainActor () -> Void
+        ) -> Void = { action in
+            DispatchQueue.main.async(execute: action)
         }
     ) {
         self.session = session
         self.model = model
         self.characterSettings = characterSettings
         self.activationHandler = activationHandler
+        self.focusAttempt = focusAttempt
+        self.deferredFocusScheduler = deferredFocusScheduler
         accessibilityObserver = ConversationAccessibilityObserver(
             model: model,
             announcer: announcer
@@ -105,6 +143,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     func activateFromCharacter() {
         guard !disposed else { return }
+        invalidateSubmissionOperation()
         activationHandler()
         model.activate()
         if model.surfaceState == .composing {
@@ -122,53 +161,157 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     func collapseComposition() {
-        guard !disposed else { return }
+        guard !disposed, !isChangingPresentation else { return }
+        isChangingPresentation = true
+        defer { isChangingPresentation = false }
+        invalidateSubmissionOperation()
+        invalidatePendingFocus()
         panel.orderOut(nil)
+        panel.makeFirstResponder(nil)
         model.collapse()
-        applySurfaceState(model.surfaceState)
+        transitionSurface(to: model.surfaceState, alreadyDeactivated: true)
     }
 
     func submitComposition() async {
+        guard let operation = beginSubmissionOperation() else { return }
+        await Self.perform(operation.action, on: session)
+        guard !Task.isCancelled else {
+            finishCancelledOperation(operation)
+            return
+        }
+        completeSubmissionOperation(operation)
+    }
+
+    func submitFromSurface() {
+        guard let operation = beginSubmissionOperation() else { return }
+        let taskID = UUID()
+        let session = session
+        let controller = WeakControllerReference(self)
+        actionTasks[taskID] = Self.makeSubmissionTask(
+            controller: controller,
+            session: session,
+            operation: operation,
+            taskID: taskID
+        )
+    }
+
+    func stopComposition() async {
+        guard !disposed else { return }
+        invalidateSubmissionOperation()
+        await session.stop()
+    }
+
+    func stopFromSurface() {
+        guard !disposed else { return }
+        invalidateSubmissionOperation()
+        let taskID = UUID()
+        let session = session
+        let controller = WeakControllerReference(self)
+        actionTasks[taskID] = Self.makeStopTask(
+            controller: controller,
+            session: session,
+            taskID: taskID
+        )
+    }
+
+    private static func makeSubmissionTask(
+        controller: WeakControllerReference,
+        session: PetSession,
+        operation: SubmissionOperation,
+        taskID: UUID
+    ) -> Task<Void, Never> {
+        Task { @MainActor [controller, session] in
+            await perform(operation.action, on: session)
+            guard !Task.isCancelled else { return }
+            controller.value?.completeSubmissionOperation(operation)
+            controller.value?.actionTasks[taskID] = nil
+        }
+    }
+
+    private static func makeStopTask(
+        controller: WeakControllerReference,
+        session: PetSession,
+        taskID: UUID
+    ) -> Task<Void, Never> {
+        Task { @MainActor [controller, session] in
+            await session.stop()
+            guard !Task.isCancelled else { return }
+            controller.value?.actionTasks[taskID] = nil
+        }
+    }
+
+    private func beginSubmissionOperation() -> SubmissionOperation? {
         guard
             !disposed,
             let action = model.eligibleAction,
-            !session.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return }
-        let attentionRevision = model.attentionRevision
+            let taskID = session.presentationState.taskID
+        else { return nil }
+        let draft = session.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !draft.isEmpty else { return nil }
+        invalidateSubmissionOperation()
+        submissionGeneration &+= 1
+        let operation = SubmissionOperation(
+            generation: submissionGeneration,
+            action: action,
+            draft: draft,
+            taskID: taskID,
+            attentionRevision: model.attentionRevision
+        )
+        activeSubmissionOperation = operation
         model.beginSubmission()
-        applySurfaceState(.passive)
+        return operation
+    }
 
+    private static func perform(
+        _ action: ConversationSurfaceAction,
+        on session: PetSession
+    ) async {
         switch action {
         case .send:
             await session.send()
         case .steer:
             await session.steer()
         }
+    }
 
+    private func completeSubmissionOperation(_ operation: SubmissionOperation) {
+        guard activeSubmissionOperation == operation else { return }
+        activeSubmissionOperation = nil
         guard
             !disposed,
-            !session.composerText.isEmpty,
-            model.eligibleAction != nil,
-            model.attentionRevision == attentionRevision
+            session.presentationState.taskID == operation.taskID,
+            model.attentionRevision == operation.attentionRevision,
+            model.eligibleAction == operation.action,
+            session.lastError != nil,
+            session.composerText == operation.draft
         else { return }
         model.activate()
         presentComposingAndFocus()
     }
 
-    func stopComposition() async {
-        guard !disposed else { return }
-        await session.stop()
+    private func finishCancelledOperation(_ operation: SubmissionOperation) {
+        guard activeSubmissionOperation == operation else { return }
+        activeSubmissionOperation = nil
     }
 
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        invalidateSubmissionOperation()
+        invalidatePendingFocus()
+        let tasks = actionTasks.values
+        actionTasks.removeAll()
+        tasks.forEach { $0.cancel() }
         cancellables.removeAll()
         accessibilityObserver.dispose()
         model.dispose()
         panel.delegate = nil
         panel.orderOut(nil)
+        panel.makeFirstResponder(nil)
         editor = nil
+        panel.contentViewController = nil
+        hostingController = nil
+        panel.close()
     }
 
     private func configurePanel() {
@@ -181,6 +324,13 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             .dropFirst()
             .sink { [weak self] state in
                 self?.applySurfaceState(state)
+            }
+            .store(in: &cancellables)
+
+        session.$presentationState
+            .dropFirst()
+            .sink { [weak self] presentation in
+                self?.invalidateSubmissionIfNeeded(for: presentation)
             }
             .store(in: &cancellables)
 
@@ -217,18 +367,26 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard !disposed, !isChangingPresentation else { return }
         isChangingPresentation = true
         defer { isChangingPresentation = false }
+        transitionSurface(to: state, alreadyDeactivated: false)
+    }
+
+    private func transitionSurface(
+        to state: ConversationSurfaceState,
+        alreadyDeactivated: Bool
+    ) {
+        presentationTransitionRevision &+= 1
         let previous = presentedState
         presentedState = state
 
         switch state {
         case .hidden:
-            panel.orderOut(nil)
-            panel.makeFirstResponder(nil)
+            if !alreadyDeactivated {
+                deactivatePanel(orderOut: true)
+            }
             panel.ignoresMouseEvents = true
         case .passive:
-            if previous == .composing || panel.isKeyWindow {
-                panel.orderOut(nil)
-                panel.makeFirstResponder(nil)
+            if !alreadyDeactivated {
+                deactivatePanel(orderOut: previous == .composing || panel.isKeyWindow)
             }
             panel.ignoresMouseEvents = true
             refitAndReanchor()
@@ -240,6 +398,40 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         }
     }
 
+    private func deactivatePanel(orderOut: Bool) {
+        invalidatePendingFocus()
+        if orderOut {
+            panel.orderOut(nil)
+        }
+        panel.makeFirstResponder(nil)
+    }
+
+    private func invalidateSubmissionIfNeeded(
+        for presentation: PetPresentationState
+    ) {
+        guard let operation = activeSubmissionOperation else { return }
+        guard
+            presentation.taskID != operation.taskID
+                || Self.hasAttentionBarrier(presentation)
+        else { return }
+        invalidateSubmissionOperation()
+    }
+
+    private func invalidateSubmissionOperation() {
+        submissionGeneration &+= 1
+        activeSubmissionOperation = nil
+    }
+
+    private static func hasAttentionBarrier(_ presentation: PetPresentationState) -> Bool {
+        if !presentation.pendingAttentionRequests.isEmpty { return true }
+        switch presentation.health {
+        case .needsApproval, .needsInput, .needsAttention:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func presentComposingAndFocus() {
         guard !disposed else { return }
         presentedState = .composing
@@ -247,17 +439,34 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         refitAndReanchor()
         hostingController.view.layoutSubtreeIfNeeded()
         panel.makeKeyAndOrderFront(nil)
-        focusEditor()
+        requestEditorFocus()
     }
 
-    private func focusEditor() {
-        if let editor = editor ?? findEditor(in: hostingController.view) {
-            self.editor = editor
-            if panel.makeFirstResponder(editor) {
-                return
-            }
+    private func requestEditorFocus() {
+        focusGeneration &+= 1
+        let generation = focusGeneration
+        if focusEditor(generation: generation) { return }
+        deferredFocusScheduler { [weak self] in
+            self?.focusEditor(generation: generation)
         }
-        scheduleRefit(focusWhenReady: true)
+    }
+
+    @discardableResult
+    private func focusEditor(generation: UInt64) -> Bool {
+        guard
+            !disposed,
+            generation == focusGeneration,
+            model.surfaceState == .composing,
+            panel.isVisible,
+            panel.isKeyWindow,
+            let editor = editor ?? findEditor(in: hostingController.view)
+        else { return false }
+        self.editor = editor
+        return focusAttempt(panel, editor)
+    }
+
+    private func invalidatePendingFocus() {
+        focusGeneration &+= 1
     }
 
     private func findEditor(in view: NSView) -> NSTextView? {
@@ -272,29 +481,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         return nil
     }
 
-    private func scheduleRefit(focusWhenReady: Bool = false) {
+    private func scheduleRefit() {
         guard !disposed else { return }
-        if
-            focusWhenReady,
-            let editor = editor ?? findEditor(in: hostingController.view)
-        {
-            self.editor = editor
-            panel.makeFirstResponder(editor)
-            return
-        }
         guard !refitScheduled else { return }
         refitScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.disposed else { return }
             self.refitScheduled = false
             self.refitAndReanchor()
-            if
-                focusWhenReady,
-                let editor = self.editor ?? self.findEditor(in: self.hostingController.view)
-            {
-                self.editor = editor
-                self.panel.makeFirstResponder(editor)
-            }
         }
     }
 
@@ -308,8 +502,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 characterFrame: characterFrame,
                 visibleFrame: visibleFrame
             )
+            let shouldRefocus = placement.side != connectorSide
+                && model.surfaceState == .composing
+                && panel.isVisible
+                && panel.isKeyWindow
             if placement.side != connectorSide {
+                invalidatePendingFocus()
                 connectorSide = placement.side
+                editor = nil
                 hostingController.rootView = makeRootView()
                 hostingController.view.layoutSubtreeIfNeeded()
                 size = fittingSize()
@@ -320,6 +520,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 visibleFrame: visibleFrame
             )
             panel.setFrame(resolved.frame, display: panel.isVisible)
+            if shouldRefocus {
+                requestEditorFocus()
+            }
             return
         }
         panel.setContentSize(size)
@@ -342,12 +545,10 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             characterSettings: characterSettings,
             side: connectorSide,
             onSubmit: { [weak self] in
-                guard let self else { return }
-                Task { @MainActor in await self.submitComposition() }
+                self?.submitFromSurface()
             },
             onStop: { [weak self] in
-                guard let self else { return }
-                Task { @MainActor in await self.stopComposition() }
+                self?.stopFromSurface()
             },
             onCollapse: { [weak self] in
                 self?.collapseComposition()

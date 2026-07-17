@@ -36,6 +36,191 @@ final class ConversationSubmissionTests: XCTestCase {
         XCTAssertEqual(context.session.composerText, "Keep while stopping")
     }
 
+    func testSuccessfulSendWithIndependentlyRestoredSameDraftStaysCollapsed() async {
+        let gate = ConversationSubmissionGate()
+        let service = ConversationCodexService(startGate: gate)
+        let context = await makeConnectedController(service: service)
+        defer { context.controller.dispose() }
+        context.session.composerText = "Same text"
+        context.controller.activateFromCharacter()
+
+        let submission = Task { @MainActor in
+            await context.controller.submitComposition()
+        }
+        await gate.waitUntilEntered()
+        context.session.composerText = "Same text"
+        await gate.open()
+        await submission.value
+
+        XCTAssertEqual(context.session.composerText, "Same text")
+        XCTAssertEqual(context.model.surfaceState, .passive)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+    }
+
+    func testOldTaskCompletionCannotReopenDraftOnReplacementTask() async {
+        let gate = ConversationSubmissionGate()
+        let service = ConversationCodexService(failStart: true, startGate: gate)
+        let context = await makeConnectedController(service: service)
+        defer { context.controller.dispose() }
+        context.session.composerText = "Old task draft"
+        context.controller.activateFromCharacter()
+
+        let submission = Task { @MainActor in
+            await context.controller.submitComposition()
+        }
+        await gate.waitUntilEntered()
+        context.session.receive(.disconnected("Task changed"))
+        await service.setTaskID("replacement-task")
+        await context.session.reconnect()
+        context.session.composerText = "Old task draft"
+        await gate.open()
+        await submission.value
+
+        XCTAssertEqual(context.session.presentationState.taskID, "replacement-task")
+        XCTAssertEqual(context.session.composerText, "Old task draft")
+        XCTAssertNotEqual(context.model.surfaceState, .composing)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+    }
+
+    func testNewerCollapseActionPreventsFailedSubmissionRefocus() async {
+        let gate = ConversationSubmissionGate()
+        let service = ConversationCodexService(failStart: true, startGate: gate)
+        let context = await makeConnectedController(service: service)
+        defer { context.controller.dispose() }
+        context.session.composerText = "Dismiss this failure"
+        context.controller.activateFromCharacter()
+
+        let submission = Task { @MainActor in
+            await context.controller.submitComposition()
+        }
+        await gate.waitUntilEntered()
+        context.controller.collapseComposition()
+        await gate.open()
+        await submission.value
+
+        XCTAssertFalse(context.session.composerText.isEmpty)
+        XCTAssertNotEqual(context.model.surfaceState, .composing)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+    }
+
+    func testDisposalDuringFailedSubmissionCannotReopenOrRefocus() async {
+        let gate = ConversationSubmissionGate()
+        let service = ConversationCodexService(failStart: true, startGate: gate)
+        let context = await makeConnectedController(service: service)
+        context.session.composerText = "Dispose this failure"
+        context.controller.activateFromCharacter()
+
+        let submission = Task { @MainActor in
+            await context.controller.submitComposition()
+        }
+        await gate.waitUntilEntered()
+        context.controller.dispose()
+        await gate.open()
+        await submission.value
+
+        XCTAssertEqual(context.session.composerText, "Dispose this failure")
+        XCTAssertFalse(context.controller.panel.isVisible)
+        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
+    }
+
+    func testDisposeCancelsSurfaceSubmissionTaskAndReleasesController() async {
+        let gate = ConversationSubmissionGate()
+        let service = ConversationCodexService(failStart: true, startGate: gate)
+        let store = SubmissionPetPreferencesStore(
+            PetPreferences(selectedFolderPath: NSTemporaryDirectory())
+        )
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store
+        )
+        await session.connect()
+        let surface = makeSurfaceSubmissionController(session: session)
+        startSurfaceSubmission(surface.controller, session: session)
+        await gate.waitUntilEntered()
+
+        autoreleasepool {
+            disposeSurfaceSubmissionController(surface.controller)
+        }
+
+        XCTAssertNil(surface.reference.value)
+        await gate.open()
+        await service.waitUntilStartFinished()
+        let cancellationObserved = await service.startCancellationObserved
+        XCTAssertTrue(cancellationObserved)
+        XCTAssertNotEqual(surface.model.surfaceState, .composing)
+    }
+
+    func testDisposedControllerReleasesWithoutSurfaceTask() {
+        weak var releasedController: ConversationPanelController?
+        autoreleasepool {
+            let session = PetSession(
+                serviceFactory: { ConversationCodexService() },
+                preferencesStore: SubmissionPetPreferencesStore(PetPreferences())
+            )
+            let model = ConversationSurfaceModel(session: session)
+            let controller = ConversationPanelController(
+                session: session,
+                model: model,
+                characterSettings: CharacterSettingsModel(),
+                announcer: SubmissionNoopAnnouncer(),
+                activationHandler: {}
+            )
+            releasedController = controller
+            controller.dispose()
+        }
+
+        XCTAssertNil(releasedController)
+    }
+
+    private func makeSurfaceSubmissionController(
+        session: PetSession
+    ) -> (
+        controller: ConversationPanelControllerOwner,
+        reference: WeakConversationPanelControllerReference,
+        model: ConversationSurfaceModel
+    ) {
+        autoreleasepool {
+            let model = ConversationSurfaceModel(session: session)
+            let controller = ConversationPanelController(
+                session: session,
+                model: model,
+                characterSettings: CharacterSettingsModel(),
+                announcer: SubmissionNoopAnnouncer(),
+                activationHandler: {}
+            )
+            let reference = WeakConversationPanelControllerReference(controller)
+            return (ConversationPanelControllerOwner(controller), reference, model)
+        }
+    }
+
+    private func startSurfaceSubmission(
+        _ owner: ConversationPanelControllerOwner,
+        session: PetSession
+    ) {
+        guard let controller = owner.value else {
+            XCTFail("Expected a conversation panel controller")
+            return
+        }
+        session.composerText = "Cancel this surface task"
+        controller.activateFromCharacter()
+        controller.submitFromSurface()
+    }
+
+    private func disposeSurfaceSubmissionController(
+        _ owner: ConversationPanelControllerOwner
+    ) {
+        guard let controller = owner.value else {
+            XCTFail("Expected a conversation panel controller")
+            return
+        }
+        let countBeforeDisposal = controller.activeActionTaskCount
+        controller.dispose()
+        let countAfterDisposal = controller.activeActionTaskCount
+        owner.value = nil
+        XCTAssertEqual(countBeforeDisposal, 1)
+        XCTAssertEqual(countAfterDisposal, 0)
+    }
+
     func testFailedSendRestoresDraftReopensAndRefocuses() async {
         let service = ConversationCodexService(failStart: true)
         let context = await makeConnectedController(service: service)
@@ -180,6 +365,10 @@ private actor ConversationCodexService: CodexServing {
     private let failStart: Bool
     private let failSteer: Bool
     private let startGate: ConversationSubmissionGate?
+    private var taskID = "task"
+    private var startFinished = false
+    private var startFinishContinuations: [CheckedContinuation<Void, Never>] = []
+    private(set) var startCancellationObserved = false
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private(set) var sentTexts: [String] = []
     private(set) var steeredTexts: [String] = []
@@ -212,7 +401,7 @@ private actor ConversationCodexService: CodexServing {
 
     func startThread(cwd: String) async throws -> ThreadInfo {
         ThreadInfo(
-            id: "task",
+            id: taskID,
             name: "Task",
             preview: "Preview",
             cwd: cwd,
@@ -236,8 +425,18 @@ private actor ConversationCodexService: CodexServing {
         text: String,
         overrides: TurnOverrides
     ) async throws -> TurnInfo {
+        defer {
+            startFinished = true
+            let continuations = startFinishContinuations
+            startFinishContinuations.removeAll()
+            continuations.forEach { $0.resume() }
+        }
         sentTexts.append(text)
         if let startGate { await startGate.wait() }
+        if Task.isCancelled {
+            startCancellationObserved = true
+            throw CancellationError()
+        }
         if failStart { throw ConversationSubmissionError.start }
         return TurnInfo(id: "turn")
     }
@@ -268,6 +467,33 @@ private actor ConversationCodexService: CodexServing {
                 )
             )
         )
+    }
+
+    func setTaskID(_ taskID: String) {
+        self.taskID = taskID
+    }
+
+    func waitUntilStartFinished() async {
+        guard !startFinished else { return }
+        await withCheckedContinuation { startFinishContinuations.append($0) }
+    }
+}
+
+@MainActor
+private final class WeakConversationPanelControllerReference {
+    weak var value: ConversationPanelController?
+
+    init(_ value: ConversationPanelController) {
+        self.value = value
+    }
+}
+
+@MainActor
+private final class ConversationPanelControllerOwner {
+    var value: ConversationPanelController?
+
+    init(_ value: ConversationPanelController) {
+        self.value = value
     }
 }
 

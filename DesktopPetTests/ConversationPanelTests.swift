@@ -76,6 +76,144 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
+    func testDeferredFocusCannotRestoreEditorAfterCollapse() {
+        let deferred = PanelDeferredActionQueue()
+        var rejectNextFocus = true
+        let context = makeController(
+            focusAttempt: { panel, editor in
+                if rejectNextFocus {
+                    rejectNextFocus = false
+                    return false
+                }
+                return panel.makeFirstResponder(editor)
+            },
+            deferredFocusScheduler: deferred.schedule
+        )
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+
+        context.controller.activateFromCharacter()
+        XCTAssertEqual(deferred.count, 1)
+        context.controller.collapseComposition()
+        deferred.runAll()
+
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
+        XCTAssertNotEqual(context.model.surfaceState, .composing)
+    }
+
+    func testDeferredFocusCannotRestoreEditorAfterAttentionCollapse() {
+        let deferred = PanelDeferredActionQueue()
+        var rejectNextFocus = true
+        let context = makeController(
+            focusAttempt: { panel, editor in
+                if rejectNextFocus {
+                    rejectNextFocus = false
+                    return false
+                }
+                return panel.makeFirstResponder(editor)
+            },
+            deferredFocusScheduler: deferred.schedule
+        )
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+        context.controller.activateFromCharacter()
+        XCTAssertEqual(deferred.count, 1)
+
+        context.model.update(
+            presentation: panelPresentation(
+                health: .needsApproval,
+                requests: [
+                    PetPresentationRequest(id: .integer(1), kind: .commandApproval),
+                ]
+            ),
+            isSubmittingInput: false
+        )
+        deferred.runAll()
+
+        XCTAssertEqual(context.model.surfaceState, .passive)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
+    }
+
+    func testConnectorSideFlipWhileComposingRefocusesReplacementEditor() {
+        let deferred = PanelDeferredActionQueue()
+        var rejectNextFocus = false
+        let context = makeController(
+            focusAttempt: { panel, editor in
+                if rejectNextFocus {
+                    rejectNextFocus = false
+                    return false
+                }
+                return panel.makeFirstResponder(editor)
+            },
+            deferredFocusScheduler: deferred.schedule
+        )
+        defer { context.controller.dispose() }
+        let visible = NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: visible
+        )
+        context.controller.activateFromCharacter()
+        let originalEditor = context.controller.panel.firstResponder as? NSTextView
+        XCTAssertNotNil(originalEditor)
+
+        rejectNextFocus = true
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 700, width: 220, height: 180),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(context.controller.connectorSide, .below)
+        XCTAssertEqual(deferred.count, 1)
+        deferred.runAll()
+
+        let replacementEditor = context.controller.panel.firstResponder as? NSTextView
+        XCTAssertNotNil(replacementEditor)
+        XCTAssertFalse(replacementEditor === originalEditor)
+    }
+
+    func testConnectorSideFlipDeferredFocusCannotWinAfterCollapse() {
+        let deferred = PanelDeferredActionQueue()
+        var rejectNextFocus = false
+        let context = makeController(
+            focusAttempt: { panel, editor in
+                if rejectNextFocus {
+                    rejectNextFocus = false
+                    return false
+                }
+                return panel.makeFirstResponder(editor)
+            },
+            deferredFocusScheduler: deferred.schedule
+        )
+        defer { context.controller.dispose() }
+        let visible = NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: visible
+        )
+        context.controller.activateFromCharacter()
+
+        rejectNextFocus = true
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 700, width: 220, height: 180),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(deferred.count, 1)
+        context.controller.collapseComposition()
+        deferred.runAll()
+
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+        XCTAssertFalse(context.controller.panel.firstResponder is NSTextView)
+        XCTAssertNotEqual(context.model.surfaceState, .composing)
+    }
+
     func testEscapeAndResignKeyCollapseAfterOrderingOutAndPreserveDraft() {
         let context = makeController()
         defer { context.controller.dispose() }
@@ -105,6 +243,22 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(context.model.surfaceState, .passive)
         XCTAssertTrue(context.controller.panel.isVisible)
         XCTAssertTrue(context.controller.panel.ignoresMouseEvents)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+    }
+
+    func testCollapsePerformsOneReentrancyGuardedPresentationChange() {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+        context.controller.activateFromCharacter()
+        let revision = context.controller.presentationTransitionRevision
+
+        context.controller.collapseComposition()
+
+        XCTAssertEqual(context.controller.presentationTransitionRevision, revision + 1)
         XCTAssertFalse(context.controller.panel.isKeyWindow)
     }
 
@@ -161,7 +315,17 @@ final class ConversationPanelTests: XCTestCase {
     }
 
     private func makeController(
-        activationHandler: @escaping @MainActor () -> Void = {}
+        activationHandler: @escaping @MainActor () -> Void = {},
+        focusAttempt: @escaping @MainActor (ConversationPanel, NSTextView) -> Bool = {
+            panel,
+            editor in
+            panel.makeFirstResponder(editor)
+        },
+        deferredFocusScheduler: @escaping @MainActor (
+            @escaping @MainActor () -> Void
+        ) -> Void = { action in
+            DispatchQueue.main.async(execute: action)
+        }
     ) -> (
         controller: ConversationPanelController,
         model: ConversationSurfaceModel,
@@ -182,7 +346,9 @@ final class ConversationPanelTests: XCTestCase {
             model: model,
             characterSettings: CharacterSettingsModel(),
             announcer: PanelNoopAnnouncer(),
-            activationHandler: activationHandler
+            activationHandler: activationHandler,
+            focusAttempt: focusAttempt,
+            deferredFocusScheduler: deferredFocusScheduler
         )
         return (controller, model, session)
     }
@@ -191,6 +357,23 @@ final class ConversationPanelTests: XCTestCase {
         await Task.yield()
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor
+private final class PanelDeferredActionQueue {
+    private var actions: [@MainActor () -> Void] = []
+
+    var count: Int { actions.count }
+
+    func schedule(_ action: @escaping @MainActor () -> Void) {
+        actions.append(action)
+    }
+
+    func runAll() {
+        let pending = actions
+        actions.removeAll()
+        pending.forEach { $0() }
     }
 }
 
