@@ -73,13 +73,22 @@ struct CharacterNavigationSource: Equatable, Sendable {
 }
 
 enum CharacterBridgeResult {
-    static let timeoutMarker = "commandTimedOut"
-
     static func outcome(_ result: Any?) -> CharacterBridgeOutcome {
-        if let value = result as? String, value == timeoutMarker {
+        guard
+            let envelope = result as? [String: Any],
+            let kind = envelope["kind"] as? String
+        else { return .rejected }
+
+        if kind == "timeout" {
+            guard envelope.count == 1 else { return .rejected }
             return .timedOut
         }
-        return isAccepted(result) ? .accepted : .rejected
+        guard
+            kind == "value",
+            envelope.count == 2,
+            let value = envelope["value"]
+        else { return .rejected }
+        return isAccepted(value) ? .accepted : .rejected
     }
 
     static func isAccepted(_ result: Any?) -> Bool {
@@ -145,10 +154,12 @@ struct CharacterBridgeInvocation {
         let timeoutID;
         try {
           return await Promise.race([
-            Promise.resolve().then(() => \(call)),
+            Promise.resolve()
+              .then(() => \(call))
+              .then((value) => ({ kind: "value", value })),
             new Promise((resolve) => {
               timeoutID = setTimeout(
-                () => resolve("\(CharacterBridgeResult.timeoutMarker)"),
+                () => resolve({ kind: "timeout" }),
                 timeoutMilliseconds
               );
             })

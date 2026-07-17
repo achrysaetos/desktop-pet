@@ -60,6 +60,8 @@ final class CharacterWebViewHostTests: XCTestCase {
         ))
         for invocation in [snapshotInvocation, eventInvocation, pointerInvocation] {
             XCTAssertTrue(invocation.body.contains("return await Promise.race"))
+            XCTAssertTrue(invocation.body.contains(#"{ kind: "value", value }"#))
+            XCTAssertTrue(invocation.body.contains(#"{ kind: "timeout" }"#))
             XCTAssertTrue(invocation.body.contains("clearTimeout(timeoutID)"))
             XCTAssertEqual(invocation.arguments["timeoutMilliseconds"] as? Int, 1_234)
         }
@@ -154,18 +156,49 @@ final class CharacterWebViewHostTests: XCTestCase {
         host.dispose()
     }
 
-    func testBridgeAcceptsOnlyLiteralBooleanTrue() {
+    func testBridgeResultDecodingRequiresExactTaggedEnvelope() {
         XCTAssertTrue(CharacterBridgeResult.isAccepted(true))
         XCTAssertFalse(CharacterBridgeResult.isAccepted(false))
         XCTAssertFalse(CharacterBridgeResult.isAccepted("true"))
         XCTAssertFalse(CharacterBridgeResult.isAccepted(1))
         XCTAssertFalse(CharacterBridgeResult.isAccepted(nil))
-        XCTAssertEqual(CharacterBridgeResult.outcome(true), .accepted)
-        XCTAssertEqual(CharacterBridgeResult.outcome(false), .rejected)
+
         XCTAssertEqual(
-            CharacterBridgeResult.outcome(CharacterBridgeResult.timeoutMarker),
+            CharacterBridgeResult.outcome(["kind": "value", "value": true]),
+            .accepted
+        )
+        XCTAssertEqual(
+            CharacterBridgeResult.outcome(["kind": "value", "value": false]),
+            .rejected
+        )
+        XCTAssertEqual(
+            CharacterBridgeResult.outcome(
+                ["kind": "value", "value": "commandTimedOut"]
+            ),
+            .rejected
+        )
+        XCTAssertEqual(
+            CharacterBridgeResult.outcome(["kind": "timeout"]),
             .timedOut
         )
+        XCTAssertEqual(CharacterBridgeResult.outcome(true), .rejected)
+        XCTAssertEqual(CharacterBridgeResult.outcome("commandTimedOut"), .rejected)
+        XCTAssertEqual(CharacterBridgeResult.outcome(["kind": "value"]), .rejected)
+        XCTAssertEqual(
+            CharacterBridgeResult.outcome(
+                ["kind": "value", "value": true, "extra": false]
+            ),
+            .rejected
+        )
+        XCTAssertEqual(
+            CharacterBridgeResult.outcome(["kind": "timeout", "value": true]),
+            .rejected
+        )
+        XCTAssertEqual(CharacterBridgeResult.outcome(["kind": "future"]), .rejected)
+        XCTAssertEqual(CharacterBridgeResult.outcome(["kind": 1]), .rejected)
+        XCTAssertEqual(CharacterBridgeResult.outcome(["value": true]), .rejected)
+        XCTAssertEqual(CharacterBridgeResult.outcome([true]), .rejected)
+        XCTAssertEqual(CharacterBridgeResult.outcome(nil), .rejected)
     }
 
     func testContextLossStaysLoadingUntilRestoredSnapshotSynchronizes() async throws {
@@ -271,6 +304,26 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertTrue(host.webView === replacementWebView)
         XCTAssertEqual(host.status, .loading)
         XCTAssertFalse(host.hasPendingBridgeTask)
+    }
+
+    func testRendererReturningTimeoutMarkerIsRejectedAndResyncedInSameDocument()
+        async throws
+    {
+        let fixture = try makeBridgeFixture(snapshotReturnsTimeoutMarkerOnce: true)
+        defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
+        let host = fixture.host
+        defer { host.dispose() }
+        let pageLoaded = await waitUntilPageLoaded(in: host)
+        XCTAssertTrue(pageLoaded)
+        let originalWebView = host.webView
+        host.replaceSnapshot(snapshot(revision: 55))
+        host.handleTrustedRendererMessage(.ready(runtimeID: "runtime-marker-collision"))
+
+        let becameReady = await waitUntil { host.status == .ready }
+        XCTAssertTrue(becameReady)
+        XCTAssertTrue(host.webView === originalWebView)
+        let callCount = await snapshotCallCount(in: host)
+        XCTAssertEqual(callCount, 2)
     }
 
     func testContextLossBarrierTimeoutReplacesBeforeRestoredSnapshotCanOverlap()
@@ -409,13 +462,19 @@ final class CharacterWebViewHostTests: XCTestCase {
         disposeNeverResolves: Bool = false,
         snapshotNeverResolves: Bool = false,
         snapshotControlled: Bool = false,
+        snapshotReturnsTimeoutMarkerOnce: Bool = false,
         commandTimeoutMilliseconds: Int = 5_000
     ) throws -> (host: CharacterWebViewHost, pageURL: URL) {
         let disposeBody = disposeNeverResolves
             ? "return new Promise(() => {});"
             : "return true;"
         let snapshotBody: String
-        if snapshotControlled {
+        if snapshotReturnsTimeoutMarkerOnce {
+            snapshotBody = """
+            snapshotCallCount += 1;
+            return snapshotCallCount === 1 ? "commandTimedOut" : true;
+            """
+        } else if snapshotControlled {
             snapshotBody = "return new Promise((resolve) => snapshotResolvers.push(resolve));"
         } else if snapshotNeverResolves {
             snapshotBody = "return new Promise(() => {});"
@@ -425,6 +484,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         let html = """
         <html><body><script>
         globalThis.snapshotResolvers = [];
+        globalThis.snapshotCallCount = 0;
         globalThis.desktopPetCharacter = {
           setSnapshot: async () => { \(snapshotBody) },
           setPointer: async () => true,
@@ -452,6 +512,16 @@ final class CharacterWebViewHostTests: XCTestCase {
 
     private func snapshotResolverCount(in host: CharacterWebViewHost) async -> Int? {
         await snapshotResolverCount(in: host.webView)
+    }
+
+    private func snapshotCallCount(in host: CharacterWebViewHost) async -> Int? {
+        let result = try? await host.webView.callAsyncJavaScript(
+            "return globalThis.snapshotCallCount;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        return (result as? NSNumber)?.intValue
     }
 
     private func snapshotResolverCount(in webView: WKWebView) async -> Int? {
