@@ -177,7 +177,12 @@ export class BehaviorDirector {
   }
 
   private applySnapshot(snapshot: CharacterSnapshot): void {
-    const pending = this.cancelActiveReaction();
+    const pending = this.snapshot !== null && reactionInvalidatedBy(
+      this.snapshot,
+      snapshot,
+    )
+      ? this.cancelActiveReaction()
+      : null;
     this.snapshot = snapshot;
     const persistent = persistentBehavior(snapshot);
     this.allowsProceduralGaze = persistent.gaze === "ambient";
@@ -225,6 +230,28 @@ export class BehaviorDirector {
       }
     });
   }
+}
+
+function reactionInvalidatedBy(
+  previous: CharacterSnapshot,
+  next: CharacterSnapshot,
+): boolean {
+  if (
+    previous.avatar !== next.avatar ||
+    previous.reducedMotion !== next.reducedMotion
+  ) {
+    return true;
+  }
+
+  const before = persistentBehavior(previous);
+  const after = persistentBehavior(next);
+  return before.motion !== after.motion ||
+    before.expression !== after.expression ||
+    before.expressionWeight !== after.expressionWeight ||
+    before.gaze !== after.gaze ||
+    before.placeholder !== after.placeholder ||
+    before.speaking !== after.speaking ||
+    before.panelSide !== after.panelSide;
 }
 
 export function pointerEasingFactor(delta: number): number {

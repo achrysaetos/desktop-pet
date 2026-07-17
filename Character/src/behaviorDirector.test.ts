@@ -93,6 +93,39 @@ describe("BehaviorDirector", () => {
     expect(harness.director.hasActiveReaction).toBe(false);
   });
 
+  it("preserves active and pending reactions across renderer-only snapshot changes", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
+
+    expect(
+      harness.director.setSnapshot(makeSnapshot(2n, {
+        renderPolicy: "idle",
+        scale: "large",
+      })),
+    ).toBe(true);
+
+    expect(harness.cancelReaction).not.toHaveBeenCalled();
+    expect(harness.director.hasActiveReaction).toBe(true);
+    harness.complete(0);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "nod",
+      "head_shake",
+    ]);
+  });
+
+  it("cancels a reaction when persistent behavior changes", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+
+    harness.director.setSnapshot(makeSnapshot(2n, { mode: "needsInput" }));
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.director.hasActiveReaction).toBe(false);
+  });
+
   it("rejects duplicate and stale event sequences", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
