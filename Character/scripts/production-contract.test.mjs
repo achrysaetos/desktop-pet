@@ -26,6 +26,7 @@ describe("production character build contract", () => {
 
   it("exposes only the four-method desktopPetCharacter API and strict native envelopes", async () => {
     const source = await readFile(new URL("src/production.ts", root), "utf8");
+    const runtimeSource = await readFile(new URL("src/characterRuntime.ts", root), "utf8");
     expect(source).toContain("globalThis.desktopPetCharacter =");
     expect(source).toContain("setSnapshot:");
     expect(source).toContain("dispatchEvent:");
@@ -37,6 +38,10 @@ describe("production character build contract", () => {
     expect(source).toContain('kind: "contextLost"');
     expect(source).toContain('kind: "contextRestored"');
     expect(source).toContain('kind: "reactionCompleted"');
+    expect(source.indexOf("globalThis.desktopPetCharacter =")).toBeLessThan(
+      source.lastIndexOf('postNative({ kind: "ready"'),
+    );
+    expect(runtimeSource).not.toContain('nativeNotify("ready")');
   });
 
   it("provides native-loaded Vite scripts and the offline Xcode builder", async () => {

@@ -90,7 +90,6 @@ export class ProductionCharacterRuntime {
   private playbackReady = false;
   private currentAvatar: CharacterAvatar | null = null;
   private hydrated = false;
-  private readyNotified = false;
   private replayRevision: bigint | null = null;
   private suppressResumeReset = false;
   private disposed = false;
@@ -185,10 +184,6 @@ export class ProductionCharacterRuntime {
     this.pendingEvent = null;
     if (pending !== null) {
       this.options.director.dispatchEvent(pending);
-    }
-    if (!this.readyNotified) {
-      this.readyNotified = true;
-      this.options.nativeNotify("ready");
     }
     return true;
   }
