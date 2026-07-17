@@ -944,17 +944,6 @@ final class PetSession: ObservableObject {
         preferencesStore.save(preferences)
     }
 
-    func saveWindowPosition(x: Double, y: Double) {
-        preferences.windowX = x
-        preferences.windowY = y
-        preferencesStore.save(preferences)
-    }
-
-    var savedWindowPosition: (x: Double, y: Double)? {
-        guard let x = preferences.windowX, let y = preferences.windowY else { return nil }
-        return (x, y)
-    }
-
     func approvalDetails(for request: PendingServerRequest) -> [ApprovalDetail] {
         var details: [ApprovalDetail] = []
 

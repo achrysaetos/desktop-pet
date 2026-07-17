@@ -179,17 +179,46 @@ final class CharacterPreferencesTests: XCTestCase {
         XCTAssertEqual(succeedingStore.saved, migrated)
         XCTAssertTrue(legacy.wasCleared)
     }
+
+    func testExistingNormalizedPositionRetiresObsoleteLegacyCoordinates() throws {
+        let expected = CharacterPreferences(
+            position: try XCTUnwrap(CharacterNormalizedPosition(x: 0.2, y: 0.8)),
+            screenNumber: 4
+        )
+        let store = FakeCharacterPreferencesStore(
+            loaded: expected,
+            saveSucceeds: true
+        )
+        let legacy = FakeLegacyCharacterPosition(origin: NSPoint(x: 10, y: 20))
+
+        let loaded = CharacterPreferencesMigration.loadAndMigrate(
+            store: store,
+            legacy: legacy,
+            characterSize: CharacterScale.medium.windowSize,
+            screens: [],
+            mainScreenNumber: nil
+        )
+
+        XCTAssertEqual(loaded, expected)
+        XCTAssertNil(store.saved)
+        XCTAssertTrue(legacy.wasCleared)
+    }
 }
 
 private final class FakeCharacterPreferencesStore: CharacterPreferencesStoring {
+    private let loaded: CharacterPreferences
     private let saveSucceeds: Bool
     private(set) var saved: CharacterPreferences?
 
-    init(saveSucceeds: Bool) {
+    init(
+        loaded: CharacterPreferences = CharacterPreferences(),
+        saveSucceeds: Bool
+    ) {
+        self.loaded = loaded
         self.saveSucceeds = saveSucceeds
     }
 
-    func load() -> CharacterPreferences { CharacterPreferences() }
+    func load() -> CharacterPreferences { loaded }
 
     func save(_ preferences: CharacterPreferences) -> Bool {
         saved = preferences

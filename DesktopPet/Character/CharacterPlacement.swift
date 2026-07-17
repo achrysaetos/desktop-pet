@@ -163,9 +163,11 @@ enum CharacterPreferencesMigration {
         mainScreenNumber: UInt32?
     ) -> CharacterPreferences {
         var preferences = store.load()
-        guard preferences.position == nil, let legacyOrigin = legacy.loadOrigin() else {
+        if preferences.position != nil {
+            legacy.clearOrigin()
             return preferences
         }
+        guard let legacyOrigin = legacy.loadOrigin() else { return preferences }
         let legacyFrame = NSRect(origin: legacyOrigin, size: characterSize)
         guard let screen = CharacterPlacement.resolveScreen(
             savedNumber: nil,

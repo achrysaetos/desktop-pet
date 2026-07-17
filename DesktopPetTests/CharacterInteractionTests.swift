@@ -55,6 +55,7 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertFalse(panel.isOpaque)
         XCTAssertEqual(panel.backgroundColor, .clear)
         XCTAssertFalse(panel.hasShadow)
+        XCTAssertFalse(panel.isMovableByWindowBackground)
         XCTAssertEqual(panel.frame.size, CharacterScale.medium.windowSize)
         XCTAssertTrue(panel.contentView?.subviews.last === panel.interactionOverlay)
         XCTAssertEqual(PetPanelController.panelSize, CharacterPlacement.panelSize)
@@ -116,7 +117,29 @@ final class CharacterInteractionTests: XCTestCase {
         overlay.mouseDown(with: press)
 
         XCTAssertEqual(delegate.directInteractionChanges, [true])
-        XCTAssertEqual(delegate.hoverPoints, [NSPoint(x: 0.25, y: 0.75)])
+        XCTAssertEqual(delegate.hoverPoints, [NSPoint(x: 0.25, y: 0.25)])
+    }
+
+    func testPointerNormalizationUsesRendererTopOriginAndClamps() {
+        let bounds = NSRect(x: 10, y: 20, width: 100, height: 200)
+
+        XCTAssertEqual(
+            CharacterPointerNormalization.normalized(
+                NSPoint(x: 35, y: 170),
+                in: bounds
+            ),
+            NSPoint(x: 0.25, y: 0.25)
+        )
+        XCTAssertEqual(
+            CharacterPointerNormalization.normalized(
+                NSPoint(x: -100, y: 500),
+                in: bounds
+            ),
+            NSPoint(x: 0, y: 0)
+        )
+        XCTAssertNil(
+            CharacterPointerNormalization.normalized(.zero, in: .zero)
+        )
     }
 
     func testStatusMenuContainsRequiredCommandsAndSafeContextSubset() {

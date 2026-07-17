@@ -56,6 +56,23 @@ struct CharacterInteractionStateMachine: Sendable {
     }
 }
 
+enum CharacterPointerNormalization {
+    static func normalized(_ point: NSPoint, in bounds: NSRect) -> NSPoint? {
+        guard
+            bounds.width > 0,
+            bounds.height > 0,
+            point.x.isFinite,
+            point.y.isFinite
+        else { return nil }
+        let x = (point.x - bounds.minX) / bounds.width
+        let y = 1 - ((point.y - bounds.minY) / bounds.height)
+        return NSPoint(
+            x: min(max(x, 0), 1),
+            y: min(max(y, 0), 1)
+        )
+    }
+}
+
 enum CharacterMenuCommand: Equatable, Sendable {
     case openPanel
     case clickThrough
@@ -196,11 +213,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     private func normalizedPoint(for event: NSEvent) -> NSPoint? {
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
         let point = convert(event.locationInWindow, from: nil)
-        return NSPoint(
-            x: min(max(point.x / bounds.width, 0), 1),
-            y: min(max(point.y / bounds.height, 0), 1)
-        )
+        return CharacterPointerNormalization.normalized(point, in: bounds)
     }
 }

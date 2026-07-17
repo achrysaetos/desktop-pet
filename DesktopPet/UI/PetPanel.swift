@@ -30,21 +30,13 @@ final class PetPanelController: NSObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .utilityWindow
         panel.contentViewController = NSHostingController(
             rootView: PetRootView(session: session) { [weak self] collapsed in
                 self?.setVisibility(collapsed: collapsed)
             }
-        )
-
-        restorePosition(size: Self.panelSize)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(windowMoved(_:)),
-            name: NSWindow.didMoveNotification,
-            object: panel
         )
     }
 
@@ -90,30 +82,11 @@ final class PetPanelController: NSObject {
 
     var isVisible: Bool { panel.isVisible }
 
-    private func restorePosition(size: NSSize) {
-        if let saved = session.savedWindowPosition {
-            panel.setFrameOrigin(NSPoint(x: saved.x, y: saved.y))
-            return
-        }
-        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        panel.setFrameOrigin(
-            NSPoint(
-                x: visible.maxX - size.width - 24,
-                y: visible.maxY - size.height - 48
-            )
-        )
-    }
-
     private func setVisibility(collapsed: Bool) {
         if collapsed {
             panel.orderOut(nil)
         } else {
             panel.orderFrontRegardless()
         }
-    }
-
-    @objc private func windowMoved(_ notification: Notification) {
-        let origin = panel.frame.origin
-        session.saveWindowPosition(x: origin.x, y: origin.y)
     }
 }

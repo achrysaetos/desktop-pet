@@ -10,8 +10,6 @@ final class PetPreferencesTests: XCTestCase {
         let expected = PetPreferences(
             selectedFolderPath: "/tmp/project",
             threadID: "thread-1",
-            windowX: 12,
-            windowY: 34,
             isCollapsed: true
         )
 
