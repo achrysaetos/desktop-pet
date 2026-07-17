@@ -86,12 +86,12 @@ export class ProductionCharacterRuntime {
   private latestSnapshot: CharacterSnapshot | null = null;
   private latestPointer: NormalizedPointer | null = null;
   private pendingEvent: CharacterEvent | null = null;
-  private initialization: Promise<void> | null = null;
+  private playbackReconciliation: Promise<void> | null = null;
   private playbackReady = false;
   private currentAvatar: CharacterAvatar | null = null;
   private hydrated = false;
   private readyNotified = false;
-  private allowSameRevisionReplay = false;
+  private replayRevision: bigint | null = null;
   private suppressResumeReset = false;
   private disposed = false;
 
@@ -135,11 +135,13 @@ export class ProductionCharacterRuntime {
         return false;
       }
       if (snapshot.revision === this.currentRevision) {
-        if (!this.allowSameRevisionReplay) {
+        if (this.replayRevision !== snapshot.revision) {
           return false;
         }
         replay = true;
-        this.allowSameRevisionReplay = false;
+        this.replayRevision = null;
+      } else {
+        this.replayRevision = null;
       }
     }
 
@@ -154,8 +156,11 @@ export class ProductionCharacterRuntime {
     this.loop.noteActivity();
 
     try {
-      await this.ensurePlayback(snapshot.avatar);
+      await this.ensurePlayback();
     } catch (error) {
+      if (this.latestSnapshot !== snapshot) {
+        return true;
+      }
       const detail = error instanceof Error ? error.message : "Unable to load character";
       this.options.nativeNotify("loadFailed", detail);
       return false;
@@ -244,24 +249,50 @@ export class ProductionCharacterRuntime {
     this.pendingEvent = null;
   }
 
-  private async ensurePlayback(avatar: CharacterAvatar): Promise<void> {
-    if (!this.playbackReady) {
-      if (this.initialization === null) {
-        const initialAvatar = avatar;
-        this.initialization = this.options.playback.initialize(initialAvatar).then((result) => {
-          if (result === "applied") {
-            this.playbackReady = true;
-            this.currentAvatar = initialAvatar;
+  private async ensurePlayback(): Promise<void> {
+    while (
+      !this.disposed &&
+      this.latestSnapshot !== null &&
+      (!this.playbackReady || this.currentAvatar !== this.latestSnapshot.avatar)
+    ) {
+      if (this.playbackReconciliation === null) {
+        const reconciliation = this.reconcilePlayback();
+        const tracked = reconciliation.finally(() => {
+          if (this.playbackReconciliation === tracked) {
+            this.playbackReconciliation = null;
           }
         });
+        this.playbackReconciliation = tracked;
       }
-      await this.initialization;
+      await this.playbackReconciliation;
     }
+  }
 
-    if (this.playbackReady && this.currentAvatar !== avatar) {
-      const result = await this.options.playback.switchAvatar(avatar);
-      if (result === "applied") {
-        this.currentAvatar = avatar;
+  private async reconcilePlayback(): Promise<void> {
+    while (!this.disposed && this.latestSnapshot !== null) {
+      const avatar = this.latestSnapshot.avatar;
+      try {
+        const result = !this.playbackReady
+          ? await this.options.playback.initialize(avatar)
+          : this.currentAvatar === avatar
+            ? "applied"
+            : await this.options.playback.switchAvatar(avatar);
+        if (result === "applied") {
+          this.playbackReady = true;
+          this.currentAvatar = avatar;
+        }
+      } catch (error) {
+        if (this.latestSnapshot?.avatar !== avatar) {
+          continue;
+        }
+        throw error;
+      }
+
+      if (
+        this.playbackReady &&
+        this.currentAvatar === this.latestSnapshot?.avatar
+      ) {
+        return;
       }
     }
   }
@@ -282,7 +313,7 @@ export class ProductionCharacterRuntime {
   private readonly contextRestored = (): void => {
     this.options.view.reframe();
     this.options.playback.resetSpringBones();
-    this.allowSameRevisionReplay = this.currentRevision !== null;
+    this.replayRevision = this.currentRevision;
     this.suppressResumeReset = true;
     this.loop.setContextLost(false);
     this.suppressResumeReset = false;

@@ -83,8 +83,7 @@ export class BehaviorDirector {
       return false;
     }
 
-    this.snapshot = snapshot;
-    this.sink.applyPersistent(persistentBehavior(snapshot));
+    this.applySnapshot(snapshot);
     return true;
   }
 
@@ -96,8 +95,7 @@ export class BehaviorDirector {
     ) {
       return false;
     }
-    this.snapshot = snapshot;
-    this.sink.applyPersistent(persistentBehavior(snapshot));
+    this.applySnapshot(snapshot);
     return true;
   }
 
@@ -160,6 +158,28 @@ export class BehaviorDirector {
       this.sink.cancelReaction(this.generation);
       this.active = null;
     }
+  }
+
+  private applySnapshot(snapshot: CharacterSnapshot): void {
+    const pending = this.cancelActiveReaction();
+    this.snapshot = snapshot;
+    this.sink.applyPersistent(persistentBehavior(snapshot));
+    if (pending !== null) {
+      this.startReaction(pending);
+    }
+  }
+
+  private cancelActiveReaction(): QueuedReaction | null {
+    if (this.active === null) {
+      return null;
+    }
+
+    this.generation += 1;
+    this.active = null;
+    this.sink.cancelReaction(this.generation);
+    const pending = this.pending;
+    this.pending = null;
+    return pending;
   }
 
   private startReaction(queued: QueuedReaction): void {

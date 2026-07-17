@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AmbientFrame } from "./ambientScheduler";
+import {
+  BehaviorDirector,
+  type BehaviorReaction,
+  type BehaviorSink,
+} from "./behaviorDirector";
 import type {
+  CharacterAvatar,
   CharacterEvent,
   CharacterSnapshot,
   NormalizedPointer,
@@ -32,6 +38,55 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.pointers.at(-1)).toEqual({ x: 0.8, y: 0.9 });
     expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([2n]);
     expect(harness.playback.switchAvatar).toHaveBeenCalledWith("male");
+  });
+
+  it("reconciles a stale successful avatar switch back to the latest authoritative snapshot", async () => {
+    const maleSwitch = deferred<void>();
+    const controlled = createControlledPlayback(async (avatar) => {
+      if (avatar === "male") {
+        await maleSwitch.promise;
+      }
+    });
+    const harness = createHarness({ runtimePlayback: controlled.playback });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
+
+    const stale = harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
+    await vi.waitFor(() => {
+      expect(controlled.playback.switchAvatar).toHaveBeenCalledWith("male");
+    });
+    const latest = harness.runtime.setSnapshot(rawSnapshot("3", { avatar: "female" }));
+    maleSwitch.resolve();
+
+    await expect(Promise.all([stale, latest])).resolves.toEqual([true, true]);
+    expect(controlled.currentAvatar()).toBe("female");
+    expect(controlled.playback.switchAvatar.mock.calls.map(([avatar]) => avatar)).toEqual([
+      "male",
+      "female",
+    ]);
+    expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([1n, 3n]);
+  });
+
+  it("ignores a stale avatar-switch failure once a newer snapshot restores the current avatar", async () => {
+    const maleSwitch = deferred<void>();
+    const controlled = createControlledPlayback(async (avatar) => {
+      if (avatar === "male") {
+        await maleSwitch.promise;
+      }
+    });
+    const harness = createHarness({ runtimePlayback: controlled.playback });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
+
+    const stale = harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
+    await vi.waitFor(() => {
+      expect(controlled.playback.switchAvatar).toHaveBeenCalledWith("male");
+    });
+    const latest = harness.runtime.setSnapshot(rawSnapshot("3", { avatar: "female" }));
+    maleSwitch.reject(new Error("stale male load failed"));
+
+    await expect(Promise.all([stale, latest])).resolves.toEqual([true, true]);
+    expect(controlled.currentAvatar()).toBe("female");
+    expect(harness.native.mock.calls.filter(([callback]) => callback === "loadFailed")).toEqual([]);
+    expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([1n, 3n]);
   });
 
   it("rejects malformed, duplicate, and stale protocol values", async () => {
@@ -69,6 +124,49 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.dispatchEvent(rawEvent("10", "turnFailed"))).toBe(true);
   });
 
+  it("binds context replay permission to the exact restored revision", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("7"));
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+
+    await expect(harness.runtime.setSnapshot(rawSnapshot("8"))).resolves.toBe(true);
+    await expect(harness.runtime.setSnapshot(rawSnapshot("8"))).resolves.toBe(false);
+
+    expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([7n, 8n]);
+    expect(harness.director.replays).toEqual([]);
+  });
+
+  it("cancels a one-shot invalidated by an avatar snapshot so later events can run", async () => {
+    const reactions: Array<{
+      reaction: BehaviorReaction;
+      completion: () => void;
+    }> = [];
+    const completed: bigint[] = [];
+    const cancelReaction = vi.fn();
+    const sink: BehaviorSink = {
+      applyPersistent: vi.fn(),
+      applyProcedural: vi.fn(),
+      cancelReaction,
+      playReaction: (reaction, _generation, completion) => {
+        reactions.push({ reaction, completion });
+      },
+    };
+    const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
+    const harness = createHarness({ runtimeDirector: director });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+
+    await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
+    expect(cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
+    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual(["nod", "head_shake"]);
+
+    reactions[0]?.completion();
+    expect(completed).toEqual([]);
+    reactions[1]?.completion();
+    expect(completed).toEqual([2n]);
+  });
+
   it("pauses while the page is hidden and resets spring bones on resume", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));
@@ -101,7 +199,11 @@ describe("ProductionCharacterRuntime", () => {
   });
 });
 
-function createHarness(options: { deferInitialization?: boolean } = {}) {
+function createHarness(options: {
+  deferInitialization?: boolean;
+  runtimeDirector?: RuntimeDirector;
+  runtimePlayback?: RuntimePlayback;
+} = {}) {
   const director = new FakeDirector();
   const ambient = new FakeAmbient();
   const view: RuntimeView & { canvas: EventTarget } = {
@@ -132,10 +234,10 @@ function createHarness(options: { deferInitialization?: boolean } = {}) {
   } satisfies RuntimePlayback;
   const runtime = new ProductionCharacterRuntime({
     ambient,
-    director,
+    director: options.runtimeDirector ?? director,
     nativeNotify: native,
     page,
-    playback,
+    playback: options.runtimePlayback ?? playback,
     view,
   });
   return {
@@ -148,6 +250,40 @@ function createHarness(options: { deferInitialization?: boolean } = {}) {
     runtime,
     view,
   };
+}
+
+function createControlledPlayback(
+  beforeSwitch: (avatar: CharacterAvatar) => Promise<void>,
+) {
+  let currentAvatar: CharacterAvatar | null = null;
+  const playback = {
+    dispose: vi.fn(),
+    initialize: vi.fn(async (avatar: CharacterAvatar) => {
+      currentAvatar = avatar;
+      return "applied" as const;
+    }),
+    resetSpringBones: vi.fn(),
+    switchAvatar: vi.fn(async (avatar: CharacterAvatar) => {
+      await beforeSwitch(avatar);
+      currentAvatar = avatar;
+      return "applied" as const;
+    }),
+    update: vi.fn(),
+  } satisfies RuntimePlayback;
+  return {
+    currentAvatar: () => currentAvatar,
+    playback,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
 }
 
 class FakeDirector implements RuntimeDirector {
