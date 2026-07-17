@@ -3,11 +3,12 @@ import SwiftUI
 
 struct PetRootView: View {
     @ObservedObject var session: PetSession
-    let onCollapseChanged: (Bool) -> Void
+    @ObservedObject var preferencesController: PetPreferencesController
+    let onControlsHiddenChanged: (Bool) -> Void
 
     var body: some View {
         Group {
-            if session.isCollapsed {
+            if preferencesController.preferences.controlsHidden {
                 collapsedView
                     .frame(width: 64, height: 64)
             } else {
@@ -15,14 +16,14 @@ struct PetRootView: View {
                     .frame(width: 376, height: 640)
             }
         }
-        .onChange(of: session.isCollapsed) { _, value in
-            onCollapseChanged(value)
+        .onChange(of: preferencesController.preferences.controlsHidden) { _, value in
+            onControlsHiddenChanged(value)
         }
     }
 
     private var collapsedView: some View {
         Button {
-            session.setCollapsed(false)
+            session.setControlsHidden(false)
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 Circle()
@@ -179,7 +180,7 @@ struct PetRootView: View {
             }
             Spacer()
             Button {
-                session.setCollapsed(true)
+                session.setControlsHidden(true)
             } label: {
                 Image(systemName: "chevron.down")
             }

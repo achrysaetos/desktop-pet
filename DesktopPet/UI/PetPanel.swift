@@ -13,13 +13,17 @@ final class PetPanelController: NSObject {
     private static let expandedSize = NSSize(width: 376, height: 640)
 
     private let session: PetSession
+    private let preferencesController: PetPreferencesController
     private var panel: PetPanel!
 
-    init(session: PetSession) {
+    init(session: PetSession, preferencesController: PetPreferencesController) {
         self.session = session
+        self.preferencesController = preferencesController
         super.init()
 
-        let initialSize = session.isCollapsed ? Self.collapsedSize : Self.expandedSize
+        let initialSize = preferencesController.preferences.controlsHidden
+            ? Self.collapsedSize
+            : Self.expandedSize
         panel = PetPanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
@@ -36,8 +40,11 @@ final class PetPanelController: NSObject {
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .utilityWindow
         panel.contentViewController = NSHostingController(
-            rootView: PetRootView(session: session) { [weak self] collapsed in
-                self?.resize(collapsed: collapsed, animated: true)
+            rootView: PetRootView(
+                session: session,
+                preferencesController: preferencesController
+            ) { [weak self] hidden in
+                self?.resize(controlsHidden: hidden, animated: true)
             }
         )
 
@@ -55,7 +62,7 @@ final class PetPanelController: NSObject {
     }
 
     private func restorePosition(size: NSSize) {
-        if let saved = session.savedWindowPosition {
+        if let saved = session.savedCharacterOrigin {
             panel.setFrameOrigin(NSPoint(x: saved.x, y: saved.y))
             return
         }
@@ -68,8 +75,8 @@ final class PetPanelController: NSObject {
         )
     }
 
-    private func resize(collapsed: Bool, animated: Bool) {
-        let size = collapsed ? Self.collapsedSize : Self.expandedSize
+    private func resize(controlsHidden: Bool, animated: Bool) {
+        let size = controlsHidden ? Self.collapsedSize : Self.expandedSize
         guard panel.frame.size != size else { return }
         let oldFrame = panel.frame
         let target = NSRect(
@@ -83,6 +90,6 @@ final class PetPanelController: NSObject {
 
     @objc private func windowMoved(_ notification: Notification) {
         let origin = panel.frame.origin
-        session.saveWindowPosition(x: origin.x, y: origin.y)
+        session.saveCharacterOrigin(x: origin.x, y: origin.y)
     }
 }

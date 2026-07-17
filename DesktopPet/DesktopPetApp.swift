@@ -14,12 +14,16 @@ struct DesktopPetApp: App {
 
 @MainActor
 final class DesktopPetAppDelegate: NSObject, NSApplicationDelegate {
-    private let session = PetSession()
+    private let preferencesController = PetPreferencesController()
+    private lazy var session = PetSession(preferencesController: preferencesController)
     private var panelController: PetPanelController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
-        panelController = PetPanelController(session: session)
+        panelController = PetPanelController(
+            session: session,
+            preferencesController: preferencesController
+        )
         panelController?.show()
         Task { await session.connect() }
     }

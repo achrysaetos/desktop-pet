@@ -95,10 +95,9 @@ final class PetSession: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var operationalError: String?
     @Published private(set) var turnStatus: TurnStatus?
-    @Published private(set) var isCollapsed: Bool
 
     private let serviceFactory: ServiceFactory
-    private let preferencesStore: any PetPreferencesStoring
+    let preferencesController: PetPreferencesController
 
     private var service: (any CodexServing)?
     private var autoResolutionTasks: [RPCID: Task<Void, Never>] = [:]
@@ -110,27 +109,42 @@ final class PetSession: ObservableObject {
     private var provisionalTurnEvents: [CodexEvent] = []
     private var bufferedSelectionEvents: [CodexEvent] = []
     private var selectionGeneration = 0
-    private var preferences: PetPreferences
 
     init(
+        serviceFactory: @escaping ServiceFactory,
+        preferencesController: PetPreferencesController,
+        cwd: String? = nil
+    ) {
+        self.serviceFactory = serviceFactory
+        self.preferencesController = preferencesController
+        if
+            preferencesController.preferences.selectedFolderPath == nil,
+            let cwd,
+            !cwd.isEmpty
+        {
+            preferencesController.update { $0.selectedFolderPath = cwd }
+        }
+        selectedFolderPath = preferencesController.preferences.selectedFolderPath
+    }
+
+    convenience init(
         serviceFactory: @escaping ServiceFactory,
         preferencesStore: any PetPreferencesStoring,
         cwd: String? = nil
     ) {
-        self.serviceFactory = serviceFactory
-        self.preferencesStore = preferencesStore
-        preferences = preferencesStore.load()
-        if preferences.selectedFolderPath == nil, let cwd, !cwd.isEmpty {
-            preferences.selectedFolderPath = cwd
-        }
-        selectedFolderPath = preferences.selectedFolderPath
-        isCollapsed = preferences.isCollapsed
+        self.init(
+            serviceFactory: serviceFactory,
+            preferencesController: PetPreferencesController(store: preferencesStore),
+            cwd: cwd
+        )
     }
 
-    convenience init() {
+    convenience init(
+        preferencesController: PetPreferencesController = PetPreferencesController()
+    ) {
         self.init(
             serviceFactory: { CodexAppServer.live() },
-            preferencesStore: UserDefaultsPetPreferencesStore()
+            preferencesController: preferencesController
         )
     }
 
@@ -173,11 +187,13 @@ final class PetSession: ObservableObject {
                 await self?.receive(event)
             }
 
+            let preferences = preferencesController.preferences
             guard let folder = Self.normalizedDirectory(preferences.selectedFolderPath) else {
                 if preferences.selectedFolderPath != nil || preferences.threadID != nil {
-                    preferences.selectedFolderPath = nil
-                    preferences.threadID = nil
-                    preferencesStore.save(preferences)
+                    preferencesController.update {
+                        $0.selectedFolderPath = nil
+                        $0.threadID = nil
+                    }
                 }
                 connectionState = .connected
                 bufferedSelectionEvents = []
@@ -593,9 +609,10 @@ final class PetSession: ObservableObject {
         selectedFolderPath = folder
         threadInfo = thread
         resumedThreadInfo = resumed ? thread : nil
-        preferences.selectedFolderPath = folder
-        preferences.threadID = thread.id
-        preferencesStore.save(preferences)
+        preferencesController.update {
+            $0.selectedFolderPath = folder
+            $0.threadID = thread.id
+        }
         for event in bufferedEvents {
             receive(event)
         }
@@ -752,7 +769,6 @@ final class PetSession: ObservableObject {
                 request.threadID == threadInfo?.id,
                 !respondingRequestIDs.contains(request.id)
             else { return }
-            if isCollapsed { setCollapsed(false) }
             pendingRequests.removeAll { $0.id == request.id }
             pendingRequests.append(request)
             scheduleAutoResolutionIfNeeded(for: request)
@@ -897,20 +913,23 @@ final class PetSession: ObservableObject {
         clearFileChangeContexts()
     }
 
-    func setCollapsed(_ collapsed: Bool) {
-        isCollapsed = collapsed
-        preferences.isCollapsed = collapsed
-        preferencesStore.save(preferences)
+    func setControlsHidden(_ hidden: Bool) {
+        preferencesController.update { $0.controlsHidden = hidden }
     }
 
-    func saveWindowPosition(x: Double, y: Double) {
-        preferences.windowX = x
-        preferences.windowY = y
-        preferencesStore.save(preferences)
+    func saveCharacterOrigin(x: Double, y: Double) {
+        preferencesController.update {
+            $0.characterOriginX = x
+            $0.characterOriginY = y
+        }
     }
 
-    var savedWindowPosition: (x: Double, y: Double)? {
-        guard let x = preferences.windowX, let y = preferences.windowY else { return nil }
+    var savedCharacterOrigin: (x: Double, y: Double)? {
+        let preferences = preferencesController.preferences
+        guard
+            let x = preferences.characterOriginX,
+            let y = preferences.characterOriginY
+        else { return nil }
         return (x, y)
     }
 

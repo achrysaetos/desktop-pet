@@ -1279,10 +1279,10 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
-    func testConcurrentRequestsForceOpenAndResolvedNotificationRemovesOnlyMatchingCard() async {
+    func testConcurrentRequestsKeepControlsHiddenAndResolvedNotificationRemovesOnlyMatchingCard() async {
         let service = FakeCodexService()
         let store = InMemoryPetPreferencesStore(
-            preferences: PetPreferences(isCollapsed: true)
+            preferences: PetPreferences(controlsHidden: true)
         )
         let session = PetSession(
             serviceFactory: { service },
@@ -1303,11 +1303,35 @@ final class PetSessionTests: XCTestCase {
 
         session.receive(.pendingRequest(command))
         session.receive(.pendingRequest(file))
-        XCTAssertFalse(session.isCollapsed)
+        XCTAssertTrue(session.preferencesController.preferences.controlsHidden)
         XCTAssertEqual(session.pendingRequests, [command, file])
 
         session.receive(.requestResolved(threadId: "live-thread", requestId: .integer(1)))
         XCTAssertEqual(session.pendingRequests, [file])
+    }
+
+    func testSessionAndCompanionShareOnePreferenceSnapshotWithoutLostUpdates() async {
+        let service = FakeCodexService()
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(
+                selectedFolderPath: "/tmp",
+                avatar: .female
+            )
+        )
+        let controller = PetPreferencesController(store: store)
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesController: controller
+        )
+
+        controller.update { $0.avatar = .male }
+        await session.connect()
+        session.saveCharacterOrigin(x: 42, y: 84)
+
+        XCTAssertEqual(store.load().avatar, .male)
+        XCTAssertEqual(store.load().characterOriginX, 42)
+        XCTAssertEqual(store.load().characterOriginY, 84)
+        XCTAssertTrue(session.preferencesController === controller)
     }
 
     func testApprovalDetailsIncludeReasonAndCachedFileChanges() async {
