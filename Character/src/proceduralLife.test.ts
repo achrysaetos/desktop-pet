@@ -48,7 +48,7 @@ describe("procedural life", () => {
   it("publishes every exclusively owned face channel each frame", () => {
     const life = new ProceduralLife(sequenceRandom([1, 1, 1]));
     life.configure(true);
-    life.setIntent("pleased", true);
+    life.setIntent("pleased", true, "speechBubble");
     const frame = life.update(0.2);
 
     expect(Object.keys(frame.expressions).sort()).toEqual(
@@ -70,6 +70,7 @@ describe("procedural life", () => {
   it("applies only owned expressions and bounded look-at angles", () => {
     const life = new ProceduralLife(sequenceRandom([1, 1, 1]));
     life.configure(true);
+    life.setIntent("neutral", false, "cursor");
     life.setAttentionTarget(1, -1, true);
     const frame = life.update(10);
     const setValue = vi.fn();
@@ -87,5 +88,19 @@ describe("procedural life", () => {
     expect(lookAt.autoUpdate).toBe(false);
     expect(lookAt.yaw).toBeCloseTo(6, 5);
     expect(lookAt.pitch).toBeCloseTo(4, 5);
+  });
+
+  it("uses semantic attention to gate procedural gaze", () => {
+    const life = new ProceduralLife(sequenceRandom([1, 1, 1]));
+    life.setAttentionTarget(1, 0, true);
+    life.setIntent("neutral", false, "none");
+
+    expect(life.update(10).gaze.yaw).toBe(0);
+
+    life.setIntent("neutral", false, "cursor");
+    expect(life.update(10).gaze.yaw).toBeCloseTo(
+      (18 * Math.PI) / 180,
+      5,
+    );
   });
 });

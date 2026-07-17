@@ -1,8 +1,9 @@
 import {
   CharacterProtocolError,
   validateCharacterCommand,
+  type AttentionMode,
   type AvatarId,
-  type CharacterOperation,
+  type CharacterCommand,
   type Mood,
 } from "./runtimeProtocol";
 import {
@@ -14,6 +15,31 @@ import {
 import type { MotionId } from "./catalog";
 
 type AvatarSwitchResult = "applied" | "superseded";
+type BufferedCommand = Exclude<
+  CharacterCommand,
+  { operation: "dispose" }
+>;
+type BufferedOperation = BufferedCommand["operation"];
+export type SuspendedReactionPolicy = "discard" | "newest";
+
+interface PendingCommand {
+  command: BufferedCommand;
+  reject: (reason: unknown) => void;
+  resolve: (value: unknown) => void;
+}
+
+interface ResumeRequest {
+  generation: number;
+  promise: Promise<boolean>;
+}
+
+const REPLAY_ORDER: readonly BufferedOperation[] = [
+  "configure",
+  "setIntent",
+  "setAttentionTarget",
+  "setVisibility",
+  "react",
+];
 
 export interface CharacterAnimationPort {
   readonly snapshot: { avatar: AvatarId | null };
@@ -34,7 +60,11 @@ export interface CharacterRendererPort {
 
 export interface ProceduralLifePort {
   configure(reduceMotion: boolean): void;
-  setIntent(mood: Mood, speaking: boolean): void;
+  setIntent(
+    mood: Mood,
+    speaking: boolean,
+    attention: AttentionMode,
+  ): void;
   setAttentionTarget(x: number, y: number, active: boolean): void;
 }
 
@@ -42,6 +72,12 @@ export interface CharacterRuntimeOptions {
   animations: CharacterAnimationPort;
   renderer: CharacterRendererPort;
   life: ProceduralLifePort;
+  reportError?: (
+    code: string,
+    message: string,
+    recoverable: boolean,
+  ) => void;
+  onDispose?: () => void;
 }
 
 export interface DesktopPetCharacterFacade {
@@ -59,6 +95,12 @@ export class CharacterRuntime {
   private behavior: BehaviorState = initialBehaviorState();
   private reduceMotion = false;
   private disposed = false;
+  private suspended = false;
+  private suspensionGeneration = 0;
+  private reactionPolicy: SuspendedReactionPolicy = "discard";
+  private readonly pending = new Map<BufferedOperation, PendingCommand>();
+  private resumeBarrier: Promise<void> = Promise.resolve();
+  private resumeRequest: ResumeRequest | null = null;
 
   public constructor(private readonly options: CharacterRuntimeOptions) {}
 
@@ -73,7 +115,93 @@ export class CharacterRuntime {
       }
       throw new CharacterProtocolError("Character runtime is disposed");
     }
+    if (command.operation === "dispose") {
+      return this.dispose();
+    }
+    if (this.suspended) {
+      return this.enqueue(command);
+    }
+    return this.execute(command);
+  }
 
+  public suspend(reactionPolicy: SuspendedReactionPolicy): void {
+    if (this.disposed) {
+      return;
+    }
+    this.suspended = true;
+    this.reactionPolicy = reactionPolicy;
+    this.suspensionGeneration += 1;
+    if (reactionPolicy === "discard") {
+      const reaction = this.pending.get("react");
+      if (reaction !== undefined) {
+        this.pending.delete("react");
+        reaction.resolve({ applied: false, discarded: true });
+      }
+    }
+  }
+
+  public resume(): Promise<boolean> {
+    if (this.disposed || !this.suspended) {
+      return Promise.resolve(!this.disposed);
+    }
+    const generation = this.suspensionGeneration;
+    if (this.resumeRequest?.generation === generation) {
+      return this.resumeRequest.promise;
+    }
+    const promise = this.resumeBarrier.then(() =>
+      this.replaySuspendedCommands(generation),
+    );
+    this.resumeBarrier = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    const request = { generation, promise };
+    this.resumeRequest = request;
+    const clearRequest = (): void => {
+      if (this.resumeRequest === request) {
+        this.resumeRequest = null;
+      }
+    };
+    void promise.then(clearRequest, clearRequest);
+    return promise;
+  }
+
+  private async replaySuspendedCommands(
+    generation: number,
+  ): Promise<boolean> {
+    while (
+      !this.disposed &&
+      this.suspended &&
+      generation === this.suspensionGeneration
+    ) {
+      const pending = this.takeNextPending();
+      if (pending === null) {
+        this.suspended = false;
+        return true;
+      }
+      try {
+        pending.resolve(await this.execute(pending.command));
+      } catch (error) {
+        pending.reject(error);
+      }
+    }
+    return false;
+  }
+
+  public completeActiveReaction(): void {
+    const sequence = this.behavior.activeReaction?.sequence;
+    if (sequence === undefined) {
+      return;
+    }
+    const result = reduceBehavior(this.behavior, {
+      type: "reactionCompleted",
+      sequence,
+    });
+    this.behavior = result.state;
+    this.applyEffect(result.effect);
+  }
+
+  private async execute(command: BufferedCommand): Promise<unknown> {
     switch (command.operation) {
       case "configure": {
         const configuration = command.payload;
@@ -83,18 +211,44 @@ export class CharacterRuntime {
         this.options.renderer.setMaximumPixelRatio(
           configuration.maximumPixelRatio,
         );
-        const result =
-          this.options.animations.snapshot.avatar === null
-            ? await this.options.animations.initialize(configuration.avatar)
-            : await this.options.animations.switchAvatar(configuration.avatar);
+        let result: AvatarSwitchResult;
+        try {
+          result =
+            this.options.animations.snapshot.avatar === null
+              ? await this.options.animations.initialize(configuration.avatar)
+              : await this.options.animations.switchAvatar(configuration.avatar);
+        } catch (error) {
+          if (this.disposed) {
+            throw new CharacterProtocolError("Character runtime is disposed");
+          }
+          this.reportError(
+            "avatar_configuration_failed",
+            errorMessage(error),
+            true,
+          );
+          throw error;
+        }
+        if (this.disposed) {
+          throw new CharacterProtocolError("Character runtime is disposed");
+        }
         if (result !== "applied") {
-          throw new Error("Avatar configuration was superseded");
+          const error = new Error("Avatar configuration was superseded");
+          this.reportError(
+            "avatar_configuration_superseded",
+            error.message,
+            true,
+          );
+          throw error;
         }
         return { configured: true, avatar: configuration.avatar };
       }
       case "setIntent": {
         const intent = command.payload;
-        this.options.life.setIntent(intent.mood, intent.speaking);
+        this.options.life.setIntent(
+          intent.mood,
+          intent.speaking,
+          intent.attention,
+        );
         const result = reduceBehavior(this.behavior, {
           type: "intent",
           base: intent.base,
@@ -131,23 +285,71 @@ export class CharacterRuntime {
       case "setVisibility":
         this.options.renderer.setVisible(command.payload.visible);
         return { applied: true };
-      case "dispose":
-        this.disposed = true;
-        this.options.animations.dispose();
-        this.options.renderer.dispose();
-        return { disposed: true };
     }
   }
 
-  public completeActiveReaction(): void {
-    const sequence = this.behavior.activeReaction?.sequence;
-    if (sequence === undefined) {
-      return;
+  private enqueue(command: BufferedCommand): Promise<unknown> {
+    if (command.operation === "react" && this.reactionPolicy === "discard") {
+      return Promise.resolve({ applied: false, discarded: true });
     }
-    this.behavior = reduceBehavior(this.behavior, {
-      type: "reactionCompleted",
-      sequence,
-    }).state;
+    return new Promise((resolve, reject) => {
+      const previous = this.pending.get(command.operation);
+      previous?.resolve({ applied: false, coalesced: true });
+      this.pending.set(command.operation, { command, reject, resolve });
+    });
+  }
+
+  private takeNextPending(): PendingCommand | null {
+    for (const operation of REPLAY_ORDER) {
+      const pending = this.pending.get(operation);
+      if (pending !== undefined) {
+        this.pending.delete(operation);
+        return pending;
+      }
+    }
+    return null;
+  }
+
+  private dispose(): { disposed: true } {
+    this.disposed = true;
+    this.suspended = false;
+    this.suspensionGeneration += 1;
+    const terminalError = new CharacterProtocolError(
+      "Character runtime was disposed before applying the command",
+    );
+    for (const pending of this.pending.values()) {
+      pending.reject(terminalError);
+    }
+    this.pending.clear();
+
+    let firstFailure: { error: unknown } | null = null;
+    for (const cleanup of [
+      () => this.options.animations.dispose(),
+      () => this.options.renderer.dispose(),
+      () => this.options.onDispose?.(),
+    ]) {
+      try {
+        cleanup();
+      } catch (error) {
+        firstFailure ??= { error };
+      }
+    }
+    if (firstFailure !== null) {
+      throw firstFailure.error;
+    }
+    return { disposed: true };
+  }
+
+  private reportError(
+    code: string,
+    message: string,
+    recoverable: boolean,
+  ): void {
+    try {
+      this.options.reportError?.(code, message, recoverable);
+    } catch {
+      // A native callback failure must not replace the operation's rejection.
+    }
   }
 
   private applyEffect(effect: BodyMotionEffect | null): void {
@@ -180,4 +382,8 @@ export function installCharacterFacade(
     writable: false,
   });
   return facade;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Avatar configuration failed";
 }

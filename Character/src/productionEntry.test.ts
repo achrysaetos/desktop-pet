@@ -24,14 +24,22 @@ describe("production character entry", () => {
 
   it("waits for native configuration and surfaces renderer failures", () => {
     expect(mainSource).toContain("installCharacterFacade");
-    expect(mainSource).toContain("bootstrap_failed");
+    expect(mainSource).toContain("classifyBootstrapFailure");
     expect(mainSource).toContain("context_lost");
-    expect(mainSource).toMatch(
-      /onContextRestored:\s*\(\)\s*=>\s*callbacks\.ready\(\)/,
-    );
+    expect(mainSource).toContain('runtime?.suspend("newest")');
+    expect(mainSource).toContain("resumeAndSignalReady");
+    expect(mainSource).toContain("reportError:");
+    expect(mainSource).toContain("onDispose: clearMetricsTimer");
     expect(mainSource).not.toContain('controller.initialize("female")');
     expect(mainSource.indexOf("try {")).toBeLessThan(
       mainSource.indexOf('requiredElement("character-canvas"'),
     );
+
+    const catchStart = mainSource.indexOf("} catch (error) {");
+    const catchEnd = mainSource.indexOf("let tornDown", catchStart);
+    const catchBlock = mainSource.slice(catchStart, catchEnd);
+    expect(catchBlock).toContain("classifyBootstrapFailure");
+    expect(catchBlock).toContain("callbacks.error");
+    expect(catchBlock).not.toContain("callbacks.ready");
   });
 });

@@ -21,7 +21,7 @@ const MINIMUM_PIXEL_RATIO = 0.5;
 
 export interface CharacterRendererOptions {
   onContextLost?: () => void;
-  onContextRestored?: () => void;
+  onContextRestored?: () => void | Promise<void>;
   scheduler?: AdaptiveFrameScheduler;
 }
 
@@ -39,6 +39,7 @@ export class CharacterRenderer {
   private avatarBounds: Box3 | null = null;
   private updateFrame: ((delta: number) => void) | null = null;
   private maximumPixelRatio = MAXIMUM_PIXEL_RATIO;
+  private contextGeneration = 0;
   private disposed = false;
 
   public constructor(
@@ -139,14 +140,22 @@ export class CharacterRenderer {
 
   private readonly contextLost = (event: Event): void => {
     event.preventDefault();
+    this.contextGeneration += 1;
     this.scheduler.setContextAvailable(false);
     this.options.onContextLost?.();
   };
 
   private readonly contextRestored = (): void => {
-    this.scheduler.setContextAvailable(true);
-    this.options.onContextRestored?.();
+    const generation = this.contextGeneration;
+    void this.finishContextRestoration(generation).catch(() => undefined);
   };
+
+  private async finishContextRestoration(generation: number): Promise<void> {
+    await this.options.onContextRestored?.();
+    if (!this.disposed && generation === this.contextGeneration) {
+      this.scheduler.setContextAvailable(true);
+    }
+  }
 
   private updatePixelRatio(): void {
     this.renderer.setPixelRatio(

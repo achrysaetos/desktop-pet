@@ -3,6 +3,10 @@ import "./styles.css";
 import { AnimationController } from "./animationController";
 import { AssetRepository, createAssetLoader } from "./assetRepository";
 import {
+  RuntimeRootMismatchError,
+  classifyBootstrapFailure,
+} from "./bootstrapPolicy";
+import {
   CharacterRuntime,
   installCharacterFacade,
 } from "./characterRuntime";
@@ -12,9 +16,7 @@ import {
   applyProceduralFrame,
 } from "./proceduralLife";
 import { RendererCallbacks } from "./rendererCallbacks";
-import {
-  validateCharacterCommand,
-} from "./runtimeProtocol";
+import { validateCharacterCommand } from "./runtimeProtocol";
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 
 declare global {
@@ -36,12 +38,18 @@ interface RuntimeReceiver {
 class UnavailableCharacterRuntime implements RuntimeReceiver {
   private disposed = false;
 
-  public constructor(private readonly reason: string) {}
+  public constructor(
+    private readonly reason: string,
+    private readonly onDispose: () => void,
+  ) {}
 
   public async receive(operation: unknown, payload: unknown): Promise<unknown> {
     const command = validateCharacterCommand(operation, payload);
     if (command.operation === "dispose") {
-      this.disposed = true;
+      if (!this.disposed) {
+        this.disposed = true;
+        this.onDispose();
+      }
       return { disposed: true };
     }
     if (this.disposed) {
@@ -56,30 +64,34 @@ const callbacks = new RendererCallbacks(
   import.meta.env.DEV,
 );
 let receiver: RuntimeReceiver;
+let runtime: CharacterRuntime | null = null;
+let renderer: CharacterRenderer | null = null;
+let controller: AnimationController | null = null;
 let metricsTimer: number | null = null;
 
 try {
   const canvas = requiredElement("character-canvas", HTMLCanvasElement);
-  const renderer = new CharacterRenderer(canvas, {
-    onContextLost: () =>
+  renderer = new CharacterRenderer(canvas, {
+    onContextLost: () => {
+      runtime?.suspend("newest");
       callbacks.error(
         "context_lost",
         "The WebGL rendering context was lost.",
         true,
-      ),
-    onContextRestored: () => callbacks.ready(),
+      );
+    },
+    onContextRestored: () => resumeAndSignalReady(runtime),
   });
   const life = new ProceduralLife();
   const repository = new AssetRepository(
     createAssetLoader(),
     import.meta.env.BASE_URL,
   );
-  let runtime: CharacterRuntime | null = null;
-  const controller = new AnimationController({
+  controller = new AnimationController({
     scene: renderer.scene,
     assets: repository,
     adapters: THREE_VRM_PLAYBACK,
-    onAvatarCommitted: (vrm) => renderer.frameAvatar(vrm),
+    onAvatarCommitted: (vrm) => renderer?.frameAvatar(vrm),
     onProceduralUpdate: (vrm, delta) =>
       applyProceduralFrame(vrm, life.update(delta)),
     onOneShotCompleted: () => runtime?.completeActiveReaction(),
@@ -88,23 +100,31 @@ try {
     animations: controller,
     renderer,
     life,
+    reportError: (code, message, recoverable) =>
+      callbacks.error(code, message, recoverable),
+    onDispose: clearMetricsTimer,
   });
+  runtime.suspend("discard");
   receiver = runtime;
-  installCharacterFacade(runtime);
-  renderer.start((delta) => controller.update(delta));
-  callbacks.ready();
+  renderer.start((delta) => controller?.update(delta));
 
   if (import.meta.env.DEV) {
     metricsTimer = window.setInterval(
-      () => callbacks.metrics({ ...renderer.metrics }),
+      () => callbacks.metrics({ ...renderer!.metrics }),
       5_000,
     );
   }
+  installCharacterFacade(runtime);
+  void resumeAndSignalReady(runtime);
 } catch (error) {
-  receiver = new UnavailableCharacterRuntime(errorMessage(error));
+  disposeBootstrapResources(runtime, controller, renderer);
+  const failure = classifyBootstrapFailure(error);
+  receiver = new UnavailableCharacterRuntime(
+    failure.message,
+    clearMetricsTimer,
+  );
   installCharacterFacade(receiver);
-  callbacks.ready();
-  callbacks.error("bootstrap_failed", errorMessage(error), true);
+  callbacks.error(failure.code, failure.message, failure.recoverable);
 }
 
 let tornDown = false;
@@ -113,15 +133,48 @@ window.addEventListener("pagehide", (event) => {
     return;
   }
   tornDown = true;
+  void receiver
+    .receive("dispose", { protocolVersion: 1 })
+    .catch(() => undefined);
+});
+
+async function resumeAndSignalReady(
+  target: CharacterRuntime | null,
+): Promise<void> {
+  if (target !== null && (await target.resume())) {
+    callbacks.ready();
+  }
+}
+
+function clearMetricsTimer(): void {
   if (metricsTimer !== null) {
     window.clearInterval(metricsTimer);
     metricsTimer = null;
   }
-  void receiver.receive("dispose", { protocolVersion: 1 });
-});
+}
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Renderer initialization failed";
+function disposeBootstrapResources(
+  activeRuntime: CharacterRuntime | null,
+  partialController: AnimationController | null,
+  partialRenderer: CharacterRenderer | null,
+): void {
+  if (activeRuntime !== null) {
+    void activeRuntime
+      .receive("dispose", { protocolVersion: 1 })
+      .catch(() => undefined);
+    return;
+  }
+  try {
+    partialController?.dispose();
+  } catch {
+    // Continue so a failed animation teardown cannot leak the renderer.
+  }
+  try {
+    partialRenderer?.dispose();
+  } catch {
+    // Bootstrap failure reporting takes priority over cleanup failures.
+  }
+  clearMetricsTimer();
 }
 
 function requiredElement<T extends HTMLElement>(
@@ -130,7 +183,7 @@ function requiredElement<T extends HTMLElement>(
 ): T {
   const element = document.getElementById(id);
   if (!(element instanceof constructor)) {
-    throw new Error(`Missing required element: ${id}`);
+    throw new RuntimeRootMismatchError(`Missing required element: ${id}`);
   }
   return element;
 }
