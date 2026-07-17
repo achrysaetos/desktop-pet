@@ -73,6 +73,15 @@ struct CharacterNavigationSource: Equatable, Sendable {
 }
 
 enum CharacterBridgeResult {
+    static let timeoutMarker = "commandTimedOut"
+
+    static func outcome(_ result: Any?) -> CharacterBridgeOutcome {
+        if let value = result as? String, value == timeoutMarker {
+            return .timedOut
+        }
+        return isAccepted(result) ? .accepted : .rejected
+    }
+
     static func isAccepted(_ result: Any?) -> Bool {
         guard
             let number = result as? NSNumber,
@@ -82,29 +91,74 @@ enum CharacterBridgeResult {
     }
 }
 
+enum CharacterBridgeOutcome: Equatable, Sendable {
+    case accepted
+    case rejected
+    case timedOut
+}
+
 @MainActor
 struct CharacterBridgeInvocation {
     let body: String
     let arguments: [String: Any]
 
-    static func command(_ command: CharacterBridgeCommand) -> CharacterBridgeInvocation {
+    static func command(
+        _ command: CharacterBridgeCommand,
+        timeoutMilliseconds: Int
+    ) -> CharacterBridgeInvocation {
         switch command {
         case let .snapshot(snapshot, _):
             CharacterBridgeInvocation(
-                body: "return await globalThis.desktopPetCharacter.setSnapshot(snapshot);",
-                arguments: ["snapshot": snapshot.propertyList]
+                body: boundedBody(
+                    call: "globalThis.desktopPetCharacter.setSnapshot(snapshot)"
+                ),
+                arguments: [
+                    "snapshot": snapshot.propertyList,
+                    "timeoutMilliseconds": timeoutMilliseconds
+                ]
             )
         case let .event(event):
             CharacterBridgeInvocation(
-                body: "return await globalThis.desktopPetCharacter.dispatchEvent(event);",
-                arguments: ["event": event.propertyList]
+                body: boundedBody(
+                    call: "globalThis.desktopPetCharacter.dispatchEvent(event)"
+                ),
+                arguments: [
+                    "event": event.propertyList,
+                    "timeoutMilliseconds": timeoutMilliseconds
+                ]
             )
         case let .pointer(pointer):
             CharacterBridgeInvocation(
-                body: "return await globalThis.desktopPetCharacter.setPointer(pointer);",
-                arguments: ["pointer": pointer?.propertyList ?? NSNull()]
+                body: boundedBody(
+                    call: "globalThis.desktopPetCharacter.setPointer(pointer)"
+                ),
+                arguments: [
+                    "pointer": pointer?.propertyList ?? NSNull(),
+                    "timeoutMilliseconds": timeoutMilliseconds
+                ]
             )
         }
+    }
+
+    private static func boundedBody(call: String) -> String {
+        """
+        let timeoutID;
+        try {
+          return await Promise.race([
+            Promise.resolve().then(() => \(call)),
+            new Promise((resolve) => {
+              timeoutID = setTimeout(
+                () => resolve("\(CharacterBridgeResult.timeoutMarker)"),
+                timeoutMilliseconds
+              );
+            })
+          ]);
+        } finally {
+          if (timeoutID !== undefined) {
+            clearTimeout(timeoutID);
+          }
+        }
+        """
     }
 
     static let dispose = CharacterBridgeInvocation(
@@ -133,6 +187,7 @@ final class CharacterWebViewHost: NSObject {
 
     private var scriptMessageHandler: CharacterWeakScriptMessageHandler
     private let now: @MainActor () -> TimeInterval
+    private let commandTimeoutMilliseconds: Int
     private var queue = CharacterCommandQueue()
     private var recovery: CharacterRecoveryStateMachine
     private var currentRuntimeID: String?
@@ -149,9 +204,15 @@ final class CharacterWebViewHost: NSObject {
     private var disposed = false
 
     private static let disposeTimeout: Duration = .seconds(1)
+    private static let defaultCommandTimeoutMilliseconds = 10_000
 
     var hasPendingDisposeTask: Bool { disposeTask != nil }
     var hasPendingBridgeTask: Bool { bridgeTask != nil }
+    var hasActiveBridgeGeneration: Bool { activeBridgeGeneration != nil }
+
+    func retainsDocumentIdentity(for webView: WKWebView) -> Bool {
+        webViewGenerations[ObjectIdentifier(webView)] != nil
+    }
 
     private var isInTerminalFallback: Bool {
         recovery.phase == .fallback
@@ -177,6 +238,8 @@ final class CharacterWebViewHost: NSObject {
         frame: NSRect,
         pagePolicy: CharacterPagePolicy,
         delegate: (any CharacterWebViewHostDelegate)? = nil,
+        commandTimeoutMilliseconds: Int = CharacterWebViewHost
+            .defaultCommandTimeoutMilliseconds,
         now: @escaping @MainActor () -> TimeInterval = {
             ProcessInfo.processInfo.systemUptime
         }
@@ -195,6 +258,7 @@ final class CharacterWebViewHost: NSObject {
         self.pagePolicy = pagePolicy
         self.delegate = delegate
         self.scriptMessageHandler = scriptMessageHandler
+        self.commandTimeoutMilliseconds = max(commandTimeoutMilliseconds, 1)
         self.now = now
         recovery = CharacterRecoveryStateMachine(startedAt: now())
         super.init()
@@ -435,12 +499,15 @@ final class CharacterWebViewHost: NSObject {
             let command = queue.nextCommand()
         else { return }
         let generation = bridgeGeneration
-        let invocation = CharacterBridgeInvocation.command(command)
+        let invocation = CharacterBridgeInvocation.command(
+            command,
+            timeoutMilliseconds: commandTimeoutMilliseconds
+        )
         let commandWebView = webView
         activeBridgeGeneration = generation
         bridgeTask = Task { @MainActor [weak self, weak commandWebView] in
             guard let commandWebView else { return }
-            let succeeded: Bool
+            let outcome: CharacterBridgeOutcome
             do {
                 let result = try await commandWebView.callAsyncJavaScript(
                     invocation.body,
@@ -448,15 +515,15 @@ final class CharacterWebViewHost: NSObject {
                     in: nil,
                     contentWorld: .page
                 )
-                succeeded = CharacterBridgeResult.isAccepted(result)
+                outcome = CharacterBridgeResult.outcome(result)
             } catch {
-                succeeded = false
+                outcome = .rejected
             }
             guard let self else { return }
             self.finishBridgeAttempt(
                 command,
                 generation: generation,
-                succeeded: succeeded,
+                outcome: outcome,
                 wasCancelled: Task.isCancelled
             )
         }
@@ -465,17 +532,31 @@ final class CharacterWebViewHost: NSObject {
     private func finishBridgeAttempt(
         _ command: CharacterBridgeCommand,
         generation: UInt64,
-        succeeded: Bool,
+        outcome: CharacterBridgeOutcome,
         wasCancelled: Bool
     ) {
         guard activeBridgeGeneration == generation else { return }
         bridgeTask = nil
         activeBridgeGeneration = nil
+        if !wasCancelled, outcome == .timedOut {
+            bridgeTimedOut()
+            return
+        }
         guard !wasCancelled, bridgeGeneration == generation else {
             drainQueue()
             return
         }
-        complete(command, generation: generation, succeeded: succeeded)
+        complete(
+            command,
+            generation: generation,
+            succeeded: outcome == .accepted
+        )
+    }
+
+    private func bridgeTimedOut() {
+        guard !disposed, !isInTerminalFallback else { return }
+        queue.commandCompleted(succeeded: false)
+        perform(recovery.webProcessTerminated(at: now()))
     }
 
     private func complete(
