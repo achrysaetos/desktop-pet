@@ -185,8 +185,7 @@ struct PetRootView: View {
                 Image(systemName: "chevron.down")
             }
             .buttonStyle(.borderless)
-            .disabled(!session.pendingRequests.isEmpty)
-            .help(session.pendingRequests.isEmpty ? "Collapse" : "Resolve the pending request first")
+            .help("Hide controls")
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {

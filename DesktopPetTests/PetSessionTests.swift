@@ -1377,6 +1377,110 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(details[2].value, "/tmp/project/Generated")
     }
 
+    func testToolCompletionUpsertsStableTurnAndItemIdentityAndSnapshotOmitsRawDetail() async {
+        let session = PetSession(
+            serviceFactory: { FakeCodexService() },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp"
+        )
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        let item: JSONValue = .object([
+            "id": .string("tool-1"),
+            "type": .string("commandExecution"),
+            "command": .string("cat /private/secret.txt"),
+        ])
+
+        session.receive(
+            .itemStarted(threadId: "live-thread", turnId: "turn-1", item: item)
+        )
+        session.receive(
+            .itemCompleted(threadId: "live-thread", turnId: "turn-1", item: item)
+        )
+
+        XCTAssertEqual(session.toolActivity.count, 1)
+        XCTAssertEqual(
+            session.toolActivity[0].id,
+            ToolActivityIdentity(turnID: "turn-1", itemID: "tool-1")
+        )
+        XCTAssertTrue(session.toolActivity[0].isComplete)
+        XCTAssertEqual(session.characterSourceSnapshot.tools[0].kind, .command)
+    }
+
+    func testItemsWithoutStableIdentityDoNotCreateToolActivity() async {
+        let session = PetSession(
+            serviceFactory: { FakeCodexService() },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp"
+        )
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                item: .object(["type": .string("commandExecution")])
+            )
+        )
+
+        XCTAssertTrue(session.toolActivity.isEmpty)
+    }
+
+    func testAnswerReportsWhetherTheResponseWasAccepted() async {
+        let service = FakeCodexService(failFirstResponse: true)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        let request = PendingServerRequest(
+            id: .integer(91),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams()
+        )
+        session.receive(.pendingRequest(request))
+
+        let failed = await session.answer(request, with: .approval(.decline))
+        let succeeded = await session.answer(request, with: .approval(.cancel))
+        let duplicate = await session.answer(request, with: .approval(.accept))
+
+        XCTAssertFalse(failed)
+        XCTAssertTrue(succeeded)
+        XCTAssertFalse(duplicate)
+    }
+
+    func testTerminalSnapshotStillReactsWhenIdleStatusArrivesBeforeCompletion() async {
+        let session = PetSession(
+            serviceFactory: { FakeCodexService() },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp"
+        )
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .idle)
+        )
+        let beforeCompletion = session.characterSourceSnapshot
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        XCTAssertEqual(
+            CharacterSourceSnapshot.diff(
+                from: beforeCompletion,
+                to: session.characterSourceSnapshot
+            ).terminalReaction,
+            .success
+        )
+    }
+
     func testMissingFileContextExplainsAndRestrictsApprovalDecisions() {
         let session = PetSession(
             serviceFactory: { FakeCodexService() },

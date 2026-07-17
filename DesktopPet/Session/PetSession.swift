@@ -31,22 +31,11 @@ enum PetConnectionState: Equatable, Sendable {
 }
 
 struct ToolActivity: Identifiable, Equatable, Sendable {
-    let id: UUID
+    let id: ToolActivityIdentity
     let title: String
+    let kind: CharacterToolActivityKind
     let detail: String?
     let isComplete: Bool
-
-    init(
-        id: UUID = UUID(),
-        title: String,
-        detail: String? = nil,
-        isComplete: Bool = false
-    ) {
-        self.id = id
-        self.title = title
-        self.detail = detail
-        self.isComplete = isComplete
-    }
 }
 
 struct ApprovalDetail: Identifiable, Equatable, Sendable {
@@ -94,7 +83,9 @@ final class PetSession: ObservableObject {
     @Published private(set) var respondingRequestIDs: Set<RPCID> = []
     @Published private(set) var lastError: String?
     @Published private(set) var operationalError: String?
+    @Published private(set) var terminalTurnID: String?
     @Published private(set) var turnStatus: TurnStatus?
+    @Published private(set) var selectionGeneration = 0
 
     private let serviceFactory: ServiceFactory
     let preferencesController: PetPreferencesController
@@ -108,7 +99,6 @@ final class PetSession: ObservableObject {
     private var startingTurnID: String?
     private var provisionalTurnEvents: [CodexEvent] = []
     private var bufferedSelectionEvents: [CodexEvent] = []
-    private var selectionGeneration = 0
 
     init(
         serviceFactory: @escaping ServiceFactory,
@@ -173,6 +163,8 @@ final class PetSession: ObservableObject {
         isSubmittingInput = false
         activeTurnID = nil
         isTurnActive = false
+        terminalTurnID = nil
+        turnStatus = nil
         clearPendingRequests()
         clearFileChangeContexts()
         if let service {
@@ -271,6 +263,8 @@ final class PetSession: ObservableObject {
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = false
+        terminalTurnID = nil
+        turnStatus = nil
     }
 
     func send() async {
@@ -292,6 +286,7 @@ final class PetSession: ObservableObject {
         resetResponseText()
         clearFileChangeContexts()
         toolActivity = []
+        terminalTurnID = nil
         turnStatus = nil
         lastError = nil
         operationalError = nil
@@ -530,23 +525,26 @@ final class PetSession: ObservableObject {
         }
     }
 
-    func answer(_ request: PendingServerRequest, with answer: ServerRequestAnswer) async {
+    @discardableResult
+    func answer(_ request: PendingServerRequest, with answer: ServerRequestAnswer) async -> Bool {
         guard
             connectionState == .connected,
             let service,
             !respondingRequestIDs.contains(request.id),
             pendingRequests.contains(request)
-        else { return }
+        else { return false }
 
         respondingRequestIDs.insert(request.id)
         autoResolutionTasks.removeValue(forKey: request.id)?.cancel()
 
         do {
             try await service.respond(requestId: request.id, result: answer.result)
+            return true
         } catch {
-            guard respondingRequestIDs.remove(request.id) != nil else { return }
-            guard connectionState == .connected, self.service != nil else { return }
+            guard respondingRequestIDs.remove(request.id) != nil else { return false }
+            guard connectionState == .connected, self.service != nil else { return false }
             lastError = error.localizedDescription
+            return false
         }
     }
 
@@ -596,6 +594,7 @@ final class PetSession: ObservableObject {
         clearFileChangeContexts()
         resetResponseText()
         toolActivity = []
+        terminalTurnID = nil
         turnStatus = nil
         activeTurnID = nil
         petOwnedTurnID = nil
@@ -704,6 +703,8 @@ final class PetSession: ObservableObject {
         case let .turnStarted(threadID, id):
             guard threadID == threadInfo?.id else { return }
             clearFileChangeContexts()
+            terminalTurnID = nil
+            turnStatus = nil
             activeTurnID = id
             isTurnActive = true
 
@@ -720,11 +721,12 @@ final class PetSession: ObservableObject {
                 turnID == petOwnedTurnID
             else { return }
             cacheFileChange(item)
-            if let activity = Self.activity(from: item, completed: false) {
-                toolActivity.append(activity)
-                if toolActivity.count > 30 {
-                    toolActivity.removeFirst(toolActivity.count - 30)
-                }
+            if let activity = Self.activity(
+                from: item,
+                turnID: turnID,
+                completed: false
+            ) {
+                upsertToolActivity(activity)
             }
 
         case let .itemCompleted(threadID, turnID, item):
@@ -733,11 +735,12 @@ final class PetSession: ObservableObject {
                 turnID == petOwnedTurnID
             else { return }
             cacheFileChange(item)
-            if let activity = Self.activity(from: item, completed: true) {
-                toolActivity.append(activity)
-                if toolActivity.count > 30 {
-                    toolActivity.removeFirst(toolActivity.count - 30)
-                }
+            if let activity = Self.activity(
+                from: item,
+                turnID: turnID,
+                completed: true
+            ) {
+                upsertToolActivity(activity)
             }
 
         case let .turnCompleted(threadID, turnID, status, message):
@@ -749,7 +752,7 @@ final class PetSession: ObservableObject {
                     return
                 }
             }
-            finishTurn(status: status, message: message)
+            finishTurn(turnID: turnID, status: status, message: message)
 
         case let .retryingError(threadID, turnID, message, willRetry):
             guard
@@ -799,6 +802,8 @@ final class PetSession: ObservableObject {
             provisionalTurnEvents = []
             bufferedSelectionEvents = []
             isSubmittingInput = false
+            terminalTurnID = nil
+            turnStatus = nil
             lastError = message
             clearPendingRequests()
             clearFileChangeContexts()
@@ -893,12 +898,13 @@ final class PetSession: ObservableObject {
         }
     }
 
-    private func finishTurn(status: TurnStatus, message: String?) {
+    private func finishTurn(turnID: String, status: TurnStatus, message: String?) {
         isTurnActive = false
         activeTurnID = nil
         petOwnedTurnID = nil
         startingTurnID = nil
         provisionalTurnEvents = []
+        terminalTurnID = turnID
         turnStatus = status
         if let message { lastError = message }
         if status == .failed {
@@ -1087,16 +1093,48 @@ final class PetSession: ObservableObject {
         return ""
     }
 
-    private static func activity(from item: JSONValue, completed: Bool) -> ToolActivity? {
+    private func upsertToolActivity(_ activity: ToolActivity) {
+        if let index = toolActivity.firstIndex(where: { $0.id == activity.id }) {
+            toolActivity[index] = activity
+        } else {
+            toolActivity.append(activity)
+        }
+        if toolActivity.count > 30 {
+            toolActivity.removeFirst(toolActivity.count - 30)
+        }
+    }
+
+    private static func activity(
+        from item: JSONValue,
+        turnID: String,
+        completed: Bool
+    ) -> ToolActivity? {
         let type = item["type"]?.stringValue ?? "item"
         guard type != "agentMessage" && type != "userMessage" else { return nil }
+        guard
+            let itemID = item["id"]?.stringValue?.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ),
+            !itemID.isEmpty
+        else { return nil }
         let detail = item["command"]?.stringValue
             ?? item["name"]?.stringValue
             ?? item["path"]?.stringValue
         return ToolActivity(
+            id: ToolActivityIdentity(turnID: turnID, itemID: itemID),
             title: type.replacingOccurrences(of: "_", with: " "),
+            kind: toolKind(for: type),
             detail: detail,
             isComplete: completed
         )
+    }
+
+    private static func toolKind(for type: String) -> CharacterToolActivityKind {
+        let normalized = type.lowercased()
+        if normalized.contains("command") { return .command }
+        if normalized.contains("file") { return .fileChange }
+        if normalized.contains("web") { return .webSearch }
+        if normalized.contains("mcp") { return .integration }
+        return .other
     }
 }
