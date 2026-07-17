@@ -66,6 +66,55 @@ final class ConversationExcerptPolicyTests: XCTestCase {
         )
     }
 
+    func testRejectsStructuralCodeAcrossLanguages() {
+        let codeLikeParagraphs = [
+            "password = readSecret()",
+            "x = 42;",
+            "total += delta",
+            "def reveal():",
+            "function reveal() { return token; }",
+            "const token = readSecret();",
+            "func reveal() -> String { token }",
+            "if (ready) { reveal(); }",
+            "for item in values:\nprint(item)",
+            "import secrets",
+            "from vault import token",
+            "return token",
+            "throw new Error('private')",
+            "value => transform(value)",
+            "handler -> Result",
+            "client.auth.readToken()\ncontinueWork()",
+            #"{"token":"private","enabled":true}"#,
+            #"["private", "values"]"#,
+            "SELECT token FROM credentials WHERE owner = 'alice';",
+        ]
+
+        for paragraph in codeLikeParagraphs {
+            XCTAssertNil(ConversationExcerptPolicy.excerpt(from: paragraph), paragraph)
+        }
+    }
+
+    func testAcceptsNaturalProseThatResemblesCodeKeywords() {
+        let safeParagraphs = [
+            "This is ordinary prose (with useful context).",
+            "Note: the task is ready for review.",
+            "It's ready for the next step.",
+            "1. First, review the completed result.",
+            "The platform functions normally.",
+            "Importantly, the result remains bounded.",
+            "The returned summary is concise.",
+            "A constant improvement is visible.",
+        ]
+
+        for paragraph in safeParagraphs {
+            XCTAssertEqual(
+                ConversationExcerptPolicy.excerpt(from: paragraph),
+                paragraph,
+                paragraph
+            )
+        }
+    }
+
     func testInspectsNoMoreThanFirst2048Characters() {
         let hiddenSafeParagraph = String(repeating: "path/", count: 410).prefix(2_048)
             + "\n\nThis must not be inspected."

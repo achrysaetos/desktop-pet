@@ -50,20 +50,9 @@ enum ConversationExcerptPolicy {
         let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
 
-        let lines = paragraph.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.contains(where: { line in
-            line.hasPrefix("    ") || line.hasPrefix("\t")
-        }) {
-            return true
-        }
+        if isStructurallyCodeLike(paragraph) { return true }
 
-        let patterns = [
-            #"(?m)^\s*(?:```|~~~)"#,
-            #"(?m)^\s*[$%#>]\s+"#,
-            #"\b(?:let|var|func|class|struct|enum|import|return)\b[^\n]*[=(){};]"#,
-            #"(?m)^\s*[A-Za-z_][A-Za-z0-9_.]*\s*\([^\n)]*\)\s*;?\s*$"#,
-            #"(?s)^\s*(?:\{.*\}|\[.*\])\s*$"#,
-            #"(?is)^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP)\b[\s\S]*$"#,
+        let unsafeContentPatterns = [
             #"!\s*\[|\]\s*\("#,
             #"(?i)\b(?:https?://|www\.)"#,
             #"(?:^|[\s(\"'])(?:/|~/|\.\.?/)[^\s]+"#,
@@ -71,8 +60,52 @@ enum ConversationExcerptPolicy {
             #"\b[A-Za-z0-9_.-]+/[A-Za-z0-9_.~/-]+"#,
             #"<\s*/?\s*[A-Za-z][^>]*>"#,
         ]
-        return patterns.contains { pattern in
-            trimmed.range(of: pattern, options: .regularExpression) != nil
+        return unsafeContentPatterns.contains { matches($0, in: trimmed) }
+    }
+
+    private static func isStructurallyCodeLike(_ paragraph: String) -> Bool {
+        let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let lines = paragraph.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.contains(where: { line in
+            line.hasPrefix("    ") || line.hasPrefix("\t")
+        }) {
+            return true
         }
+
+        let paragraphShapes = [
+            #"(?s)^\s*(?:\{.*\}|\[.*\])\s*$"#,
+            #"(?is)^\s*(?:SELECT\b[\s\S]*\bFROM\b|INSERT\b[\s\S]*\bINTO\b|UPDATE\b[\s\S]*\bSET\b|DELETE\b[\s\S]*\bFROM\b|WITH\b[\s\S]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b|(?:CREATE|ALTER|DROP)\b[\s\S]*\b(?:TABLE|VIEW|INDEX|DATABASE)\b)[\s\S]*$"#,
+        ]
+        if paragraphShapes.contains(where: { matches($0, in: trimmed) }) {
+            return true
+        }
+
+        let lineShapes = [
+            #"^\s*(?:```|~~~)"#,
+            #"^\s*[$%#>]\s+"#,
+            #"^(?:(?:public|private|protected|internal|open|static|final|export|default|async)\s+)*(?:(?:let|var|const)\s+[A-Za-z_$][A-Za-z0-9_$]*\b|(?:func|function|def)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(|(?:class|struct|enum|protocol|interface|extension|typealias|type)\s+[A-Za-z_$][A-Za-z0-9_$]*\b)"#,
+            #"^(?:import|from|using|package|#\s*include)\b"#,
+            #"^(?:return|throw|raise|yield|break|continue)\b"#,
+            #"^(?:if|else|elif|for|while|switch|case|guard|do|try|catch|finally)\b.*(?:\(|\)|\{|\}|:|;)"#,
+            #"^(?:await|try)\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*\(.*\)"#,
+            #"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]\n]+\])*\s*(?:[+\-*/%&|^?]|<<|>>)?=(?![=>])\s*.+$"#,
+            #"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*\(.*\)\s*;?$"#,
+            #"=>|->"#,
+            #";\s*$"#,
+            #"^\s*[\{\[]|[\}\]]\s*$"#,
+        ]
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            if lineShapes.contains(where: { matches($0, in: line) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func matches(_ pattern: String, in value: String) -> Bool {
+        value.range(of: pattern, options: .regularExpression) != nil
     }
 }

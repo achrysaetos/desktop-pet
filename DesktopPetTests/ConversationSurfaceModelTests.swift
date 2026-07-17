@@ -442,7 +442,16 @@ final class ConversationSurfaceModelTests: XCTestCase {
     func testAdversarialCodeLikeCompletedResponsesUseExactFallback() {
         let unsafeResponses = [
             "print(secret)",
+            "password = readSecret()",
+            "total += delta",
+            "def reveal():",
+            "function reveal() { return token; }",
+            "import secrets",
+            "return token",
+            "value => transform(value)",
+            "client.auth.readToken()\ncontinueWork()",
             #"{"token":"private","enabled":true}"#,
+            #"["private", "values"]"#,
             "SELECT secret FROM credentials WHERE owner = 'alice';",
         ]
 
