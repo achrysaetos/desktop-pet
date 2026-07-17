@@ -9,8 +9,7 @@ final class PetPanel: NSPanel {
 
 @MainActor
 final class PetPanelController: NSObject {
-    private static let collapsedSize = NSSize(width: 64, height: 64)
-    private static let expandedSize = NSSize(width: 376, height: 640)
+    static let panelSize = NSSize(width: 376, height: 640)
 
     private let session: PetSession
     private var panel: PetPanel!
@@ -19,9 +18,8 @@ final class PetPanelController: NSObject {
         self.session = session
         super.init()
 
-        let initialSize = session.isCollapsed ? Self.collapsedSize : Self.expandedSize
         panel = PetPanel(
-            contentRect: NSRect(origin: .zero, size: initialSize),
+            contentRect: NSRect(origin: .zero, size: Self.panelSize),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -37,11 +35,11 @@ final class PetPanelController: NSObject {
         panel.animationBehavior = .utilityWindow
         panel.contentViewController = NSHostingController(
             rootView: PetRootView(session: session) { [weak self] collapsed in
-                self?.resize(collapsed: collapsed, animated: true)
+                self?.setVisibility(collapsed: collapsed)
             }
         )
 
-        restorePosition(size: initialSize)
+        restorePosition(size: Self.panelSize)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowMoved(_:)),
@@ -51,8 +49,46 @@ final class PetPanelController: NSObject {
     }
 
     func show() {
+        guard !session.isCollapsed else {
+            panel.orderOut(nil)
+            return
+        }
         panel.orderFrontRegardless()
     }
+
+    func open(activate: Bool) {
+        if session.isCollapsed {
+            session.setCollapsed(false)
+        }
+        if activate {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func presentForPendingRequest() {
+        open(activate: false)
+    }
+
+    func toggleFromUser() {
+        if panel.isVisible {
+            session.setCollapsed(true)
+            panel.orderOut(nil)
+        } else {
+            open(activate: true)
+        }
+    }
+
+    func setFrame(_ frame: NSRect) {
+        panel.setFrame(
+            NSRect(origin: frame.origin, size: Self.panelSize),
+            display: panel.isVisible
+        )
+    }
+
+    var isVisible: Bool { panel.isVisible }
 
     private func restorePosition(size: NSSize) {
         if let saved = session.savedWindowPosition {
@@ -68,17 +104,12 @@ final class PetPanelController: NSObject {
         )
     }
 
-    private func resize(collapsed: Bool, animated: Bool) {
-        let size = collapsed ? Self.collapsedSize : Self.expandedSize
-        guard panel.frame.size != size else { return }
-        let oldFrame = panel.frame
-        let target = NSRect(
-            x: oldFrame.maxX - size.width,
-            y: oldFrame.maxY - size.height,
-            width: size.width,
-            height: size.height
-        )
-        panel.setFrame(target, display: true, animate: animated)
+    private func setVisibility(collapsed: Bool) {
+        if collapsed {
+            panel.orderOut(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
     }
 
     @objc private func windowMoved(_ notification: Notification) {

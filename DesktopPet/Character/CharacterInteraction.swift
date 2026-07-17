@@ -1,0 +1,198 @@
+import AppKit
+
+struct CharacterInteractionStateMachine: Sendable {
+    static let dragThreshold: CGFloat = 4
+    static let hoverInterval: TimeInterval = 1.0 / 30.0
+
+    private var pointerDownLocation: NSPoint?
+    private var lastDragLocation: NSPoint?
+    private var dragging = false
+    private var lastHoverTime: TimeInterval?
+
+    mutating func begin(at point: NSPoint) {
+        pointerDownLocation = point
+        lastDragLocation = point
+        dragging = false
+    }
+
+    mutating func drag(to point: NSPoint) -> NSPoint? {
+        guard let pointerDownLocation, let lastDragLocation else { return nil }
+        if !dragging {
+            let distance = hypot(
+                point.x - pointerDownLocation.x,
+                point.y - pointerDownLocation.y
+            )
+            guard distance >= Self.dragThreshold else { return nil }
+            dragging = true
+        }
+        let delta = NSPoint(
+            x: point.x - lastDragLocation.x,
+            y: point.y - lastDragLocation.y
+        )
+        self.lastDragLocation = point
+        return delta
+    }
+
+    mutating func end() -> Bool {
+        guard pointerDownLocation != nil else { return false }
+        let isClick = !dragging
+        pointerDownLocation = nil
+        lastDragLocation = nil
+        dragging = false
+        return isClick
+    }
+
+    mutating func shouldForwardHover(at time: TimeInterval) -> Bool {
+        guard time.isFinite else { return false }
+        if let lastHoverTime, time < lastHoverTime + Self.hoverInterval {
+            return false
+        }
+        lastHoverTime = time
+        return true
+    }
+
+    mutating func resetHoverThrottle() {
+        lastHoverTime = nil
+    }
+}
+
+enum CharacterMenuCommand: Equatable, Sendable {
+    case openPanel
+    case clickThrough
+    case pauseAnimations
+    case reduceMotion
+    case character
+    case size
+    case retryCharacter
+    case resetPosition
+    case quit
+
+    static let statusCommands: [CharacterMenuCommand] = [
+        .openPanel,
+        .clickThrough,
+        .pauseAnimations,
+        .reduceMotion,
+        .character,
+        .size,
+        .retryCharacter,
+        .resetPosition,
+        .quit,
+    ]
+
+    static let contextCommands: [CharacterMenuCommand] = [
+        .openPanel,
+        .clickThrough,
+        .pauseAnimations,
+        .reduceMotion,
+        .retryCharacter,
+        .resetPosition,
+    ]
+}
+
+@MainActor
+protocol CharacterInteractionOverlayDelegate: AnyObject {
+    func characterInteractionOverlayDidOpen(_ overlay: CharacterInteractionOverlay)
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didDragBy delta: NSPoint
+    )
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didHoverAt point: NSPoint?
+    )
+    func characterInteractionOverlayRequestedMenu(
+        _ overlay: CharacterInteractionOverlay,
+        event: NSEvent
+    )
+}
+
+@MainActor
+final class CharacterInteractionOverlay: NSView {
+    weak var delegate: (any CharacterInteractionOverlayDelegate)?
+
+    private var interaction = CharacterInteractionStateMachine()
+    private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Desktop Pet character")
+        setAccessibilityHelp("Open the Desktop Pet panel")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var acceptsFirstResponder: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func updateTrackingAreas() {
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let trackingArea = NSTrackingArea(
+            rect: bounds,
+            options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(trackingArea)
+        self.trackingArea = trackingArea
+        super.updateTrackingAreas()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        interaction.begin(at: screenPoint(for: event))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let delta = interaction.drag(to: screenPoint(for: event)) else { return }
+        delegate?.characterInteractionOverlay(self, didDragBy: delta)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if interaction.end() {
+            delegate?.characterInteractionOverlayDidOpen(self)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        delegate?.characterInteractionOverlayRequestedMenu(self, event: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let time = ProcessInfo.processInfo.systemUptime
+        guard interaction.shouldForwardHover(at: time) else { return }
+        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        interaction.resetHoverThrottle()
+        delegate?.characterInteractionOverlay(self, didHoverAt: nil)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        delegate?.characterInteractionOverlayDidOpen(self)
+        return true
+    }
+
+    private func screenPoint(for event: NSEvent) -> NSPoint {
+        guard let window else { return event.locationInWindow }
+        return window.convertPoint(toScreen: event.locationInWindow)
+    }
+
+    private func normalizedPoint(for event: NSEvent) -> NSPoint? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        return NSPoint(
+            x: min(max(point.x / bounds.width, 0), 1),
+            y: min(max(point.y / bounds.height, 0), 1)
+        )
+    }
+}

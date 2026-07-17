@@ -6,52 +6,11 @@ struct PetRootView: View {
     let onCollapseChanged: (Bool) -> Void
 
     var body: some View {
-        Group {
-            if session.isCollapsed {
-                collapsedView
-                    .frame(width: 64, height: 64)
-            } else {
-                expandedView
-                    .frame(width: 376, height: 640)
+        expandedView
+            .frame(width: 376, height: 640)
+            .onChange(of: session.isCollapsed) { _, value in
+                onCollapseChanged(value)
             }
-        }
-        .onChange(of: session.isCollapsed) { _, value in
-            onCollapseChanged(value)
-        }
-    }
-
-    private var collapsedView: some View {
-        Button {
-            session.setCollapsed(false)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.indigo, Color.purple.opacity(0.85)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        Image(systemName: "pawprint.fill")
-                            .font(.system(size: 27, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 19, height: 19)
-                    .overlay {
-                        Image(systemName: statusIcon)
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .overlay(Circle().stroke(.white, lineWidth: 2))
-            }
-        }
-        .buttonStyle(.plain)
-        .help("Open Desktop Pet — \(statusText)")
-        .accessibilityLabel("Desktop Pet, \(statusText)")
     }
 
     private var expandedView: some View {
