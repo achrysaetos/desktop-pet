@@ -72,11 +72,13 @@ describe("BehaviorDirector", () => {
     const snapshot = makeSnapshot(10n);
     harness.director.setSnapshot(snapshot);
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
 
     expect(harness.director.replaySnapshot(snapshot)).toBe(true);
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.director.hasActiveReaction).toBe(false);
+    expect(harness.reactions).toHaveLength(1);
     harness.complete(0);
     expect(harness.completed).toEqual([]);
   });
@@ -159,11 +161,13 @@ describe("BehaviorDirector", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
 
     harness.director.setSnapshot(makeSnapshot(2n, { mode: "needsInput" }));
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.director.hasActiveReaction).toBe(false);
+    expect(harness.reactions).toHaveLength(1);
   });
 
   it("rejects duplicate and stale event sequences", () => {

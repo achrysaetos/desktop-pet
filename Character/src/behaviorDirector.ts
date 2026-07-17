@@ -186,30 +186,25 @@ export class BehaviorDirector {
       !samePersistentBehavior(persistentBehavior(previous), persistent);
     const invalidatesReaction = previous !== null &&
       (forcePersistent || reactionInvalidatedBy(previous, snapshot));
-    const pending = invalidatesReaction
-      ? this.cancelActiveReaction()
-      : null;
+    if (invalidatesReaction) {
+      this.cancelReactionGeneration();
+    }
     this.snapshot = snapshot;
     this.allowsProceduralGaze = persistent.gaze === "ambient";
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
     }
-    if (pending !== null) {
-      this.startReaction(pending);
-    }
   }
 
-  private cancelActiveReaction(): QueuedReaction | null {
+  private cancelReactionGeneration(): void {
+    this.pending = null;
     if (this.active === null) {
-      return null;
+      return;
     }
 
     this.generation += 1;
     this.active = null;
     this.sink.cancelReaction(this.generation);
-    const pending = this.pending;
-    this.pending = null;
-    return pending;
   }
 
   private startReaction(queued: QueuedReaction): void {
