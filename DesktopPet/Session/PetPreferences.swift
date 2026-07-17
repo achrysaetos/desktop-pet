@@ -140,6 +140,8 @@ final class PetPreferencesController: ObservableObject {
     @Published private(set) var preferences: PetPreferences
     @Published private(set) var quietModeUntil: Date?
     @Published private(set) var isClickThrough = false
+    @Published private(set) var clickThroughUntil: Date?
+    @Published private(set) var prefersReducedMotion = false
 
     private let store: any PetPreferencesStoring
 
@@ -168,7 +170,24 @@ final class PetPreferencesController: ObservableObject {
         quietModeUntil.map { date < $0 } ?? false
     }
 
-    func setClickThrough(_ enabled: Bool) {
+    func setClickThrough(_ enabled: Bool, now: Date = Date()) {
         isClickThrough = enabled
+        clickThroughUntil = enabled
+            ? CharacterClickThroughPolicy.deadline(startingAt: now)
+            : nil
+    }
+
+    func setReduceMotion(_ enabled: Bool) {
+        prefersReducedMotion = enabled
+    }
+
+    func refreshEphemeralState(at date: Date = Date()) {
+        if let quietModeUntil, date >= quietModeUntil {
+            self.quietModeUntil = nil
+        }
+        if !CharacterClickThroughPolicy.isActive(until: clickThroughUntil, at: date) {
+            clickThroughUntil = nil
+            isClickThrough = false
+        }
     }
 }

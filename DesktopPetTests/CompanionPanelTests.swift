@@ -98,6 +98,43 @@ final class CompanionPanelTests: XCTestCase {
         XCTAssertFalse(controller.characterPanel.isVisible)
         XCTAssertFalse(controller.controlsPanel.isVisible)
     }
+
+    func testClickThroughOnlyAffectsCharacterPanelAndExpires() async {
+        let now = Date(timeIntervalSinceReferenceDate: 2_000)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 1_200, height: 900)
+        let preferences = PetPreferencesController(
+            store: CompanionPreferencesStore(PetPreferences())
+        )
+        let controller = CompanionWindowController(
+            session: PetSession(preferencesController: preferences),
+            preferencesController: preferences,
+            hostFactory: { nil },
+            visibleFrames: { [visibleFrame] },
+            fallbackVisibleFrame: { visibleFrame }
+        )
+
+        preferences.setClickThrough(true, now: now)
+        controller.refreshEphemeralState(at: now)
+        XCTAssertTrue(controller.characterPanel.ignoresMouseEvents)
+        XCTAssertFalse(controller.controlsPanel.ignoresMouseEvents)
+
+        controller.refreshEphemeralState(
+            at: CharacterClickThroughPolicy.deadline(startingAt: now)
+        )
+        XCTAssertFalse(controller.characterPanel.ignoresMouseEvents)
+        XCTAssertFalse(preferences.isClickThrough)
+        await controller.shutdown()
+    }
+
+    func testCharacterPressButtonNotifiesOwnerAtMouseDownBoundary() {
+        let button = CharacterPressButton()
+        var pressCount = 0
+        button.onPress = { pressCount += 1 }
+
+        button.notifyPress()
+
+        XCTAssertEqual(pressCount, 1)
+    }
 }
 
 private final class CompanionPreferencesStore: PetPreferencesStoring, @unchecked Sendable {

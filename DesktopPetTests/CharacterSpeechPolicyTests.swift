@@ -2,6 +2,58 @@ import XCTest
 @testable import DesktopPet
 
 final class CharacterSpeechPolicyTests: XCTestCase {
+    func testQuietVisibilityKeepsPersistentRequestsAndErrorsOnly() {
+        let request = CharacterSpeechBubble(
+            text: "Approval needed",
+            target: .request(.integer(1)),
+            isPersistent: true,
+            dwell: 0
+        )
+        let error = CharacterSpeechBubble(
+            text: "Something went wrong",
+            target: .error,
+            isPersistent: true,
+            dwell: 0
+        )
+        let response = CharacterSpeechBubble(
+            text: "Done.",
+            target: .response,
+            isPersistent: false,
+            dwell: 3
+        )
+        let tool = CharacterSpeechBubble(
+            text: "Working…",
+            target: .tool(ToolActivityIdentity(turnID: "turn-1", itemID: "tool-1")),
+            isPersistent: false,
+            dwell: 3
+        )
+
+        XCTAssertTrue(CharacterSpeechVisibilityPolicy.shouldShow(
+            request,
+            showsResponsePreviews: false,
+            showsNonActionableBubbles: false,
+            quietMode: true
+        ))
+        XCTAssertTrue(CharacterSpeechVisibilityPolicy.shouldShow(
+            error,
+            showsResponsePreviews: false,
+            showsNonActionableBubbles: false,
+            quietMode: true
+        ))
+        XCTAssertFalse(CharacterSpeechVisibilityPolicy.shouldShow(
+            response,
+            showsResponsePreviews: true,
+            showsNonActionableBubbles: true,
+            quietMode: true
+        ))
+        XCTAssertFalse(CharacterSpeechVisibilityPolicy.shouldShow(
+            tool,
+            showsResponsePreviews: true,
+            showsNonActionableBubbles: true,
+            quietMode: true
+        ))
+    }
+
     func testPriorityIsActionableErrorConversationToolThenAmbient() {
         let actionable = request(.integer(7), kind: .approval)
         let rawError = "secret /Users/example/private.txt"

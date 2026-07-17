@@ -15,6 +15,25 @@ struct CharacterSpeechBubble: Equatable, Sendable {
     let dwell: TimeInterval
 }
 
+enum CharacterSpeechVisibilityPolicy: Sendable {
+    static func shouldShow(
+        _ bubble: CharacterSpeechBubble,
+        showsResponsePreviews: Bool,
+        showsNonActionableBubbles: Bool,
+        quietMode: Bool
+    ) -> Bool {
+        if quietMode, !bubble.isPersistent { return false }
+        return switch bubble.target {
+        case .request, .error:
+            true
+        case .response:
+            showsResponsePreviews
+        case .tool, .ambient:
+            showsNonActionableBubbles
+        }
+    }
+}
+
 enum CharacterSpeechDirective: Equatable, Sendable {
     case none
     case present(CharacterSpeechBubble)

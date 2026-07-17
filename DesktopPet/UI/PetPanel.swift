@@ -19,6 +19,7 @@ final class CompanionWindowController: NSObject {
     private let fallbackVisibleFrameProvider: @MainActor () -> NSRect
 
     private var preferencesCancellable: AnyCancellable?
+    private var ephemeralPreferencesCancellable: AnyCancellable?
     private var sessionCancellable: AnyCancellable?
     private var notificationTokens: [NSObjectProtocol] = []
     private var currentPreferences: PetPreferences
@@ -34,6 +35,21 @@ final class CompanionWindowController: NSObject {
     private var didShutdown = false
     private var sessionUpdateScheduled = false
     private var currentSpeechBubble: CharacterSpeechBubble?
+    private var requestedAvatar: CharacterAvatar?
+    private var rendererReady = false
+    private var currentAttentionMode: CharacterAttentionMode = .none
+    private var pointerInteraction = CharacterPointerInteractionPolicy()
+    private var lastAttentionTarget: CharacterAttentionTarget?
+    private var pointerPollingTask: Task<Void, Never>?
+    private var pointerPollingGeneration = 0
+    private var configurationSubmissions = CharacterCommandSubmissionGeneration()
+    private var intentSubmissions = CharacterCommandSubmissionGeneration()
+    private var attentionSubmissions = CharacterCommandSubmissionGeneration()
+    private var visibilitySubmissions = CharacterCommandSubmissionGeneration()
+    private var reactionSubmissions = CharacterCommandSubmissionGeneration()
+    private var ephemeralExpiryTask: Task<Void, Never>?
+    private var ephemeralExpiryGeneration = 0
+    private var effectiveReduceMotion = false
 
     init(
         session: PetSession,
@@ -90,6 +106,8 @@ final class CompanionWindowController: NSObject {
                 self?.applyControlsVisibility(hidden: hidden, activate: false)
             } onRequestAnswer: { [weak self] request, answer in
                 self?.answer(request, with: answer)
+            } onCharacterSettingsAction: { [weak self] action in
+                self?.handleCharacterSettingsAction(action)
             }
         )
         controlsPanel.setFrame(layout.controlsFrame, display: false)
@@ -103,6 +121,9 @@ final class CompanionWindowController: NSObject {
         surfaceView.onClick = { [weak self] in
             self?.handleCharacterClick()
         }
+        surfaceView.onPress = { [weak self] in
+            self?.pointerInteraction.notePress()
+        }
         surfaceView.onRetry = { [weak self] in
             self?.retryRenderer()
         }
@@ -111,10 +132,18 @@ final class CompanionWindowController: NSObject {
         }
 
         connectBehaviorCoordinator()
+        effectiveReduceMotion = preferredReduceMotion
 
         if let host {
             host.onStateChange = { [weak self] state in
                 self?.presentHostState(state)
+            }
+            host.commandBridge.onConfigurationApplied = { [weak self] configuration in
+                self?.configurationApplied(configuration)
+            }
+            host.commandBridge.onConfigurationRejected = {
+                [weak self] configuration, rejection in
+                self?.configurationRejected(configuration, rejection: rejection)
             }
             presentHostState(host.state)
             configureHost()
@@ -124,6 +153,7 @@ final class CompanionWindowController: NSObject {
         }
 
         observePreferences()
+        observeEphemeralPreferences()
         observeSession()
         installEnvironmentObservers()
         behaviorCoordinator.update(
@@ -159,11 +189,21 @@ final class CompanionWindowController: NSObject {
     func shutdown() async {
         guard !didShutdown, !isShuttingDown else { return }
         isShuttingDown = true
+        configurationSubmissions.invalidate()
+        intentSubmissions.invalidate()
+        attentionSubmissions.invalidate()
+        visibilitySubmissions.invalidate()
+        reactionSubmissions.invalidate()
         renderEnvironment.terminating = true
         surfaceView.isInteractionEnabled = false
+        stopPointerPolling()
+        cancelEphemeralExpiry()
+        characterPanel.ignoresMouseEvents = false
         removeEnvironmentObservers()
         preferencesCancellable?.cancel()
         preferencesCancellable = nil
+        ephemeralPreferencesCancellable?.cancel()
+        ephemeralPreferencesCancellable = nil
         sessionCancellable?.cancel()
         sessionCancellable = nil
         behaviorCoordinator.shutdown()
@@ -191,6 +231,21 @@ final class CompanionWindowController: NSObject {
             }
     }
 
+    private func observeEphemeralPreferences() {
+        ephemeralPreferencesCancellable = Publishers.CombineLatest4(
+            preferencesController.$quietModeUntil,
+            preferencesController.$isClickThrough,
+            preferencesController.$clickThroughUntil,
+            preferencesController.$prefersReducedMotion
+        )
+        .dropFirst()
+        .sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applyEphemeralState()
+            }
+        }
+    }
+
     private func apply(preferences: PetPreferences) {
         guard !isShuttingDown else { return }
         let previous = currentPreferences
@@ -214,6 +269,27 @@ final class CompanionWindowController: NSObject {
             refreshSpeechVisibility()
         }
         applyControlsVisibility(hidden: preferences.controlsHidden, activate: false)
+    }
+
+    func refreshEphemeralState(at date: Date = Date()) {
+        guard !isShuttingDown else { return }
+        preferencesController.refreshEphemeralState(at: date)
+        applyEphemeralState(now: date)
+    }
+
+    private func applyEphemeralState(now: Date = Date()) {
+        guard !isShuttingDown else { return }
+        characterPanel.ignoresMouseEvents = preferencesController.isClickThrough
+        refreshSpeechVisibility()
+
+        let reduceMotion = preferredReduceMotion
+        if reduceMotion != effectiveReduceMotion {
+            effectiveReduceMotion = reduceMotion
+            configureHost()
+        }
+
+        updatePointerPolling()
+        scheduleEphemeralExpiry(now: now)
     }
 
     private func applyControlsVisibility(hidden: Bool, activate: Bool) {
@@ -279,12 +355,47 @@ final class CompanionWindowController: NSObject {
     private func configureHost() {
         guard let host, !isShuttingDown else { return }
         let configuration = CharacterConfiguration(
-            avatar: currentPreferences.avatar,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            avatar: requestedAvatar ?? currentPreferences.avatar,
+            reduceMotion: preferredReduceMotion,
             maximumPixelRatio: 1.5
         )
-        Task { @MainActor [weak host] in
+        let generation = configurationSubmissions.issue()
+        Task { @MainActor [weak self, weak host] in
+            guard let self,
+                  self.configurationSubmissions.isCurrent(generation),
+                  !self.isShuttingDown else { return }
             await host?.commandBridge.configure(configuration)
+        }
+    }
+
+    private var preferredReduceMotion: Bool {
+        CharacterReduceMotionPolicy.isEnabled(
+            system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            user: preferencesController.prefersReducedMotion
+        )
+    }
+
+    private func configurationApplied(_ configuration: CharacterConfiguration) {
+        guard requestedAvatar == configuration.avatar else { return }
+        requestedAvatar = nil
+        preferencesController.update { $0.avatar = configuration.avatar }
+    }
+
+    private func configurationRejected(
+        _ configuration: CharacterConfiguration,
+        rejection: CharacterCommandRejection
+    ) {
+        guard case let .avatarConfigurationFailed(_, retainedActiveAvatar) = rejection,
+              requestedAvatar == configuration.avatar else { return }
+        let shouldRestoreDurableAvatar = CharacterAvatarSelectionPolicy
+            .shouldRestoreDurableAvatar(
+                rejected: configuration.avatar,
+                requested: requestedAvatar,
+                retainedActiveAvatar: retainedActiveAvatar
+            )
+        requestedAvatar = nil
+        if shouldRestoreDurableAvatar {
+            configureHost()
         }
     }
 
@@ -292,21 +403,28 @@ final class CompanionWindowController: NSObject {
         guard !isShuttingDown else { return }
         switch state {
         case .loading:
+            rendererReady = false
             behaviorCoordinator.setRendererFailed(false)
             surfaceView.showLoading()
         case .ready:
+            rendererReady = true
             behaviorCoordinator.setRendererFailed(false)
             guard let webView = host?.webView else {
+                rendererReady = false
                 surfaceView.showFallback(canRetry: true)
+                updatePointerPolling()
                 return
             }
             surfaceView.showRenderer(webView)
         case .nativeFallback:
+            rendererReady = false
             behaviorCoordinator.setRendererFailed(true)
             surfaceView.showFallback(canRetry: true)
         case .disposed:
+            rendererReady = false
             surfaceView.showFallback(canRetry: false)
         }
+        updatePointerPolling()
     }
 
     private func retryRenderer() {
@@ -315,14 +433,44 @@ final class CompanionWindowController: NSObject {
         host.retry()
     }
 
+    private func handleCharacterSettingsAction(_ action: CharacterSettingsAction) {
+        guard !isShuttingDown else { return }
+        switch action {
+        case let .selectAvatar(avatar):
+            guard avatar != (requestedAvatar ?? currentPreferences.avatar) else { return }
+            requestedAvatar = avatar
+            configureHost()
+        case let .react(reaction):
+            behaviorCoordinator.react(reaction)
+        case .retryRenderer:
+            retryRenderer()
+        }
+    }
+
     private func connectBehaviorCoordinator() {
-        behaviorCoordinator.onIntent = { [weak host] intent in
-            Task { @MainActor [weak host] in
+        behaviorCoordinator.onIntent = { [weak self] intent in
+            guard let self else { return }
+            currentAttentionMode = intent.attention
+            if intent.attention != .cursor {
+                publishAttentionTarget(
+                    CharacterAttentionTarget(x: 0, y: 0, active: false)
+                )
+            }
+            let generation = intentSubmissions.issue()
+            Task { @MainActor [weak self, weak host] in
+                guard let self,
+                      self.intentSubmissions.isCurrent(generation),
+                      !self.isShuttingDown else { return }
                 await host?.commandBridge.setIntent(intent)
             }
         }
-        behaviorCoordinator.onReaction = { [weak host] reaction in
-            Task { @MainActor [weak host] in
+        behaviorCoordinator.onReaction = { [weak self] reaction in
+            guard let self else { return }
+            let generation = reactionSubmissions.issue()
+            Task { @MainActor [weak self, weak host] in
+                guard let self,
+                      self.reactionSubmissions.isCurrent(generation),
+                      !self.isShuttingDown else { return }
                 await host?.commandBridge.react(reaction)
             }
         }
@@ -379,14 +527,12 @@ final class CompanionWindowController: NSObject {
     }
 
     private func shouldShow(_ bubble: CharacterSpeechBubble) -> Bool {
-        switch bubble.target {
-        case .request, .error:
-            true
-        case .response:
-            currentPreferences.showsResponsePreviews
-        case .tool, .ambient:
-            currentPreferences.showsNonActionableBubbles
-        }
+        CharacterSpeechVisibilityPolicy.shouldShow(
+            bubble,
+            showsResponsePreviews: currentPreferences.showsResponsePreviews,
+            showsNonActionableBubbles: currentPreferences.showsNonActionableBubbles,
+            quietMode: preferencesController.isQuietModeActive()
+        )
     }
 
     private func openControls(for target: CharacterSpeechTarget) {
@@ -441,6 +587,7 @@ final class CompanionWindowController: NSObject {
             NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             center: workspaceCenter
         ) {
+            $0.effectiveReduceMotion = $0.preferredReduceMotion
             $0.configureHost()
         }
     }
@@ -476,10 +623,126 @@ final class CompanionWindowController: NSObject {
     }
 
     private func publishRenderVisibility() {
-        guard let visible = visibilityTracker.update(renderEnvironment), let host else { return }
-        Task { @MainActor [weak host] in
+        let visibilityChange = visibilityTracker.update(renderEnvironment)
+        updatePointerPolling()
+        guard let visible = visibilityChange, let host else { return }
+        let generation = visibilitySubmissions.issue()
+        Task { @MainActor [weak self, weak host] in
+            guard let self,
+                  self.visibilitySubmissions.isCurrent(generation),
+                  !self.isShuttingDown else { return }
             await host?.commandBridge.setVisibility(visible)
         }
+    }
+
+    private func updatePointerPolling() {
+        let shouldPoll = renderEnvironment.shouldRender
+            && rendererReady
+            && !isShuttingDown
+        if shouldPoll {
+            startPointerPolling()
+        } else {
+            stopPointerPolling()
+        }
+    }
+
+    private func startPointerPolling() {
+        guard pointerPollingTask == nil else { return }
+        pointerPollingGeneration &+= 1
+        let generation = pointerPollingGeneration
+        pointerPollingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard self?.canPollPointer(generation: generation) == true else { return }
+                self?.samplePointer()
+                do {
+                    try await Task.sleep(for: .seconds(1.0 / 15.0))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private func canPollPointer(generation: Int) -> Bool {
+        generation == pointerPollingGeneration
+            && renderEnvironment.shouldRender
+            && rendererReady
+            && !isShuttingDown
+    }
+
+    private func stopPointerPolling() {
+        pointerPollingGeneration &+= 1
+        pointerPollingTask?.cancel()
+        pointerPollingTask = nil
+        let reset = pointerInteraction.update(
+            mouseLocation: .zero,
+            characterFrame: characterPanel.frame,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            isPressed: false,
+            isActive: false
+        )
+        publishAttentionTarget(reset.attention)
+    }
+
+    private func samplePointer() {
+        let result = pointerInteraction.update(
+            mouseLocation: NSEvent.mouseLocation,
+            characterFrame: characterPanel.frame,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            isPressed: NSEvent.pressedMouseButtons != 0
+                || preferencesController.isClickThrough,
+            isActive: true
+        )
+        let attention = currentAttentionMode == .cursor
+            ? result.attention
+            : CharacterAttentionTarget(x: 0, y: 0, active: false)
+        publishAttentionTarget(attention)
+        if result.didPet, !preferencesController.isClickThrough {
+            behaviorCoordinator.react(.pet)
+        }
+    }
+
+    private func publishAttentionTarget(_ target: CharacterAttentionTarget) {
+        guard target != lastAttentionTarget else { return }
+        lastAttentionTarget = target
+        guard let host else { return }
+        let generation = attentionSubmissions.issue()
+        Task { @MainActor [weak self, weak host] in
+            guard let self,
+                  self.attentionSubmissions.isCurrent(generation),
+                  !self.isShuttingDown else { return }
+            await host?.commandBridge.setAttentionTarget(target)
+        }
+    }
+
+    private func scheduleEphemeralExpiry(now: Date) {
+        cancelEphemeralExpiry()
+        let deadlines = [
+            preferencesController.quietModeUntil,
+            preferencesController.clickThroughUntil,
+        ].compactMap { $0 }
+        guard let deadline = deadlines.min() else { return }
+
+        ephemeralExpiryGeneration &+= 1
+        let generation = ephemeralExpiryGeneration
+        let delay = max(0, deadline.timeIntervalSince(now))
+        ephemeralExpiryTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard let self,
+                  generation == self.ephemeralExpiryGeneration,
+                  !self.isShuttingDown else { return }
+            self.refreshEphemeralState()
+        }
+    }
+
+    private func cancelEphemeralExpiry() {
+        ephemeralExpiryGeneration &+= 1
+        ephemeralExpiryTask?.cancel()
+        ephemeralExpiryTask = nil
     }
 }
 
@@ -488,6 +751,7 @@ private final class CharacterSurfaceView: NSView {
     var onDrag: ((NSRect) -> Void)?
     var onDragEnded: ((NSRect) -> Void)?
     var onClick: (() -> Void)?
+    var onPress: (() -> Void)?
     var onRetry: (() -> Void)? {
         didSet { fallbackView.onRetry = onRetry }
     }
@@ -514,6 +778,8 @@ private final class CharacterSurfaceView: NSView {
         interactionView.onDrag = { [weak self] in self?.onDrag?($0) }
         interactionView.onDragEnded = { [weak self] in self?.onDragEnded?($0) }
         interactionView.onClick = { [weak self] in self?.onClick?() }
+        interactionView.onPress = { [weak self] in self?.onPress?() }
+        bubbleView.onPress = { [weak self] in self?.onPress?() }
 
         addFillingSubview(interactionView)
         addFillingSubview(fallbackView)
@@ -585,9 +851,12 @@ private final class CharacterSurfaceView: NSView {
 @MainActor
 private final class CharacterBubbleView: NSVisualEffectView {
     var onClick: ((CharacterSpeechTarget) -> Void)?
+    var onPress: (() -> Void)? {
+        didSet { button.onPress = onPress }
+    }
 
     private let label = NSTextField(wrappingLabelWithString: "")
-    private let button = NSButton()
+    private let button = CharacterPressButton()
     private var target: CharacterSpeechTarget?
 
     override init(frame frameRect: NSRect) {
@@ -642,10 +911,25 @@ private final class CharacterBubbleView: NSVisualEffectView {
 }
 
 @MainActor
+final class CharacterPressButton: NSButton {
+    var onPress: (() -> Void)?
+
+    func notifyPress() {
+        onPress?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        notifyPress()
+        super.mouseDown(with: event)
+    }
+}
+
+@MainActor
 private final class CharacterInteractionView: NSView {
     var onDrag: ((NSRect) -> Void)?
     var onDragEnded: ((NSRect) -> Void)?
     var onClick: (() -> Void)?
+    var onPress: (() -> Void)?
     var isInteractionEnabled = true
 
     private var gesture = CharacterDragGesture()
@@ -654,6 +938,7 @@ private final class CharacterInteractionView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard isInteractionEnabled, let window else { return }
+        onPress?()
         gesture.begin(at: NSEvent.mouseLocation, frame: window.frame)
     }
 

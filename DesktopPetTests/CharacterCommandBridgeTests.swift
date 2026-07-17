@@ -172,6 +172,74 @@ struct CharacterCommandBridgeTests {
     }
 
     @Test
+    func configurationLifecycleReportsAppliedAndCurrentRejectedAvatar() async throws {
+        let caller = RecordingCharacterJavaScriptCaller()
+        let bridge = CharacterCommandBridge(caller: caller)
+        var applied: [CharacterAvatar] = []
+        var rejected: [CharacterAvatar] = []
+        bridge.onConfigurationApplied = { applied.append($0.avatar) }
+        bridge.onConfigurationRejected = { configuration, _ in
+            rejected.append(configuration.avatar)
+        }
+        await bridge.markReady()
+        await bridge.configure(configuration(avatar: .female))
+
+        caller.suspendNextCall()
+        let switchAvatar = Task {
+            await bridge.configure(self.configuration(avatar: .male))
+        }
+        await caller.waitUntilCallCount(2)
+        caller.failSuspendedCall(with: CharacterCommandRejection.avatarConfigurationFailed(
+            "avatar unusable",
+            retainedActiveAvatar: false
+        ))
+        await switchAvatar.value
+
+        #expect(applied == [.female])
+        #expect(rejected == [.male])
+    }
+
+    @Test
+    func rejectedFirstSelectionQueuesDurableAvatarForRetry() async throws {
+        let caller = RecordingCharacterJavaScriptCaller()
+        let bridge = CharacterCommandBridge(caller: caller)
+        let durableAvatar = CharacterAvatar.female
+        var requestedAvatar: CharacterAvatar? = .male
+        var recoveryTask: Task<Void, Never>?
+        bridge.onConfigurationRejected = { configuration, rejection in
+            guard case let .avatarConfigurationFailed(_, retainedActiveAvatar) = rejection,
+                  CharacterAvatarSelectionPolicy.shouldRestoreDurableAvatar(
+                    rejected: configuration.avatar,
+                    requested: requestedAvatar,
+                    retainedActiveAvatar: retainedActiveAvatar
+                  ) else { return }
+            requestedAvatar = nil
+            recoveryTask = Task {
+                await bridge.configure(self.configuration(avatar: durableAvatar))
+            }
+        }
+        await bridge.markReady()
+
+        caller.suspendNextCall()
+        let rejectedSelection = Task {
+            await bridge.configure(self.configuration(avatar: .male))
+        }
+        await caller.waitUntilCallCount(1)
+        caller.failSuspendedCall(with: CharacterCommandRejection.avatarConfigurationFailed(
+            "avatar unusable",
+            retainedActiveAvatar: false
+        ))
+        await rejectedSelection.value
+        await recoveryTask?.value
+
+        await bridge.markReady()
+
+        #expect(requestedAvatar == nil)
+        #expect(caller.calls.map(\.operation) == [.configure, .configure])
+        #expect(caller.calls[1].payload.objectValue?["avatar"] == .string("female"))
+    }
+
+    @Test
     func disposeIsTerminalAndEmittedAtMostOnce() async throws {
         let caller = RecordingCharacterJavaScriptCaller()
         let bridge = CharacterCommandBridge(caller: caller)

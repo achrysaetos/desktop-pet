@@ -1,12 +1,19 @@
 import AppKit
 import SwiftUI
 
+enum CharacterSettingsAction: Sendable {
+    case selectAvatar(CharacterAvatar)
+    case react(CharacterReaction)
+    case retryRenderer
+}
+
 struct PetRootView: View {
     @ObservedObject var session: PetSession
     @ObservedObject var preferencesController: PetPreferencesController
     @ObservedObject var navigationController: CharacterNavigationController
     let onControlsHiddenChanged: (Bool) -> Void
     let onRequestAnswer: (PendingServerRequest, ServerRequestAnswer) -> Void
+    let onCharacterSettingsAction: (CharacterSettingsAction) -> Void
 
     var body: some View {
         expandedView
@@ -174,6 +181,7 @@ struct PetRootView: View {
             }
             .buttonStyle(.borderless)
             .help("Hide controls")
+            characterSettingsMenu
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {
@@ -184,6 +192,107 @@ struct PetRootView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var characterSettingsMenu: some View {
+        Menu {
+            Picker("Avatar", selection: avatarSelection) {
+                Text("Female").tag(CharacterAvatar.female)
+                Text("Male").tag(CharacterAvatar.male)
+            }
+            Picker("Character Size", selection: characterSizeSelection) {
+                ForEach(CharacterSize.allCases, id: \.self) { size in
+                    Text(size.rawValue.capitalized).tag(size)
+                }
+            }
+
+            Divider()
+            Toggle("Reduce Motion", isOn: reduceMotionSelection)
+            Toggle("Response Previews", isOn: responsePreviewSelection)
+            Toggle("Activity Bubbles", isOn: activityBubbleSelection)
+
+            Divider()
+            Button(quietModeButtonTitle) {
+                if preferencesController.isQuietModeActive() {
+                    preferencesController.disableQuietMode()
+                } else {
+                    preferencesController.enableQuietMode()
+                }
+            }
+            Toggle("Click Through for 10 Minutes", isOn: clickThroughSelection)
+
+            Divider()
+            Button("Arms Dance") {
+                onCharacterSettingsAction(.react(.playfulDanceArms))
+            }
+            Button("Snake Dance") {
+                onCharacterSettingsAction(.react(.playfulDanceSnake))
+            }
+            Button("Retry / Reload Character") {
+                onCharacterSettingsAction(.retryRenderer)
+            }
+        } label: {
+            Image(systemName: "gearshape")
+        }
+        .menuStyle(.borderlessButton)
+        .help("Character settings")
+    }
+
+    private var avatarSelection: Binding<CharacterAvatar> {
+        Binding(
+            get: { preferencesController.preferences.avatar },
+            set: { onCharacterSettingsAction(.selectAvatar($0)) }
+        )
+    }
+
+    private var characterSizeSelection: Binding<CharacterSize> {
+        Binding(
+            get: { preferencesController.preferences.characterSize },
+            set: { size in
+                preferencesController.update { $0.characterSize = size }
+            }
+        )
+    }
+
+    private var reduceMotionSelection: Binding<Bool> {
+        Binding(
+            get: {
+                preferencesController.prefersReducedMotion
+                    || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            },
+            set: { preferencesController.setReduceMotion($0) }
+        )
+    }
+
+    private var responsePreviewSelection: Binding<Bool> {
+        Binding(
+            get: { preferencesController.preferences.showsResponsePreviews },
+            set: { value in
+                preferencesController.update { $0.showsResponsePreviews = value }
+            }
+        )
+    }
+
+    private var activityBubbleSelection: Binding<Bool> {
+        Binding(
+            get: { preferencesController.preferences.showsNonActionableBubbles },
+            set: { value in
+                preferencesController.update { $0.showsNonActionableBubbles = value }
+            }
+        )
+    }
+
+    private var clickThroughSelection: Binding<Bool> {
+        Binding(
+            get: { preferencesController.isClickThrough },
+            set: { preferencesController.setClickThrough($0) }
+        )
+    }
+
+    private var quietModeButtonTitle: String {
+        preferencesController.isQuietModeActive()
+            ? "End Quiet Mode"
+            : "Quiet for 1 Hour"
     }
 
     private var statusPanel: some View {

@@ -66,7 +66,7 @@ final class PetPreferencesTests: XCTestCase {
         XCTAssertFalse(loaded.controlsHidden)
     }
 
-    func testControllerPersistsMutationsButKeepsQuietAndClickThroughStateInMemory() throws {
+    func testControllerPersistsMutationsButKeepsEphemeralCompanionStateInMemory() throws {
         let suiteName = "DesktopPetTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -79,7 +79,8 @@ final class PetPreferencesTests: XCTestCase {
             preferences.controlsHidden = true
         }
         controller.enableQuietMode(now: now)
-        controller.setClickThrough(true)
+        controller.setClickThrough(true, now: now)
+        controller.setReduceMotion(true)
 
         XCTAssertEqual(store.load().avatar, .male)
         XCTAssertTrue(store.load().controlsHidden)
@@ -87,12 +88,49 @@ final class PetPreferencesTests: XCTestCase {
         XCTAssertTrue(controller.isQuietModeActive(at: now.addingTimeInterval(59 * 60)))
         XCTAssertFalse(controller.isQuietModeActive(at: now.addingTimeInterval(61 * 60)))
         XCTAssertTrue(controller.isClickThrough)
+        XCTAssertEqual(
+            controller.clickThroughUntil,
+            CharacterClickThroughPolicy.deadline(startingAt: now)
+        )
+        XCTAssertTrue(controller.prefersReducedMotion)
+
+        controller.refreshEphemeralState(at: now.addingTimeInterval(10 * 60))
+        XCTAssertFalse(controller.isClickThrough)
+        XCTAssertNil(controller.clickThroughUntil)
 
         let relaunched = PetPreferencesController(store: store)
         XCTAssertNil(relaunched.quietModeUntil)
         XCTAssertFalse(relaunched.isClickThrough)
+        XCTAssertNil(relaunched.clickThroughUntil)
+        XCTAssertFalse(relaunched.prefersReducedMotion)
         XCTAssertEqual(relaunched.preferences.avatar, .male)
         XCTAssertTrue(relaunched.preferences.controlsHidden)
+    }
+
+    func testRenewedQuietAndClickThroughDeadlinesIgnoreOlderExpiry() throws {
+        let suiteName = "DesktopPetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let controller = PetPreferencesController(
+            store: UserDefaultsPetPreferencesStore(defaults: defaults)
+        )
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        controller.enableQuietMode(now: start)
+        controller.setClickThrough(true, now: start)
+
+        let renewedAt = start.addingTimeInterval(5 * 60)
+        controller.enableQuietMode(now: renewedAt)
+        controller.setClickThrough(true, now: renewedAt)
+        controller.refreshEphemeralState(
+            at: CharacterClickThroughPolicy.deadline(startingAt: start)
+        )
+
+        XCTAssertTrue(controller.isQuietModeActive(at: renewedAt))
+        XCTAssertTrue(controller.isClickThrough)
+        XCTAssertEqual(
+            controller.clickThroughUntil,
+            CharacterClickThroughPolicy.deadline(startingAt: renewedAt)
+        )
     }
 
 }

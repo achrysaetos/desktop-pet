@@ -106,6 +106,8 @@ enum CharacterCommandRejection: Error, Equatable {
 @MainActor
 final class CharacterCommandBridge {
     var onFailure: ((Error) -> Void)?
+    var onConfigurationApplied: ((CharacterConfiguration) -> Void)?
+    var onConfigurationRejected: ((CharacterConfiguration, CharacterCommandRejection) -> Void)?
 
     private let caller: CharacterJavaScriptCalling
     private var isReady = false
@@ -209,17 +211,23 @@ final class CharacterCommandBridge {
                 if let rejection = error as? CharacterCommandRejection,
                    case let .avatarConfigurationFailed(message, _) = rejection,
                    case let .configure(configuration) = command {
+                    let isCurrentConfiguration = latestConfiguration == configuration
                     if sentConfiguration != nil {
                         retainActiveConfiguration(afterRejecting: configuration)
-                        onFailure?(CharacterCommandRejection.avatarConfigurationFailed(
+                        let retainedRejection = CharacterCommandRejection.avatarConfigurationFailed(
                             message,
                             retainedActiveAvatar: true
-                        ))
+                        )
+                        if isCurrentConfiguration {
+                            onConfigurationRejected?(configuration, retainedRejection)
+                        }
+                        onFailure?(retainedRejection)
                         continue
                     }
-                    if latestConfiguration != configuration {
+                    if !isCurrentConfiguration {
                         continue
                     }
+                    onConfigurationRejected?(configuration, rejection)
                 }
                 isReady = false
                 pendingReaction = nil
@@ -274,6 +282,7 @@ final class CharacterCommandBridge {
         switch command {
         case let .configure(configuration):
             sentConfiguration = configuration
+            onConfigurationApplied?(configuration)
         case let .setIntent(intent):
             sentIntent = intent
         case let .setAttentionTarget(target):
