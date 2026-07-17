@@ -13,7 +13,7 @@ import { LoopOnce, LoopRepeat } from "three";
 import {
   MOTIONS,
   PERSISTENT_MOTION_ID,
-  motionDefinition,
+  isLoopingMotion,
   type AvatarId,
   type MotionId,
 } from "./catalog";
@@ -385,20 +385,20 @@ export class AnimationController {
       throw new Error(`Missing action for transition to ${id}`);
     }
 
-    const role = motionDefinition(id).role;
+    const looping = isLoopingMotion(id);
     target
       .reset()
       .setLoop(
-        role === "persistent" ? LoopRepeat : LoopOnce,
-        role === "persistent" ? Number.POSITIVE_INFINITY : 1,
+        looping ? LoopRepeat : LoopOnce,
+        looping ? Number.POSITIVE_INFINITY : 1,
       )
       .setEffectiveTimeScale(1)
       .setEffectiveWeight(1);
-    target.clampWhenFinished = role === "oneShot";
+    target.clampWhenFinished = !looping;
     target.play();
     source.crossFadeTo(target, FADE_DURATION, false);
 
-    if (role === "persistent") {
+    if (looping) {
       this.persistentMotion = id;
       this.oneShot = null;
     } else {

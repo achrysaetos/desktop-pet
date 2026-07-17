@@ -1,5 +1,6 @@
 import {
   Group,
+  NumberKeyframeTrack,
   QuaternionKeyframeTrack,
   VectorKeyframeTrack,
 } from "three";
@@ -10,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 
 describe("THREE_VRM_PLAYBACK", () => {
-  it("builds a motion without creating an unused look-at proxy", () => {
+  it("keeps only humanoid body tracks when source VRMA contains facial tracks", () => {
     const scene = new Group();
     const hips = new Group();
     hips.name = "normalizedHips";
@@ -31,6 +32,15 @@ describe("THREE_VRM_PLAYBACK", () => {
         [0, 0, 0, 1, 0, 0, 0, 1],
       ),
     );
+    animation.expressionTracks.preset.set(
+      "happy",
+      new NumberKeyframeTrack("happy", [0, 1], [0, 1]),
+    );
+    animation.lookAtTrack = new QuaternionKeyframeTrack(
+      "lookAt.quaternion",
+      [0, 1],
+      [0, 0, 0, 1, 0, 0, 0, 1],
+    );
 
     const vrm = {
       scene,
@@ -39,7 +49,7 @@ describe("THREE_VRM_PLAYBACK", () => {
         normalizedRestPose: { hips: { position: [0, 1, 0] } },
       },
       meta: { metaVersion: "1" },
-      expressionManager: null,
+      expressionManager: {},
       lookAt: {},
     } as unknown as VRM;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

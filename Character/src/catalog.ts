@@ -10,37 +10,39 @@ export const MOTIONS = [
     id: "standing_idle",
     label: "Standing Idle",
     path: "motions/standing_idle.vrma",
-    role: "persistent",
+    role: "idleLoop",
+    seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
   },
   {
     id: "arms_hip_hop_dance",
     label: "Arms Hip Hop Dance",
     path: "motions/arms_hip_hop_dance.vrma",
-    role: "oneShot",
+    role: "reaction",
   },
   {
     id: "snake_hip_hop_dance",
     label: "Snake Hip Hop Dance",
     path: "motions/snake_hip_hop_dance.vrma",
-    role: "oneShot",
+    role: "reaction",
   },
   {
     id: "talking",
     label: "Talking",
     path: "motions/talking.vrma",
-    role: "oneShot",
+    role: "talkingLoop",
+    seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
   },
   {
     id: "thoughtful_head_nod",
     label: "Thoughtful Head Nod",
     path: "motions/thoughtful_head_nod.vrma",
-    role: "oneShot",
+    role: "reaction",
   },
   {
     id: "thoughtful_head_shake",
     label: "Thoughtful Head Shake",
     path: "motions/thoughtful_head_shake.vrma",
-    role: "oneShot",
+    role: "reaction",
   },
 ] as const;
 
@@ -48,13 +50,20 @@ export type MotionId = (typeof MOTIONS)[number]["id"];
 export type MotionRole = (typeof MOTIONS)[number]["role"];
 
 export const PERSISTENT_MOTION_ID = "standing_idle" as const;
+export const LOOPING_MOTION_IDS = [
+  "standing_idle",
+  "talking",
+] as const satisfies readonly MotionId[];
 export const ONE_SHOT_MOTION_IDS = [
   "arms_hip_hop_dance",
   "snake_hip_hop_dance",
-  "talking",
   "thoughtful_head_nod",
   "thoughtful_head_shake",
 ] as const satisfies readonly MotionId[];
+
+export function isLoopingMotion(id: MotionId): boolean {
+  return motionDefinition(id).role !== "reaction";
+}
 
 export function avatarDefinition(id: AvatarId): (typeof AVATARS)[number] {
   const definition = AVATARS.find((candidate) => candidate.id === id);

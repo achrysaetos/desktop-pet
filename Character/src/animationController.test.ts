@@ -260,6 +260,22 @@ describe("AnimationController", () => {
     expect(arms_hip_hop_dance.getEffectiveWeight()).toBeCloseTo(1, 5);
   });
 
+  it("keeps the explicit talking role looping until intent changes", async () => {
+    const harness = createHarness();
+    harness.durations.set("talking", 0.5);
+    await harness.controller.initialize("female");
+    const mixer = harness.mixers[0]!;
+
+    harness.controller.requestMotion("talking");
+    harness.controller.update(0.25);
+    harness.controller.update(1);
+
+    const talking = mixer.existingAction(harness.clips.get("talking")!)!;
+    expect(harness.controller.snapshot.motion).toBe("talking");
+    expect(talking.clampWhenFinished).toBe(false);
+    expect(talking.isRunning()).toBe(true);
+  });
+
   it("serializes rapid requests and keeps only the latest pending motion", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");

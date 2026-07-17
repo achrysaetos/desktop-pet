@@ -25,7 +25,7 @@ export class CharacterRenderer {
   private updateFrame: ((delta: number) => void) | null = null;
   private disposed = false;
 
-  public constructor(private readonly container: HTMLElement) {
+  public constructor(private readonly canvas: HTMLCanvasElement) {
     this.scene.background = null;
     this.scene.add(new HemisphereLight(0xffffff, 0x444444, 2));
 
@@ -33,14 +33,14 @@ export class CharacterRenderer {
     keyLight.position.set(1, 1, 1).normalize();
     this.scene.add(keyLight);
 
-    this.renderer = new WebGLRenderer({ alpha: true, antialias: true });
+    this.renderer = new WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      canvas: this.canvas,
+    });
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.domElement.className = "character-canvas";
-    this.renderer.domElement.setAttribute("aria-label", "Animated VRM avatar");
-    this.container.append(this.renderer.domElement);
-
     this.resize();
     window.addEventListener("resize", this.resize);
   }
@@ -77,12 +77,11 @@ export class CharacterRenderer {
     this.renderer.setAnimationLoop(null);
     window.removeEventListener("resize", this.resize);
     this.renderer.dispose();
-    this.renderer.domElement.remove();
   }
 
   private readonly resize = (): void => {
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
+    const width = Math.max(1, this.canvas.clientWidth);
+    const height = Math.max(1, this.canvas.clientHeight);
     this.camera.aspect = width / height;
     this.renderer.setSize(width, height, false);
     if (this.avatarBounds === null) {

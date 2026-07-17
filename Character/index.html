@@ -3,20 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'"
+    />
     <title>Desktop Pet Character</title>
   </head>
   <body>
-    <main id="app">
-      <div id="viewport"></div>
-      <section id="controls" aria-label="Character controls">
-        <label class="avatar-field">
-          <span>Avatar</span>
-          <select id="avatar" disabled></select>
-        </label>
-        <div id="motions" class="motion-buttons" aria-label="Motions"></div>
-        <output id="status" aria-live="polite">Loading character assets…</output>
-      </section>
-    </main>
-    <script type="module" src="/src/main.ts"></script>
+    <canvas
+      id="character-canvas"
+      class="character-canvas"
+      aria-label="Animated VRM avatar"
+    ></canvas>
+    <script type="module" src="./src/main.ts"></script>
   </body>
 </html>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   AVATARS,
+  LOOPING_MOTION_IDS,
   MOTIONS,
   ONE_SHOT_MOTION_IDS,
   PERSISTENT_MOTION_ID,
@@ -15,51 +16,53 @@ describe("asset catalog", () => {
     ]);
   });
 
-  it("contains all six supplied motions with Standing Idle persistent", () => {
+  it("declares idle and talking as distinct authored loops", () => {
     expect(MOTIONS).toEqual([
       {
         id: "standing_idle",
         label: "Standing Idle",
         path: "motions/standing_idle.vrma",
-        role: "persistent",
+        role: "idleLoop",
+        seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
       },
       {
         id: "arms_hip_hop_dance",
         label: "Arms Hip Hop Dance",
         path: "motions/arms_hip_hop_dance.vrma",
-        role: "oneShot",
+        role: "reaction",
       },
       {
         id: "snake_hip_hop_dance",
         label: "Snake Hip Hop Dance",
         path: "motions/snake_hip_hop_dance.vrma",
-        role: "oneShot",
+        role: "reaction",
       },
       {
         id: "talking",
         label: "Talking",
         path: "motions/talking.vrma",
-        role: "oneShot",
+        role: "talkingLoop",
+        seam: { trimStartSeconds: 0, trimEndSeconds: 0 },
       },
       {
         id: "thoughtful_head_nod",
         label: "Thoughtful Head Nod",
         path: "motions/thoughtful_head_nod.vrma",
-        role: "oneShot",
+        role: "reaction",
       },
       {
         id: "thoughtful_head_shake",
         label: "Thoughtful Head Shake",
         path: "motions/thoughtful_head_shake.vrma",
-        role: "oneShot",
+        role: "reaction",
       },
     ]);
 
     expect(PERSISTENT_MOTION_ID).toBe("standing_idle");
+    expect(LOOPING_MOTION_IDS).toEqual(["standing_idle", "talking"]);
     expect(ONE_SHOT_MOTION_IDS).toEqual([
       "arms_hip_hop_dance",
       "snake_hip_hop_dance",
-      "talking",
       "thoughtful_head_nod",
       "thoughtful_head_shake",
     ]);
