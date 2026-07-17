@@ -181,6 +181,7 @@ struct PetRootView: View {
             }
             .buttonStyle(.borderless)
             .help("Hide controls")
+            .accessibilityLabel("Hide controls")
             characterSettingsMenu
             Button {
                 NSApplication.shared.terminate(nil)
@@ -189,6 +190,7 @@ struct PetRootView: View {
             }
             .buttonStyle(.borderless)
             .help("Quit Desktop Pet")
+            .accessibilityLabel("Quit Desktop Pet")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -236,6 +238,7 @@ struct PetRootView: View {
         }
         .menuStyle(.borderlessButton)
         .help("Character settings")
+        .accessibilityLabel("Character settings")
     }
 
     private var avatarSelection: Binding<CharacterAvatar> {

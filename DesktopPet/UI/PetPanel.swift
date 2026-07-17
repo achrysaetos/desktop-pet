@@ -33,6 +33,7 @@ final class CompanionWindowController: NSObject {
     )
     private var isShuttingDown = false
     private var didShutdown = false
+    private var isOperational: Bool { !isShuttingDown && !didShutdown }
     private var sessionUpdateScheduled = false
     private var currentSpeechBubble: CharacterSpeechBubble?
     private var requestedAvatar: CharacterAvatar?
@@ -122,7 +123,8 @@ final class CompanionWindowController: NSObject {
             self?.handleCharacterClick()
         }
         surfaceView.onPress = { [weak self] in
-            self?.pointerInteraction.notePress()
+            guard let self, self.isOperational else { return }
+            self.pointerInteraction.notePress()
         }
         surfaceView.onRetry = { [weak self] in
             self?.retryRenderer()
@@ -163,7 +165,7 @@ final class CompanionWindowController: NSObject {
     }
 
     func show() {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         characterPanel.orderFrontRegardless()
         renderEnvironment.panelOrdered = true
         renderEnvironment.occlusionVisible = true
@@ -179,7 +181,7 @@ final class CompanionWindowController: NSObject {
     }
 
     func handleCharacterClick() {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         behaviorCoordinator.react(.click)
         let shouldHide = !preferencesController.preferences.controlsHidden
         preferencesController.update { $0.controlsHidden = shouldHide }
@@ -208,10 +210,7 @@ final class CompanionWindowController: NSObject {
         sessionCancellable = nil
         behaviorCoordinator.shutdown()
 
-        if let host {
-            await host.commandBridge.setVisibility(false)
-            await host.dispose()
-        }
+        await host?.dispose()
 
         characterPanel.orderOut(nil)
         controlsPanel.orderOut(nil)
@@ -247,7 +246,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func apply(preferences: PetPreferences) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         let previous = currentPreferences
         currentPreferences = preferences
 
@@ -272,13 +271,13 @@ final class CompanionWindowController: NSObject {
     }
 
     func refreshEphemeralState(at date: Date = Date()) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         preferencesController.refreshEphemeralState(at: date)
         applyEphemeralState(now: date)
     }
 
     private func applyEphemeralState(now: Date = Date()) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         characterPanel.ignoresMouseEvents = preferencesController.isClickThrough
         refreshSpeechVisibility()
 
@@ -293,7 +292,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func applyControlsVisibility(hidden: Bool, activate: Bool) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         attachControls()
         if hidden {
             controlsPanel.orderOut(nil)
@@ -306,7 +305,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func moveCharacter(to proposedFrame: NSRect, persist: Bool) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         let frame = CompanionGeometry.clampedCharacterFrame(
             proposedFrame,
             visibleFrames: currentVisibleFrames,
@@ -331,7 +330,8 @@ final class CompanionWindowController: NSObject {
         controlsPanel.setFrame(layout.controlsFrame, display: controlsPanel.isVisible)
     }
 
-    private func recoverLayoutAfterDisplayChange() {
+    func recoverLayoutAfterDisplayChange() {
+        guard isOperational, !visibleFramesProvider().isEmpty else { return }
         let oldOrigin = characterPanel.frame.origin
         moveCharacter(to: characterPanel.frame, persist: false)
         if characterPanel.frame.origin != oldOrigin {
@@ -353,7 +353,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func configureHost() {
-        guard let host, !isShuttingDown else { return }
+        guard let host, isOperational else { return }
         let configuration = CharacterConfiguration(
             avatar: requestedAvatar ?? currentPreferences.avatar,
             reduceMotion: preferredReduceMotion,
@@ -363,7 +363,7 @@ final class CompanionWindowController: NSObject {
         Task { @MainActor [weak self, weak host] in
             guard let self,
                   self.configurationSubmissions.isCurrent(generation),
-                  !self.isShuttingDown else { return }
+                  self.isOperational else { return }
             await host?.commandBridge.configure(configuration)
         }
     }
@@ -376,7 +376,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func configurationApplied(_ configuration: CharacterConfiguration) {
-        guard requestedAvatar == configuration.avatar else { return }
+        guard isOperational, requestedAvatar == configuration.avatar else { return }
         requestedAvatar = nil
         preferencesController.update { $0.avatar = configuration.avatar }
     }
@@ -385,7 +385,8 @@ final class CompanionWindowController: NSObject {
         _ configuration: CharacterConfiguration,
         rejection: CharacterCommandRejection
     ) {
-        guard case let .avatarConfigurationFailed(_, retainedActiveAvatar) = rejection,
+        guard isOperational,
+              case let .avatarConfigurationFailed(_, retainedActiveAvatar) = rejection,
               requestedAvatar == configuration.avatar else { return }
         let shouldRestoreDurableAvatar = CharacterAvatarSelectionPolicy
             .shouldRestoreDurableAvatar(
@@ -400,7 +401,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func presentHostState(_ state: CharacterWebViewState) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         switch state {
         case .loading:
             rendererReady = false
@@ -428,13 +429,13 @@ final class CompanionWindowController: NSObject {
     }
 
     private func retryRenderer() {
-        guard let host, !isShuttingDown else { return }
+        guard let host, isOperational else { return }
         surfaceView.showLoading()
         host.retry()
     }
 
     private func handleCharacterSettingsAction(_ action: CharacterSettingsAction) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         switch action {
         case let .selectAvatar(avatar):
             guard avatar != (requestedAvatar ?? currentPreferences.avatar) else { return }
@@ -449,7 +450,7 @@ final class CompanionWindowController: NSObject {
 
     private func connectBehaviorCoordinator() {
         behaviorCoordinator.onIntent = { [weak self] intent in
-            guard let self else { return }
+            guard let self, self.isOperational else { return }
             currentAttentionMode = intent.attention
             if intent.attention != .cursor {
                 publishAttentionTarget(
@@ -460,17 +461,17 @@ final class CompanionWindowController: NSObject {
             Task { @MainActor [weak self, weak host] in
                 guard let self,
                       self.intentSubmissions.isCurrent(generation),
-                      !self.isShuttingDown else { return }
+                      self.isOperational else { return }
                 await host?.commandBridge.setIntent(intent)
             }
         }
         behaviorCoordinator.onReaction = { [weak self] reaction in
-            guard let self else { return }
+            guard let self, self.isOperational else { return }
             let generation = reactionSubmissions.issue()
             Task { @MainActor [weak self, weak host] in
                 guard let self,
                       self.reactionSubmissions.isCurrent(generation),
-                      !self.isShuttingDown else { return }
+                      self.isOperational else { return }
                 await host?.commandBridge.react(reaction)
             }
         }
@@ -486,7 +487,7 @@ final class CompanionWindowController: NSObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.sessionUpdateScheduled = false
-                guard !self.isShuttingDown else { return }
+                guard self.isOperational else { return }
                 self.behaviorCoordinator.update(snapshot: self.session.characterSourceSnapshot)
             }
         }
@@ -497,7 +498,8 @@ final class CompanionWindowController: NSObject {
         with answer: ServerRequestAnswer
     ) {
         Task { @MainActor [weak self] in
-            guard let self, await session.answer(request, with: answer) else { return }
+            guard let self, self.isOperational else { return }
+            guard await session.answer(request, with: answer), self.isOperational else { return }
             behaviorCoordinator.update(snapshot: session.characterSourceSnapshot)
             if let reaction = answer.characterReaction {
                 behaviorCoordinator.react(reaction)
@@ -536,7 +538,7 @@ final class CompanionWindowController: NSObject {
     }
 
     private func openControls(for target: CharacterSpeechTarget) {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         preferencesController.update { $0.controlsHidden = false }
         applyControlsVisibility(hidden: false, activate: true)
         navigationController.navigate(to: target)
@@ -565,20 +567,16 @@ final class CompanionWindowController: NSObject {
 
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         observeWorkspace(NSWorkspace.screensDidSleepNotification, center: workspaceCenter) {
-            $0.renderEnvironment.screenAwake = false
-            $0.publishRenderVisibility()
+            $0.handleScreenSleep()
         }
         observeWorkspace(NSWorkspace.screensDidWakeNotification, center: workspaceCenter) {
-            $0.renderEnvironment.screenAwake = true
-            $0.recoverLayoutAfterDisplayChange()
+            $0.handleScreenWake()
         }
         observeWorkspace(NSWorkspace.sessionDidResignActiveNotification, center: workspaceCenter) {
-            $0.renderEnvironment.userSessionActive = false
-            $0.publishRenderVisibility()
+            $0.handleSessionResignActive()
         }
         observeWorkspace(NSWorkspace.sessionDidBecomeActiveNotification, center: workspaceCenter) {
-            $0.renderEnvironment.userSessionActive = true
-            $0.recoverLayoutAfterDisplayChange()
+            $0.handleSessionBecomeActive()
         }
         observeWorkspace(NSWorkspace.activeSpaceDidChangeNotification, center: workspaceCenter) {
             $0.refreshOcclusion()
@@ -600,7 +598,7 @@ final class CompanionWindowController: NSObject {
         notificationTokens.append(
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.isOperational else { return }
                     action(self)
                 }
             }
@@ -615,14 +613,47 @@ final class CompanionWindowController: NSObject {
         notificationTokens.removeAll()
     }
 
+    private func handleScreenSleep() {
+        guard isOperational else { return }
+        renderEnvironment.screenAwake = false
+        publishRenderVisibility()
+    }
+
+    func handleScreenWake(at date: Date = Date()) {
+        guard isOperational else { return }
+        renderEnvironment.screenAwake = true
+        refreshEphemeralState(at: date)
+        recoverLayoutAfterDisplayChange()
+        if visibleFramesProvider().isEmpty {
+            refreshOcclusion()
+        }
+    }
+
+    private func handleSessionResignActive() {
+        guard isOperational else { return }
+        renderEnvironment.userSessionActive = false
+        publishRenderVisibility()
+    }
+
+    private func handleSessionBecomeActive(at date: Date = Date()) {
+        guard isOperational else { return }
+        renderEnvironment.userSessionActive = true
+        refreshEphemeralState(at: date)
+        recoverLayoutAfterDisplayChange()
+        if visibleFramesProvider().isEmpty {
+            refreshOcclusion()
+        }
+    }
+
     private func refreshOcclusion() {
-        guard !isShuttingDown else { return }
+        guard isOperational else { return }
         renderEnvironment.panelOrdered = characterPanel.isVisible
         renderEnvironment.occlusionVisible = characterPanel.occlusionState.contains(.visible)
         publishRenderVisibility()
     }
 
     private func publishRenderVisibility() {
+        guard isOperational else { return }
         let visibilityChange = visibilityTracker.update(renderEnvironment)
         updatePointerPolling()
         guard let visible = visibilityChange, let host else { return }
@@ -630,7 +661,7 @@ final class CompanionWindowController: NSObject {
         Task { @MainActor [weak self, weak host] in
             guard let self,
                   self.visibilitySubmissions.isCurrent(generation),
-                  !self.isShuttingDown else { return }
+                  self.isOperational else { return }
             await host?.commandBridge.setVisibility(visible)
         }
     }
@@ -638,7 +669,7 @@ final class CompanionWindowController: NSObject {
     private func updatePointerPolling() {
         let shouldPoll = renderEnvironment.shouldRender
             && rendererReady
-            && !isShuttingDown
+            && isOperational
         if shouldPoll {
             startPointerPolling()
         } else {
@@ -667,7 +698,7 @@ final class CompanionWindowController: NSObject {
         generation == pointerPollingGeneration
             && renderEnvironment.shouldRender
             && rendererReady
-            && !isShuttingDown
+            && isOperational
     }
 
     private func stopPointerPolling() {
@@ -710,7 +741,7 @@ final class CompanionWindowController: NSObject {
         Task { @MainActor [weak self, weak host] in
             guard let self,
                   self.attentionSubmissions.isCurrent(generation),
-                  !self.isShuttingDown else { return }
+                  self.isOperational else { return }
             await host?.commandBridge.setAttentionTarget(target)
         }
     }
@@ -734,7 +765,7 @@ final class CompanionWindowController: NSObject {
             }
             guard let self,
                   generation == self.ephemeralExpiryGeneration,
-                  !self.isShuttingDown else { return }
+                  self.isOperational else { return }
             self.refreshEphemeralState()
         }
     }
@@ -925,7 +956,7 @@ final class CharacterPressButton: NSButton {
 }
 
 @MainActor
-private final class CharacterInteractionView: NSView {
+final class CharacterInteractionView: NSView {
     var onDrag: ((NSRect) -> Void)?
     var onDragEnded: ((NSRect) -> Void)?
     var onClick: (() -> Void)?
@@ -934,7 +965,26 @@ private final class CharacterInteractionView: NSView {
 
     private var gesture = CharacterDragGesture()
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Desktop Pet character")
+        setAccessibilityHelp("Press to show or hide Desktop Pet controls.")
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isInteractionEnabled else { return false }
+        onPress?()
+        onClick?()
+        return true
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard isInteractionEnabled, let window else { return }
@@ -987,6 +1037,7 @@ private final class NativeCharacterFallbackView: NSView {
         retryButton.bezelStyle = .rounded
         retryButton.target = self
         retryButton.action = #selector(retry)
+        retryButton.setAccessibilityLabel("Retry character renderer")
 
         let stack = NSStackView(views: [iconView, statusLabel, retryButton])
         stack.orientation = .vertical
@@ -1003,6 +1054,7 @@ private final class NativeCharacterFallbackView: NSView {
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setLoading()
+        setAccessibilityElement(false)
     }
 
     required init?(coder: NSCoder) {
@@ -1018,11 +1070,13 @@ private final class NativeCharacterFallbackView: NSView {
 
     func setLoading() {
         statusLabel.stringValue = "Waking up…"
+        statusLabel.setAccessibilityLabel("Character renderer is loading")
         retryButton.isHidden = true
     }
 
     func setUnavailable(canRetry: Bool) {
         statusLabel.stringValue = "Character renderer unavailable"
+        statusLabel.setAccessibilityLabel("Character renderer unavailable")
         retryButton.isHidden = !canRetry
     }
 

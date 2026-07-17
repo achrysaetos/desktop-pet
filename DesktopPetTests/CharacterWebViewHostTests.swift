@@ -161,6 +161,67 @@ struct CharacterWebViewHostTests {
     }
 
     @Test
+    func contextLossUsesOneRecoveryAndIgnoresStaleCallbacks() async throws {
+        let fixture = try RuntimeFixture()
+        defer { fixture.remove() }
+        let host = try CharacterWebViewHost(
+            runtimeRootURL: fixture.rootURL,
+            automaticallyLoad: false
+        )
+        let initialGeneration = host.loadGeneration
+        var callbackCount = 0
+        host.onCallback = { _ in callbackCount += 1 }
+        let contextLoss: [String: Any] = [
+            "code": "context_lost",
+            "message": "WebGL context lost",
+            "protocolVersion": 1,
+            "recoverable": true,
+            "type": "error",
+        ]
+
+        host.receiveCallback(
+            body: contextLoss,
+            sourceURL: fixture.rootURL.appendingPathComponent("index.html"),
+            isMainFrame: true,
+            generation: initialGeneration
+        )
+        #expect(host.state == .loading)
+        #expect(host.loadGeneration == initialGeneration + 1)
+        #expect(callbackCount == 1)
+
+        host.receiveCallback(
+            body: validReadyCallback,
+            sourceURL: fixture.rootURL.appendingPathComponent("index.html"),
+            isMainFrame: true,
+            generation: initialGeneration
+        )
+        await Task.yield()
+        #expect(host.state == .loading)
+        #expect(callbackCount == 1)
+
+        host.receiveCallback(
+            body: contextLoss,
+            sourceURL: fixture.rootURL.appendingPathComponent("index.html"),
+            isMainFrame: true,
+            generation: host.loadGeneration
+        )
+        #expect(host.state == .nativeFallback(.webGLContextLost))
+        #expect(host.webView == nil)
+
+        let fallbackGeneration = host.loadGeneration
+        host.retry()
+        #expect(host.state == .loading)
+        #expect(host.loadGeneration == fallbackGeneration + 1)
+        await host.dispose()
+
+        let disposedGeneration = host.loadGeneration
+        host.rendererProcessDidFailForTesting()
+        host.retry()
+        #expect(host.state == .disposed)
+        #expect(host.loadGeneration == disposedGeneration)
+    }
+
+    @Test
     func attachedSurfaceSwapsRecoveredAndRetriedWebViews() async throws {
         let fixture = try RuntimeFixture()
         defer { fixture.remove() }

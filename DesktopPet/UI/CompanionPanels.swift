@@ -27,6 +27,7 @@ final class CharacterPanel: NSPanel {
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
         animationBehavior = .none
+        setAccessibilityLabel("Desktop Pet character")
     }
 }
 
@@ -55,5 +56,6 @@ final class ControlsPanel: NSPanel {
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
         animationBehavior = .utilityWindow
+        setAccessibilityLabel("Desktop Pet controls")
     }
 }
