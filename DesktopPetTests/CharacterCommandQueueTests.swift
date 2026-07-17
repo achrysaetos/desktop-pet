@@ -41,11 +41,50 @@ final class CharacterCommandQueueTests: XCTestCase {
 
         XCTAssertEqual(queue.nextCommand(), .snapshot(latest, initial: false))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
-        queue.commandCompleted(succeeded: true)
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 5)))
         queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        queue.commandCompleted(succeeded: true)
         XCTAssertNil(queue.nextCommand())
+    }
+
+    func testRetainedPointerIsRequeuedAfterANewRuntimeSnapshot() throws {
+        var queue = CharacterCommandQueue()
+        let current = snapshot(revision: 11)
+        let pointer = try XCTUnwrap(CharacterPointer(x: 0.3, y: 0.7))
+        queue.replaceSnapshot(current)
+        queue.replacePointer(pointer)
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        queue.commandCompleted(succeeded: true)
+
+        queue.rendererBecameUnavailable()
+        queue.rendererBecameReady()
+
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+    }
+
+    func testEventsLeadPointersButCannotStarveThem() throws {
+        var queue = CharacterCommandQueue()
+        let current = snapshot(revision: 12)
+        let pointer = try XCTUnwrap(CharacterPointer(x: 0.4, y: 0.6))
+        queue.replaceSnapshot(current)
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+        queue.replacePointer(pointer)
+        queue.enqueue(event(sequence: 20))
+
+        XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 20)))
+        queue.enqueue(event(sequence: 21))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 21)))
     }
 
     func testSnapshotResyncAndContextRestoreAreExplicitAndDisposeIsIdempotent() {
