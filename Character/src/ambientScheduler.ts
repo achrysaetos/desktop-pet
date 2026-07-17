@@ -55,6 +55,16 @@ export class AmbientScheduler {
     return { blinkWeight, unattendedGaze, vowelWeight };
   }
 
+  public reset(): void {
+    if (this.disposed) {
+      return;
+    }
+    const now = this.clock.nowMilliseconds();
+    this.gaze = null;
+    this.nextBlinkAt = now + this.randomRange(4_000, 8_000);
+    this.nextGazeAt = now + this.randomRange(8_000, 16_000);
+  }
+
   public dispose(): void {
     this.disposed = true;
     this.gaze = null;

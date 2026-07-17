@@ -64,6 +64,31 @@ describe("AmbientScheduler", () => {
     expect(scheduler.tick().vowelWeight).toBe(0);
   });
 
+  it("resets active phases to neutral and reschedules from the current clock", () => {
+    const clock = fakeClock();
+    const scheduler = new AmbientScheduler(clock, () => 0);
+
+    clock.now = 8_050;
+    expect(scheduler.tick()).toMatchObject({
+      blinkWeight: 0,
+      unattendedGaze: { x: 0, y: 0 },
+    });
+
+    scheduler.reset();
+    expect(scheduler.tick()).toMatchObject({
+      blinkWeight: 0,
+      unattendedGaze: null,
+    });
+    clock.now = 12_049;
+    expect(scheduler.tick().blinkWeight).toBe(0);
+    clock.now = 12_095;
+    expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
+    clock.now = 16_049;
+    expect(scheduler.tick().unattendedGaze).toBeNull();
+    clock.now = 16_050;
+    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
+  });
+
   it("stops all ambient output after disposal", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);

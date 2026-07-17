@@ -89,6 +89,48 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([1n, 3n]);
   });
 
+  it("reports an initial avatar load failure as fatal", async () => {
+    const playback = createFailingPlayback({ initialize: "initial model failed" });
+    const harness = createHarness({ runtimePlayback: playback });
+
+    await expect(harness.runtime.setSnapshot(rawSnapshot("1"))).resolves.toBe(false);
+
+    expect(harness.native).toHaveBeenCalledWith("loadFailed", "initial model failed");
+    expect(harness.director.snapshots).toEqual([]);
+  });
+
+  it("keeps a valid avatar after replacement failure and bounds retries until the request changes", async () => {
+    const playback = createFailingPlayback({ switchAvatar: "replacement failed" });
+    const harness = createHarness({ runtimePlayback: playback });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
+
+    await expect(
+      harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" })),
+    ).resolves.toBe(true);
+    await expect(
+      harness.runtime.setSnapshot(rawSnapshot("3", { avatar: "male" })),
+    ).resolves.toBe(true);
+
+    expect(playback.switchAvatar).toHaveBeenCalledTimes(1);
+    expect(harness.native).not.toHaveBeenCalledWith(
+      "loadFailed",
+      expect.anything(),
+    );
+    expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([
+      1n,
+      2n,
+      3n,
+    ]);
+
+    await expect(
+      harness.runtime.setSnapshot(rawSnapshot("4", { avatar: "female" })),
+    ).resolves.toBe(true);
+    await expect(
+      harness.runtime.setSnapshot(rawSnapshot("5", { avatar: "male" })),
+    ).resolves.toBe(true);
+    expect(playback.switchAvatar).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects malformed, duplicate, and stale protocol values", async () => {
     const harness = createHarness();
 
@@ -180,6 +222,18 @@ describe("ProductionCharacterRuntime", () => {
 
     expect(harness.runtime.framesPerSecond).toBeGreaterThan(0);
     expect(harness.playback.resetSpringBones.mock.calls.length).toBe(resetsBefore + 1);
+    expect(harness.ambient.reset).toHaveBeenCalledTimes(2);
+  });
+
+  it("resets ambient phases once when a WebGL context is restored", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+    const resetsBefore = harness.ambient.reset.mock.calls.length;
+
+    harness.view.canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+
+    expect(harness.ambient.reset).toHaveBeenCalledTimes(resetsBefore + 1);
   });
 
   it("disposes all owned resources and listeners exactly once", async () => {
@@ -276,6 +330,32 @@ function createControlledPlayback(
   };
 }
 
+function createFailingPlayback(failures: {
+  initialize?: string;
+  switchAvatar?: string;
+}): RuntimePlayback & {
+  initialize: ReturnType<typeof vi.fn>;
+  switchAvatar: ReturnType<typeof vi.fn>;
+} {
+  return {
+    dispose: vi.fn(),
+    initialize: vi.fn(async () => {
+      if (failures.initialize !== undefined) {
+        throw new Error(failures.initialize);
+      }
+      return "applied" as const;
+    }),
+    resetSpringBones: vi.fn(),
+    switchAvatar: vi.fn(async () => {
+      if (failures.switchAvatar !== undefined) {
+        throw new Error(failures.switchAvatar);
+      }
+      return "applied" as const;
+    }),
+    update: vi.fn(),
+  };
+}
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
@@ -322,6 +402,7 @@ class FakeDirector implements RuntimeDirector {
 class FakeAmbient implements RuntimeAmbient {
   public configure = vi.fn();
   public dispose = vi.fn();
+  public reset = vi.fn();
   public tick = vi.fn((): AmbientFrame => ({
     blinkWeight: 0,
     unattendedGaze: null,

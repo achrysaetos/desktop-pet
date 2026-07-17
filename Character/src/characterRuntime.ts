@@ -28,6 +28,7 @@ export interface RuntimeDirector {
 
 export interface RuntimeAmbient {
   configure(configuration: AmbientConfiguration): void;
+  reset(): void;
   tick(): AmbientFrame;
   dispose(): void;
 }
@@ -90,6 +91,7 @@ export class ProductionCharacterRuntime {
   private playbackReconciliation: Promise<void> | null = null;
   private playbackReady = false;
   private currentAvatar: CharacterAvatar | null = null;
+  private rejectedAvatar: CharacterAvatar | null = null;
   private hydrated = false;
   private replayRevision: bigint | null = null;
   private suppressResumeReset = false;
@@ -106,6 +108,7 @@ export class ProductionCharacterRuntime {
       hasContinuousActivity: () => options.director.hasActiveReaction,
       onFrame: this.renderFrame,
       onResume: () => {
+        this.options.ambient.reset();
         if (!this.suppressResumeReset) {
           this.options.playback.resetSpringBones();
         }
@@ -148,6 +151,12 @@ export class ProductionCharacterRuntime {
 
     this.currentRevision = snapshot.revision;
     this.latestSnapshot = snapshot;
+    if (
+      this.rejectedAvatar !== null &&
+      snapshot.avatar !== this.rejectedAvatar
+    ) {
+      this.rejectedAvatar = null;
+    }
     this.options.ambient.configure({
       reducedMotion: snapshot.reducedMotion,
       speaking: snapshot.isStreaming,
@@ -162,9 +171,15 @@ export class ProductionCharacterRuntime {
       if (this.latestSnapshot !== snapshot) {
         return true;
       }
-      const detail = error instanceof Error ? error.message : "Unable to load character";
-      this.options.nativeNotify("loadFailed", detail);
-      return false;
+      if (this.playbackReady && this.currentAvatar !== null) {
+        this.rejectedAvatar = snapshot.avatar;
+      } else {
+        const detail = error instanceof Error
+          ? error.message
+          : "Unable to load character";
+        this.options.nativeNotify("loadFailed", detail);
+        return false;
+      }
     }
 
     if (this.disposed) {
@@ -250,6 +265,7 @@ export class ProductionCharacterRuntime {
     while (
       !this.disposed &&
       this.latestSnapshot !== null &&
+      this.latestSnapshot.avatar !== this.rejectedAvatar &&
       (!this.playbackReady || this.currentAvatar !== this.latestSnapshot.avatar)
     ) {
       if (this.playbackReconciliation === null) {
