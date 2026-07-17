@@ -12,6 +12,13 @@ const EXPECTED_MOTIONS = [
   "motions/thoughtful_head_nod.vrma",
   "motions/thoughtful_head_shake.vrma",
 ];
+const EXPECTED_STATIC_FILES = new Set([
+  "production.html",
+  ...EXPECTED_MODELS,
+  ...EXPECTED_MOTIONS,
+]);
+const CHARACTER_SCRIPT = /^assets\/character-[A-Za-z0-9_-]+\.js$/;
+const PRODUCTION_STYLE = /^assets\/production-[A-Za-z0-9_-]+\.css$/;
 const TEXT_EXTENSIONS = new Set([".css", ".html", ".js", ".json", ".txt"]);
 
 export async function verifyProductionBuild(
@@ -30,6 +37,13 @@ export async function verifyProductionBuild(
   for (const path of files) {
     const parts = path.split("/");
     const name = basename(path);
+    if (
+      !EXPECTED_STATIC_FILES.has(path) &&
+      !CHARACTER_SCRIPT.test(path) &&
+      !PRODUCTION_STYLE.test(path)
+    ) {
+      errors.push(`${path}: unexpected file`);
+    }
     if (parts.includes("node_modules")) {
       errors.push(`${path}: node_modules is forbidden`);
     }
@@ -64,8 +78,16 @@ export async function verifyProductionBuild(
 
   const actualModels = files.filter((path) => path.startsWith("models/"));
   const actualMotions = files.filter((path) => path.startsWith("motions/"));
+  const characterScripts = files.filter((path) => CHARACTER_SCRIPT.test(path));
+  const productionStyles = files.filter((path) => PRODUCTION_STYLE.test(path));
   compareExactPaths("models", actualModels, EXPECTED_MODELS, errors);
   compareExactPaths("motions", actualMotions, EXPECTED_MOTIONS, errors);
+  if (characterScripts.length !== 1) {
+    errors.push("assets: expected exactly one hashed character JavaScript file");
+  }
+  if (productionStyles.length !== 1) {
+    errors.push("assets: expected exactly one hashed production CSS file");
+  }
   for (const path of [...EXPECTED_MODELS, ...EXPECTED_MOTIONS]) {
     if (!files.includes(path)) {
       continue;

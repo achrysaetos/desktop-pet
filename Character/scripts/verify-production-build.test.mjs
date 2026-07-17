@@ -48,6 +48,15 @@ describe("production bundle verifier", () => {
       verifyProductionBuild(fixture.output, fixture.publicRoot),
     ).rejects.toThrow("hash");
   });
+
+  it("rejects a file outside the exact production inventory", async () => {
+    const fixture = await createFixture();
+    await writeFile(join(fixture.output, "unexpected.wasm"), "payload");
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow("unexpected file");
+  });
 });
 
 async function createFixture() {
@@ -62,9 +71,12 @@ async function createFixture() {
   await cp(publicRoot, output, { recursive: true });
   await writeFile(
     join(output, "production.html"),
-    '<link rel="stylesheet" href="./assets/app.css"><script type="module" src="./assets/app.js"></script>',
+    '<link rel="stylesheet" href="./assets/production-fixture.css"><script type="module" src="./assets/character-fixture.js"></script>',
   );
-  await writeFile(join(output, "assets/app.css"), "body{background:url(../models/female.vrm)}");
-  await writeFile(join(output, "assets/app.js"), "export{};");
+  await writeFile(
+    join(output, "assets/production-fixture.css"),
+    "body{background:url(../models/female.vrm)}",
+  );
+  await writeFile(join(output, "assets/character-fixture.js"), "export{};");
   return { output, publicRoot };
 }
