@@ -88,6 +88,7 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var surfaceState: ConversationSurfaceState = .hidden
     @Published private(set) var displayMessages: [ConversationDisplayMessage] = []
     @Published private(set) var eligibleAction: ConversationSurfaceAction?
+    private(set) var attentionRevision: UInt64 = 0
 
     private let scheduler: any ConversationScheduling
     private var cancellables: Set<AnyCancellable> = []
@@ -175,6 +176,13 @@ final class ConversationSurfaceModel: ObservableObject {
         surfaceState = displayMessages.isEmpty ? .hidden : .passive
     }
 
+    func beginSubmission() {
+        guard !disposed, eligibleAction != nil else { return }
+        upsertStatus("Thinking…")
+        surfaceState = .passive
+        rescheduleWake()
+    }
+
     func update(
         presentation: PetPresentationState,
         isSubmittingInput: Bool,
@@ -195,6 +203,9 @@ final class ConversationSurfaceModel: ObservableObject {
             for: presentation,
             isSubmittingInput: isSubmittingInput
         )
+        if Self.hasAttention(presentation), !Self.hasAttention(previous) {
+            attentionRevision &+= 1
+        }
 
         if taskWasReplaced {
             clearForTaskReplacement(with: presentation)

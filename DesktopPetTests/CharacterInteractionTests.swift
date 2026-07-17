@@ -81,17 +81,17 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertTrue(fallback.subviews.contains { $0 is NSImageView })
     }
 
-    func testInteractionOverlayExposesOpenAccessibilityAction() {
+    func testInteractionOverlayAccessibilityPressActivatesConversation() {
         let overlay = CharacterInteractionOverlay(frame: .zero)
         let delegate = InteractionDelegateSpy()
         overlay.delegate = delegate
 
         XCTAssertEqual(overlay.accessibilityRole(), .button)
         XCTAssertEqual(overlay.accessibilityLabel(), "Desktop Pet character")
-        XCTAssertEqual(overlay.accessibilityHelp(), "Open the Desktop Pet panel")
+        XCTAssertEqual(overlay.accessibilityHelp(), "Start a conversation with Desktop Pet")
         XCTAssertTrue(overlay.accessibilityPerformPress())
-        XCTAssertEqual(delegate.requestOpenCount, 1)
-        XCTAssertEqual(delegate.toggleCount, 0)
+        XCTAssertEqual(delegate.activateConversationCount, 1)
+        XCTAssertEqual(delegate.requestOpenCount, 0)
     }
 
     func testRightClickOpensPanelDirectly() throws {
@@ -115,6 +115,64 @@ final class CharacterInteractionTests: XCTestCase {
         overlay.rightMouseDown(with: event)
 
         XCTAssertEqual(delegate.requestOpenCount, 1)
+        XCTAssertEqual(delegate.activateConversationCount, 0)
+    }
+
+    func testLeftClickActivatesConversationButDragAtFourPointsDoesNot() throws {
+        let overlay = CharacterInteractionOverlay(
+            frame: NSRect(x: 0, y: 0, width: 100, height: 100)
+        )
+        let delegate = InteractionDelegateSpy()
+        overlay.delegate = delegate
+        let down = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 1,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+        let up = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 2,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 0
+            )
+        )
+
+        overlay.mouseDown(with: down)
+        overlay.mouseUp(with: up)
+        XCTAssertEqual(delegate.activateConversationCount, 1)
+
+        overlay.mouseDown(with: down)
+        let drag = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDragged,
+                location: NSPoint(x: 14, y: 10),
+                modifierFlags: [],
+                timestamp: 3,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 3,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+        overlay.mouseDragged(with: drag)
+        overlay.mouseUp(with: up)
+
+        XCTAssertEqual(delegate.activateConversationCount, 1)
     }
 
     func testDirectPressAlsoForwardsPointerActivityToRendererBridge() throws {
@@ -302,17 +360,62 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertFalse(lifecycle.hasDirectInteraction)
     }
 
+    func testCoordinatorCreatesAnchorsActivatesAndDisposesConversationController() {
+        let session = PetSession(
+            serviceFactory: { InteractionUnusedCodexService() },
+            preferencesStore: InteractionPetPreferencesStore(),
+            cwd: ""
+        )
+        let settings = CharacterSettingsModel()
+        let petPanel = PetPanelController(session: session, characterSettings: settings)
+        let conversation = CharacterConversationControllerSpy()
+        let coordinator = CharacterCoordinator(
+            session: session,
+            petPanelController: petPanel,
+            settingsModel: settings,
+            preferencesStore: InteractionCharacterPreferencesStore(),
+            legacyPositionStore: InteractionLegacyPositionStore(),
+            bundle: Bundle(for: CharacterInteractionTests.self),
+            conversationControllerFactory: { _, _, _ in conversation }
+        )
+        let initialAnchorCount = conversation.anchors.count
+
+        coordinator.characterInteractionOverlayDidActivateConversation(
+            CharacterInteractionOverlay(frame: .zero)
+        )
+        coordinator.characterInteractionOverlay(
+            CharacterInteractionOverlay(frame: .zero),
+            didDragBy: NSPoint(x: -10, y: -10)
+        )
+        settings.selectScale(.large)
+        settings.resetPosition()
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
+        XCTAssertEqual(conversation.activationCount, 1)
+        XCTAssertGreaterThanOrEqual(initialAnchorCount, 1)
+        XCTAssertGreaterThanOrEqual(conversation.anchors.count, initialAnchorCount + 4)
+        XCTAssertTrue(conversation.anchors.allSatisfy { !$0.visibleFrame.isEmpty })
+
+        coordinator.dispose()
+        XCTAssertEqual(conversation.disposeCount, 1)
+    }
+
 }
 
 @MainActor
 private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate {
-    private(set) var toggleCount = 0
+    private(set) var activateConversationCount = 0
     private(set) var requestOpenCount = 0
     private(set) var hoverPoints: [NSPoint?] = []
     private(set) var directInteractionChanges: [Bool] = []
 
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
-        toggleCount += 1
+    func characterInteractionOverlayDidActivateConversation(
+        _ overlay: CharacterInteractionOverlay
+    ) {
+        activateConversationCount += 1
     }
 
     func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay) {
@@ -338,4 +441,62 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
         directInteractionChanges.append(isActive)
     }
 
+}
+
+@MainActor
+private final class CharacterConversationControllerSpy: CharacterConversationControlling {
+    struct Anchor {
+        let characterFrame: NSRect
+        let visibleFrame: NSRect
+    }
+
+    private(set) var anchors: [Anchor] = []
+    private(set) var activationCount = 0
+    private(set) var disposeCount = 0
+
+    func activateFromCharacter() {
+        activationCount += 1
+    }
+
+    func setAnchor(characterFrame: NSRect, visibleFrame: NSRect) {
+        anchors.append(Anchor(characterFrame: characterFrame, visibleFrame: visibleFrame))
+    }
+
+    func dispose() {
+        disposeCount += 1
+    }
+}
+
+private final class InteractionUnusedCodexService: CodexServing {
+    func connect(eventHandler: @escaping @Sendable (CodexEvent) async -> Void) async throws -> ConnectionInfo { fatalError() }
+    func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { fatalError() }
+    func listModels() async throws -> [ModelOption] { fatalError() }
+    func startThread(cwd: String) async throws -> ThreadInfo { fatalError() }
+    func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo { fatalError() }
+    func unsubscribeThread(threadId: String) async throws { fatalError() }
+    func startTurn(threadId: String, text: String, overrides: TurnOverrides) async throws -> TurnInfo { fatalError() }
+    func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws { fatalError() }
+    func interrupt(threadId: String, turnId: String) async throws { fatalError() }
+    func respond(requestId: RPCID, result: JSONValue) async throws { fatalError() }
+    func disconnect() async {}
+}
+
+private final class InteractionPetPreferencesStore: PetPreferencesStoring, @unchecked Sendable {
+    func load() -> PetPreferences { PetPreferences() }
+    func save(_ preferences: PetPreferences) {}
+}
+
+private final class InteractionCharacterPreferencesStore: CharacterPreferencesStoring {
+    private var value = CharacterPreferences()
+
+    func load() -> CharacterPreferences { value }
+    func save(_ preferences: CharacterPreferences) -> Bool {
+        value = preferences
+        return true
+    }
+}
+
+private final class InteractionLegacyPositionStore: CharacterLegacyPositionStoring {
+    func loadOrigin() -> NSPoint? { nil }
+    func clearOrigin() {}
 }

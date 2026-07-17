@@ -1,0 +1,253 @@
+import AppKit
+import XCTest
+@testable import DesktopPet
+
+@MainActor
+final class ConversationPanelTests: XCTestCase {
+    func testPanelIsKeyCapableNonMainTransparentAndSuitableAcrossSpaces() {
+        let panel = ConversationPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+
+        XCTAssertTrue(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertTrue(panel.styleMask.contains(.borderless))
+        XCTAssertEqual(panel.level, .floating)
+        XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertEqual(panel.backgroundColor, .clear)
+        XCTAssertFalse(panel.isReleasedWhenClosed)
+    }
+
+    func testPassiveIsMouseTransparentHiddenOrdersOutAndComposingAcceptsInput() {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+
+        context.model.update(
+            presentation: panelPresentation(health: .connecting),
+            isSubmittingInput: false
+        )
+        XCTAssertTrue(context.controller.panel.isVisible)
+        XCTAssertTrue(context.controller.panel.ignoresMouseEvents)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+
+        context.model.update(
+            presentation: panelPresentation(health: .ready),
+            isSubmittingInput: false
+        )
+        context.controller.activateFromCharacter()
+        XCTAssertEqual(context.model.surfaceState, .composing)
+        XCTAssertFalse(context.controller.panel.ignoresMouseEvents)
+        XCTAssertTrue(context.controller.panel.isVisible)
+
+        context.model.update(
+            presentation: panelPresentation(health: .unknown),
+            isSubmittingInput: false
+        )
+        context.model.collapse()
+        XCTAssertFalse(context.controller.panel.isVisible)
+    }
+
+    func testCharacterActivationActivatesAppMakesKeyAndFocusesEditorImmediately() {
+        var activationCount = 0
+        let context = makeController(activationHandler: { activationCount += 1 })
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+
+        context.controller.activateFromCharacter()
+
+        XCTAssertEqual(activationCount, 1)
+        XCTAssertEqual(context.model.surfaceState, .composing)
+        XCTAssertTrue(context.controller.panel.isKeyWindow)
+        XCTAssertTrue(
+            context.controller.panel.firstResponder is NSTextView,
+            "first responder: \(String(describing: context.controller.panel.firstResponder))"
+        )
+    }
+
+    func testEscapeAndResignKeyCollapseAfterOrderingOutAndPreserveDraft() {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        context.session.composerText = "Preserve me"
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+        context.controller.activateFromCharacter()
+
+        context.controller.collapseComposition()
+
+        XCTAssertEqual(context.session.composerText, "Preserve me")
+        XCTAssertEqual(context.model.surfaceState, .hidden)
+        XCTAssertFalse(context.controller.panel.isVisible)
+
+        context.model.update(
+            presentation: panelPresentation(health: .ready),
+            isSubmittingInput: false
+        )
+        context.controller.activateFromCharacter()
+        context.controller.windowDidResignKey(
+            Notification(name: NSWindow.didResignKeyNotification, object: context.controller.panel)
+        )
+
+        XCTAssertEqual(context.session.composerText, "Preserve me")
+        XCTAssertEqual(context.model.surfaceState, .passive)
+        XCTAssertTrue(context.controller.panel.isVisible)
+        XCTAssertTrue(context.controller.panel.ignoresMouseEvents)
+        XCTAssertFalse(context.controller.panel.isKeyWindow)
+    }
+
+    func testModelAndHostedHeightChangesRefitAndReanchorAtExactWidth() async {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        let character = NSRect(x: 420, y: 300, width: 220, height: 352)
+        let visible = NSRect(x: 0, y: 0, width: 1_200, height: 1_000)
+        context.controller.setAnchor(characterFrame: character, visibleFrame: visible)
+        context.model.update(
+            presentation: panelPresentation(health: .connecting),
+            isSubmittingInput: false
+        )
+        await settleMainActor()
+        let passiveFrame = context.controller.panel.frame
+
+        context.model.update(
+            presentation: panelPresentation(health: .ready),
+            isSubmittingInput: false
+        )
+        context.controller.activateFromCharacter()
+        context.session.composerText = "One\nTwo\nThree\nFour"
+        await settleMainActor()
+        let composingFrame = context.controller.panel.frame
+        let expected = CharacterPlacement.conversationPlacement(
+            surfaceSize: composingFrame.size,
+            characterFrame: character,
+            visibleFrame: visible
+        )
+
+        XCTAssertEqual(passiveFrame.width, ConversationPanelController.contentWidth)
+        XCTAssertEqual(composingFrame.width, ConversationPanelController.contentWidth)
+        XCTAssertNotEqual(composingFrame.height, passiveFrame.height)
+        XCTAssertEqual(composingFrame, expected.frame)
+        XCTAssertEqual(context.controller.connectorSide, expected.side)
+    }
+
+    func testDisposalOrdersOutCancelsObservationAndDisposesModel() {
+        let context = makeController()
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+        context.controller.activateFromCharacter()
+        XCTAssertTrue(context.controller.panel.isVisible)
+
+        context.controller.dispose()
+        context.model.update(
+            presentation: panelPresentation(health: .connecting),
+            isSubmittingInput: false
+        )
+
+        XCTAssertFalse(context.controller.panel.isVisible)
+    }
+
+    private func makeController(
+        activationHandler: @escaping @MainActor () -> Void = {}
+    ) -> (
+        controller: ConversationPanelController,
+        model: ConversationSurfaceModel,
+        session: PetSession
+    ) {
+        let session = PetSession(
+            serviceFactory: { PanelUnusedCodexService() },
+            preferencesStore: PanelPetPreferencesStore(),
+            cwd: ""
+        )
+        let model = ConversationSurfaceModel(
+            initialPresentation: panelPresentation(health: .ready),
+            isSubmittingInput: false,
+            scheduler: PanelConversationScheduler()
+        )
+        let controller = ConversationPanelController(
+            session: session,
+            model: model,
+            characterSettings: CharacterSettingsModel(),
+            announcer: PanelNoopAnnouncer(),
+            activationHandler: activationHandler
+        )
+        return (controller, model, session)
+    }
+
+    private func settleMainActor() async {
+        await Task.yield()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor
+private final class PanelConversationScheduler: ConversationScheduling {
+    final class Cancellation: ConversationScheduledCancellation {
+        func cancel() {}
+    }
+
+    var now = Date(timeIntervalSince1970: 0)
+
+    func schedule(
+        at deadline: Date,
+        action: @escaping @MainActor () -> Void
+    ) -> any ConversationScheduledCancellation {
+        Cancellation()
+    }
+}
+
+@MainActor
+private final class PanelNoopAnnouncer: ConversationAccessibilityAnnouncing {
+    func announce(_ message: String) {}
+}
+
+private final class PanelUnusedCodexService: CodexServing {
+    func connect(eventHandler: @escaping @Sendable (CodexEvent) async -> Void) async throws -> ConnectionInfo { fatalError() }
+    func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { fatalError() }
+    func listModels() async throws -> [ModelOption] { fatalError() }
+    func startThread(cwd: String) async throws -> ThreadInfo { fatalError() }
+    func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo { fatalError() }
+    func unsubscribeThread(threadId: String) async throws { fatalError() }
+    func startTurn(threadId: String, text: String, overrides: TurnOverrides) async throws -> TurnInfo { fatalError() }
+    func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws { fatalError() }
+    func interrupt(threadId: String, turnId: String) async throws { fatalError() }
+    func respond(requestId: RPCID, result: JSONValue) async throws { fatalError() }
+    func disconnect() async {}
+}
+
+private final class PanelPetPreferencesStore: PetPreferencesStoring, @unchecked Sendable {
+    func load() -> PetPreferences { PetPreferences() }
+    func save(_ preferences: PetPreferences) {}
+}
+
+private func panelPresentation(
+    health: PetPresentationHealth,
+    turnID: String? = nil,
+    petOwnsTurn: Bool = true,
+    requests: [PetPresentationRequest] = []
+) -> PetPresentationState {
+    PetPresentationState(
+        health: health,
+        taskID: "task",
+        turnID: turnID,
+        petOwnsTurn: petOwnsTurn,
+        turnStatus: nil,
+        responseRevision: 0,
+        activeToolCount: 0,
+        pendingAttentionRequests: requests
+    )
+}

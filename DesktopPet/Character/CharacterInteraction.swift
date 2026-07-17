@@ -85,7 +85,7 @@ enum CharacterMenuCommand: Equatable, Sendable {
 
 @MainActor
 protocol CharacterInteractionOverlayDelegate: AnyObject {
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay)
+    func characterInteractionOverlayDidActivateConversation(_ overlay: CharacterInteractionOverlay)
     func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay)
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
@@ -113,7 +113,7 @@ final class CharacterInteractionOverlay: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Desktop Pet character")
-        setAccessibilityHelp("Open the Desktop Pet panel")
+        setAccessibilityHelp("Start a conversation with Desktop Pet")
     }
 
     @available(*, unavailable)
@@ -156,7 +156,7 @@ final class CharacterInteractionOverlay: NSView {
     override func mouseUp(with event: NSEvent) {
         delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: false)
         if interaction.end() {
-            delegate?.characterInteractionOverlayDidTogglePanel(self)
+            delegate?.characterInteractionOverlayDidActivateConversation(self)
         }
     }
 
@@ -176,7 +176,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        delegate?.characterInteractionOverlayDidRequestOpenPanel(self)
+        delegate?.characterInteractionOverlayDidActivateConversation(self)
         return true
     }
 

@@ -93,16 +93,25 @@ struct CharacterRenderLifecycleState: Equatable, Sendable {
 
 @MainActor
 final class CharacterCoordinator: NSObject {
+    typealias ConversationControllerFactory = @MainActor (
+        PetSession,
+        ConversationSurfaceModel,
+        CharacterSettingsModel
+    ) -> any CharacterConversationControlling
+
     private let session: PetSession
     private let petPanelController: PetPanelController
     private let settingsModel: CharacterSettingsModel
     private let preferencesStore: any CharacterPreferencesStoring
     private let bundle: Bundle
+    private let conversationControllerFactory: ConversationControllerFactory
 
     private var preferences: CharacterPreferences
     private var panelSide: CharacterPanelSide?
     private var rendererStatus: CharacterWebViewHostStatus = .loading
     private var webViewHost: CharacterWebViewHost?
+    private var conversationModel: ConversationSurfaceModel?
+    private var conversationController: (any CharacterConversationControlling)?
     private var hostRecreationFailed = false
     private var characterPanel: CharacterPanel!
     private var stateAdapter: CharacterStateAdapter!
@@ -126,13 +135,24 @@ final class CharacterCoordinator: NSObject {
             UserDefaultsCharacterPreferencesStore(),
         legacyPositionStore: any CharacterLegacyPositionStoring =
             UserDefaultsCharacterLegacyPositionStore(),
-        bundle: Bundle = .main
+        bundle: Bundle = .main,
+        conversationControllerFactory: @escaping ConversationControllerFactory = {
+            session,
+            model,
+            settings in
+            ConversationPanelController(
+                session: session,
+                model: model,
+                characterSettings: settings
+            )
+        }
     ) {
         self.session = session
         self.petPanelController = petPanelController
         self.settingsModel = settingsModel
         self.preferencesStore = preferencesStore
         self.bundle = bundle
+        self.conversationControllerFactory = conversationControllerFactory
 
         let screens = NSScreen.screens.map(\.characterGeometry)
         let loaded = preferencesStore.load()
@@ -175,6 +195,9 @@ final class CharacterCoordinator: NSObject {
         cancellables.removeAll()
         stateAdapter?.dispose()
         stateAdapter = nil
+        conversationController?.dispose()
+        conversationController = nil
+        conversationModel = nil
         webViewHost?.dispose()
         webViewHost = nil
         characterPanel?.interactionOverlay.delegate = nil
@@ -199,6 +222,15 @@ final class CharacterCoordinator: NSObject {
         characterPanel = CharacterPanel(frame: frame, rendererView: nativeFallbackView)
         characterPanel.interactionOverlay.delegate = self
         characterPanel.ignoresMouseEvents = preferences.clickThrough
+
+        let conversationModel = ConversationSurfaceModel(session: session)
+        self.conversationModel = conversationModel
+        conversationController = conversationControllerFactory(
+            session,
+            conversationModel,
+            settingsModel
+        )
+        updateConversationAnchor()
 
         stateAdapter = CharacterStateAdapter(
             celebrationState: preferences.celebrationState,
@@ -436,6 +468,7 @@ final class CharacterCoordinator: NSObject {
         guard !disposed else { return }
         characterPanel.setFrame(resolvedCharacterFrame(), display: true)
         saveCharacterPosition()
+        updateConversationAnchor()
         if petPanelController.isVisible {
             positionPetPanel()
         }
@@ -457,6 +490,7 @@ final class CharacterCoordinator: NSObject {
         )
         characterPanel.setFrameOrigin(origin)
         saveCharacterPosition(on: screen)
+        updateConversationAnchor(on: screen)
         if petPanelController.isVisible {
             positionPetPanel(on: screen)
         }
@@ -506,6 +540,24 @@ final class CharacterCoordinator: NSObject {
                 publishCurrentConfiguration()
             }
         }
+    }
+
+    private func updateConversationAnchor(
+        on knownScreen: CharacterScreenGeometry? = nil
+    ) {
+        guard let characterPanel, let conversationController else { return }
+        let screens = NSScreen.screens.map(\.characterGeometry)
+        let screen = knownScreen ?? CharacterPlacement.resolveScreen(
+            savedNumber: nil,
+            referenceFrame: characterPanel.frame,
+            screens: screens,
+            mainScreenNumber: NSScreen.main?.characterGeometry.number
+        )
+        guard let screen else { return }
+        conversationController.setAnchor(
+            characterFrame: characterPanel.frame,
+            visibleFrame: screen.visibleFrame
+        )
     }
 
     private func presentPetPanelForAttention() {
@@ -608,6 +660,7 @@ final class CharacterCoordinator: NSObject {
             )
         )
         saveCharacterPosition(on: screen)
+        updateConversationAnchor(on: screen)
         if petPanelController.isVisible {
             positionPetPanel(on: screen)
         }
@@ -619,12 +672,10 @@ final class CharacterCoordinator: NSObject {
 }
 
 extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
-        if petPanelController.isVisible {
-            petPanelController.toggleFromUser()
-        } else {
-            openPetPanelFromUser()
-        }
+    func characterInteractionOverlayDidActivateConversation(
+        _ overlay: CharacterInteractionOverlay
+    ) {
+        conversationController?.activateFromCharacter()
     }
 
     func characterInteractionOverlayDidRequestOpenPanel(
