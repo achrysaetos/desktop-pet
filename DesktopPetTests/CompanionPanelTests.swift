@@ -316,7 +316,7 @@ private struct SuspendingVisibilityRuntimeFixture {
                 isDirectory: true
             )
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        let csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' desktop-pet-asset:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'"
+        let csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob: desktop-pet-asset:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'"
         try """
         <!doctype html>
         <meta http-equiv="Content-Security-Policy" content="\(csp)">

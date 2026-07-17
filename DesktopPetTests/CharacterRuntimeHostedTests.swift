@@ -56,6 +56,13 @@ final class CharacterRuntimeHostedTests: XCTestCase {
         XCTAssertEqual(bodyOverflow as? String, "hidden")
         XCTAssertEqual(scrollbarDisplay as? String, "none")
 
+        let cornerAlpha = try await transparentCornerAlpha(of: activeWebView)
+        XCTAssertLessThan(
+            cornerAlpha,
+            0.1,
+            "The hosted character surface must composite transparently"
+        )
+
         let maleConfiguration = CharacterConfiguration(
             avatar: .male,
             reduceMotion: false,
@@ -111,11 +118,68 @@ final class CharacterRuntimeHostedTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    private func transparentCornerAlpha(of webView: WKWebView) async throws -> CGFloat {
+        let frame = NSRect(x: 0, y: 0, width: 240, height: 360)
+        let panel = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        webView.frame = frame
+        webView.autoresizingMask = [.width, .height]
+        panel.contentView = webView
+        panel.orderFrontRegardless()
+        defer {
+            panel.orderOut(nil)
+            webView.removeFromSuperview()
+        }
+
+        try await Task.sleep(for: .milliseconds(250))
+        let image = try await snapshot(of: webView)
+        guard let data = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: data),
+              bitmap.pixelsWide > 1,
+              bitmap.pixelsHigh > 1 else {
+            throw AppearanceError.unreadableSnapshot
+        }
+
+        let corners = [
+            NSPoint(x: 0, y: 0),
+            NSPoint(x: bitmap.pixelsWide - 1, y: 0),
+            NSPoint(x: 0, y: bitmap.pixelsHigh - 1),
+            NSPoint(x: bitmap.pixelsWide - 1, y: bitmap.pixelsHigh - 1),
+        ]
+        return corners
+            .compactMap { bitmap.colorAt(x: Int($0.x), y: Int($0.y))?.alphaComponent }
+            .max() ?? 1
+    }
+
+    private func snapshot(of webView: WKWebView) async throws -> NSImage {
+        return try await withCheckedThrowingContinuation { continuation in
+            webView.takeSnapshot(with: nil) { image, error in
+                if let image {
+                    continuation.resume(returning: image)
+                } else {
+                    continuation.resume(
+                        throwing: error ?? AppearanceError.unreadableSnapshot
+                    )
+                }
+            }
+        }
+    }
+
     private static func isFallback(_ state: CharacterWebViewState) -> Bool {
         if case .nativeFallback = state {
             true
         } else {
             false
         }
+    }
+
+    private enum AppearanceError: Error {
+        case unreadableSnapshot
     }
 }

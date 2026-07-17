@@ -62,7 +62,7 @@ struct CharacterRuntimeResource: Equatable {
         "script-src": ["'self'"],
         "style-src": ["'self'"],
         "img-src": ["'self'", "data:", "blob:"],
-        "connect-src": ["'self'", "desktop-pet-asset:"],
+        "connect-src": ["'self'", "blob:", "desktop-pet-asset:"],
         "object-src": ["'none'"],
         "base-uri": ["'none'"],
         "form-action": ["'none'"],
@@ -226,6 +226,25 @@ enum CharacterWebViewState: Equatable {
     case disposed
 }
 
+private enum CharacterWebViewTransparency {
+    static func disableBackgroundDrawing(
+        in configuration: WKWebViewConfiguration
+    ) -> Bool {
+        // WKWebView has no public macOS API for transparent page composition.
+        // Guard the WebKit SPI and fail closed to the native fallback if it changes.
+        let selector = NSSelectorFromString("_setDrawsBackground:")
+        guard configuration.responds(to: selector),
+              let implementation = configuration.method(for: selector) else {
+            return false
+        }
+
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let setter = unsafeBitCast(implementation, to: Setter.self)
+        setter(configuration, selector, false)
+        return true
+    }
+}
+
 @MainActor
 final class CharacterWebViewHost: NSObject {
     static let messageHandlerName = "desktopPetRenderer"
@@ -340,6 +359,12 @@ final class CharacterWebViewHost: NSObject {
             assetSchemeHandler,
             forURLScheme: CharacterRuntimeAssetResolver.scheme
         )
+        guard CharacterWebViewTransparency.disableBackgroundDrawing(
+            in: configuration
+        ) else {
+            enterFallback(.rendererError("transparent_composition_unavailable"))
+            return
+        }
 
         let proxy = CharacterScriptMessageProxy(
             target: self,

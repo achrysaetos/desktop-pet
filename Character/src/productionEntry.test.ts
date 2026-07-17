@@ -26,7 +26,9 @@ describe("production character entry", () => {
     expect(html).toMatch(/<canvas\s+id="character-canvas"/);
     expect(html).toContain('src="./src/main.ts"');
     expect(html).toContain("default-src 'none'");
-    expect(html).toContain("connect-src 'self'");
+    expect(html).toContain(
+      "connect-src 'self' blob: desktop-pet-asset:",
+    );
     expect(html).toContain("desktop-pet-asset:");
     expect(html).not.toContain("<select");
     expect(html).not.toContain("<button");
