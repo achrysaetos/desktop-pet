@@ -293,6 +293,10 @@ class FakeDirector implements RuntimeDirector {
   public pointers: Array<NormalizedPointer | null> = [];
   public dispose = vi.fn();
 
+  public get hasActiveReaction(): boolean {
+    return false;
+  }
+
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
     this.snapshots.push(snapshot);
     return true;

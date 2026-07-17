@@ -13,7 +13,7 @@ import type { CharacterEvent, CharacterSnapshot } from "./protocol";
 describe("BehaviorDirector", () => {
   it.each([
     ["offline", false, "subdued", "ambient", "standing_idle", false, 1],
-    ["connecting", false, "searching", "ambient", "standing_idle", false, 1],
+    ["connecting", false, "searching", "searching", "standing_idle", false, 1],
     ["needsFolder", false, "neutral", "panel", "standing_idle", false, 1],
     ["ready", false, "neutral", "ambient", "standing_idle", false, 1],
     ["unknown", false, "neutral", "ambient", "standing_idle", false, 1],
@@ -80,6 +80,17 @@ describe("BehaviorDirector", () => {
     ]);
     harness.complete(1);
     expect(harness.completed).toEqual([1n, 3n]);
+  });
+
+  it("reports active reaction state for adaptive frame scheduling", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n));
+
+    expect(harness.director.hasActiveReaction).toBe(false);
+    harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    expect(harness.director.hasActiveReaction).toBe(true);
+    harness.complete(0);
+    expect(harness.director.hasActiveReaction).toBe(false);
   });
 
   it("rejects duplicate and stale event sequences", () => {

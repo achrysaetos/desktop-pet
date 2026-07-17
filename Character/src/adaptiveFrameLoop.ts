@@ -12,6 +12,7 @@ export interface FrameScheduler {
 export interface AdaptiveFrameLoopOptions {
   clock: FrameClock;
   scheduler: FrameScheduler;
+  hasContinuousActivity?: () => boolean;
   onFrame(delta: number): void;
   onResume(): void;
 }
@@ -44,6 +45,9 @@ export class AdaptiveFrameLoop {
     }
     if (this.options.clock.nowMilliseconds() < this.boostedUntil) {
       return 60;
+    }
+    if (this.options.hasContinuousActivity?.() === true) {
+      return 30;
     }
     return this.policy === "active" ? 30 : 15;
   }

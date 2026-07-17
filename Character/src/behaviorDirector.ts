@@ -19,7 +19,12 @@ export type BehaviorExpression =
   | "focused"
   | "surprised"
   | "sad";
-export type BehaviorGaze = "ambient" | "panel" | "user" | "focused";
+export type BehaviorGaze =
+  | "ambient"
+  | "panel"
+  | "user"
+  | "focused"
+  | "searching";
 
 export interface PersistentBehavior {
   motion: "standing_idle" | "talking";
@@ -68,12 +73,17 @@ export class BehaviorDirector {
   private generation = 0;
   private pointerTarget: NormalizedPointer | null = null;
   private easedPointer: NormalizedPointer = { x: 0.5, y: 0.5 };
+  private allowsProceduralGaze = true;
   private disposed = false;
 
   public constructor(
     private readonly sink: BehaviorSink,
     private readonly onReactionCompleted?: (sequence: bigint) => void,
   ) {}
+
+  public get hasActiveReaction(): boolean {
+    return this.active !== null;
+  }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
     if (
@@ -130,7 +140,11 @@ export class BehaviorDirector {
 
     const reducedMotion = this.snapshot?.reducedMotion ?? false;
     let pointer: NormalizedPointer | null = null;
-    if (!reducedMotion && this.pointerTarget !== null) {
+    if (
+      this.allowsProceduralGaze &&
+      !reducedMotion &&
+      this.pointerTarget !== null
+    ) {
       const factor = pointerEasingFactor(delta);
       this.easedPointer = {
         x: this.easedPointer.x + (this.pointerTarget.x - this.easedPointer.x) * factor,
@@ -141,7 +155,9 @@ export class BehaviorDirector {
 
     this.sink.applyProcedural({
       blinkWeight: ambient.blinkWeight,
-      unattendedGaze: reducedMotion ? null : ambient.unattendedGaze,
+      unattendedGaze: reducedMotion || !this.allowsProceduralGaze
+        ? null
+        : ambient.unattendedGaze,
       vowelWeight: ambient.vowelWeight,
       pointer,
     });
@@ -163,7 +179,9 @@ export class BehaviorDirector {
   private applySnapshot(snapshot: CharacterSnapshot): void {
     const pending = this.cancelActiveReaction();
     this.snapshot = snapshot;
-    this.sink.applyPersistent(persistentBehavior(snapshot));
+    const persistent = persistentBehavior(snapshot);
+    this.allowsProceduralGaze = persistent.gaze === "ambient";
+    this.sink.applyPersistent(persistent);
     if (pending !== null) {
       this.startReaction(pending);
     }
@@ -225,6 +243,7 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
       break;
     case "connecting":
       expression = "searching";
+      gaze = "searching";
       break;
     case "needsFolder":
       gaze = "panel";

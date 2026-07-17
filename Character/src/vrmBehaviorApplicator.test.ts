@@ -72,4 +72,74 @@ describe("VrmBehaviorApplicator", () => {
     expect(port.playReaction).toHaveBeenCalledWith("arms_dance", 7, completion);
     expect(port.cancelReaction).toHaveBeenCalledWith(8);
   });
+
+  it("lets semantic panel gaze override pointer and unattended ambient gaze", () => {
+    const port: BehaviorMotionPort = {
+      cancelReaction: vi.fn(),
+      playReaction: vi.fn(),
+      requestMotion: vi.fn(),
+    };
+    const lookAt = { autoUpdate: true, lookAt: vi.fn() };
+    const vrm = {
+      scene: new Group(),
+      lookAt,
+    } as unknown as VRM;
+    const applicator = new VrmBehaviorApplicator(port);
+
+    applicator.applyPersistent({
+      motion: "standing_idle",
+      expression: "surprised",
+      expressionWeight: 1,
+      gaze: "panel",
+      placeholder: false,
+      speaking: false,
+      panelSide: "right",
+    });
+    applicator.applyProcedural({
+      blinkWeight: 0,
+      unattendedGaze: { x: 0, y: 0 },
+      vowelWeight: 0,
+      pointer: { x: 0, y: 1 },
+    });
+    applicator.applyTo(vrm);
+
+    const target = lookAt.lookAt.mock.calls[0]?.[0] as Vector3;
+    expect(target.x).toBeCloseTo(0.5);
+    expect(target.y).toBeCloseTo(1.475);
+  });
+
+  it("uses deterministic searching gaze while connecting", () => {
+    const port: BehaviorMotionPort = {
+      cancelReaction: vi.fn(),
+      playReaction: vi.fn(),
+      requestMotion: vi.fn(),
+    };
+    const lookAt = { autoUpdate: true, lookAt: vi.fn() };
+    const vrm = {
+      scene: new Group(),
+      lookAt,
+    } as unknown as VRM;
+    const applicator = new VrmBehaviorApplicator(port);
+
+    applicator.applyPersistent({
+      motion: "standing_idle",
+      expression: "searching",
+      expressionWeight: 1,
+      gaze: "searching",
+      placeholder: false,
+      speaking: false,
+      panelSide: null,
+    });
+    applicator.applyProcedural({
+      blinkWeight: 0,
+      unattendedGaze: { x: 0, y: 1 },
+      vowelWeight: 0,
+      pointer: { x: 0, y: 1 },
+    });
+    applicator.applyTo(vrm);
+
+    const target = lookAt.lookAt.mock.calls[0]?.[0] as Vector3;
+    expect(target.x).toBeCloseTo(0.3);
+    expect(target.y).toBeCloseTo(1.52);
+  });
 });

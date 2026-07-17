@@ -21,6 +21,27 @@ describe("AdaptiveFrameLoop", () => {
     expect(harness.loop.currentFramesPerSecond).toBe(15);
   });
 
+  it("holds 30 FPS for a whole reaction after the interaction burst", () => {
+    const harness = createHarness();
+    harness.loop.setPolicy("idle");
+    harness.loop.noteActivity();
+    harness.clock.now = 1_000;
+
+    harness.continuous.active = true;
+    expect(harness.loop.currentFramesPerSecond).toBe(30);
+    harness.loop.setVisible(false);
+    expect(harness.loop.currentFramesPerSecond).toBe(0);
+    harness.loop.setVisible(true);
+    harness.loop.setContextLost(true);
+    expect(harness.loop.currentFramesPerSecond).toBe(0);
+    harness.loop.setContextLost(false);
+    harness.loop.setPaused(true);
+    expect(harness.loop.currentFramesPerSecond).toBe(0);
+    harness.loop.setPaused(false);
+    harness.continuous.active = false;
+    expect(harness.loop.currentFramesPerSecond).toBe(15);
+  });
+
   it("renders zero FPS while suspended, context-lost, hidden, or paused", () => {
     const harness = createHarness();
     harness.loop.setPolicy("active");
@@ -69,14 +90,16 @@ function createHarness() {
   const scheduler = new FakeFrameScheduler();
   const frames: number[] = [];
   const onResume = vi.fn();
+  const continuous = { active: false };
   const loop = new AdaptiveFrameLoop({
     clock,
     scheduler,
+    hasContinuousActivity: () => continuous.active,
     onFrame: (delta) => frames.push(delta),
     onResume,
   });
   scheduler.clock = clock;
-  return { clock, frames, loop, onResume, scheduler };
+  return { clock, continuous, frames, loop, onResume, scheduler };
 }
 
 class FakeFrameScheduler implements FrameScheduler {

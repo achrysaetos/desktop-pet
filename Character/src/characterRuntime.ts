@@ -17,6 +17,7 @@ import {
 } from "./protocol";
 
 export interface RuntimeDirector {
+  readonly hasActiveReaction: boolean;
   setSnapshot(snapshot: CharacterSnapshot): boolean;
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
   dispatchEvent(event: CharacterEvent): boolean;
@@ -102,6 +103,7 @@ export class ProductionCharacterRuntime {
     this.loop = new AdaptiveFrameLoop({
       clock: options.frameClock ?? DEFAULT_CLOCK,
       scheduler,
+      hasContinuousActivity: () => options.director.hasActiveReaction,
       onFrame: this.renderFrame,
       onResume: () => {
         if (!this.suppressResumeReset) {

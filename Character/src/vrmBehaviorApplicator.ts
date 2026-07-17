@@ -136,12 +136,6 @@ function gazeTarget(
   persistent: PersistentBehavior,
   procedural: ProceduralBehavior,
 ): NormalizedPointer | null {
-  if (procedural.pointer !== null) {
-    return procedural.pointer;
-  }
-  if (procedural.unattendedGaze !== null) {
-    return procedural.unattendedGaze;
-  }
   switch (persistent.gaze) {
     case "panel":
       return {
@@ -152,7 +146,9 @@ function gazeTarget(
       return { x: 0.5, y: 0.35 };
     case "focused":
       return { x: 0.5, y: 0.45 };
+    case "searching":
+      return { x: 0.65, y: 0.42 };
     case "ambient":
-      return null;
+      return procedural.pointer ?? procedural.unattendedGaze;
   }
 }
