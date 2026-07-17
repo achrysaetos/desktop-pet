@@ -143,6 +143,7 @@ final class CharacterWebViewHost: NSObject {
     private var bridgeGeneration: UInt64 = 0
     private var documentGeneration: UInt64 = 1
     private var currentNavigation: WKNavigation?
+    private var navigationAuthorization = CharacterTopLevelNavigationAuthorization()
     private var webViewGenerations: [ObjectIdentifier: UInt64] = [:]
     private var disposed = false
 
@@ -258,9 +259,7 @@ final class CharacterWebViewHost: NSObject {
     func dispose() {
         guard !disposed else { return }
         disposed = true
-        bridgeGeneration &+= 1
-        bridgeTask?.cancel()
-        bridgeTask = nil
+        invalidateBridgeAttempt()
         timeoutTask?.cancel()
         timeoutTask = nil
         queue.dispose()
@@ -293,15 +292,14 @@ final class CharacterWebViewHost: NSObject {
 
     private func loadExpectedPage(replacingWebView: Bool = false) {
         guard !disposed else { return }
-        bridgeGeneration &+= 1
-        bridgeTask?.cancel()
-        bridgeTask = nil
+        invalidateBridgeAttempt()
         queue.rendererBecameUnavailable()
         currentRuntimeID = nil
         setStatus(.loading)
         if replacingWebView {
             replaceWebView()
         }
+        navigationAuthorization.prepare()
         currentNavigation = webView.loadFileURL(
             pagePolicy.pageURL,
             allowingReadAccessTo: pagePolicy.readAccessURL
@@ -411,6 +409,7 @@ final class CharacterWebViewHost: NSObject {
             delegate?.characterWebViewHost(self, didReceive: rendererMessage)
             perform(recovery.webProcessTerminated(at: now()))
         case .contextLost:
+            invalidateBridgeAttempt()
             queue.rendererBecameUnavailable()
             recovery.contextLost(at: now())
             setStatus(.loading)
@@ -431,6 +430,7 @@ final class CharacterWebViewHost: NSObject {
         guard
             !disposed,
             !isInTerminalFallback,
+            bridgeTask == nil,
             let command = queue.nextCommand()
         else { return }
         let generation = bridgeGeneration
@@ -518,14 +518,13 @@ final class CharacterWebViewHost: NSObject {
 
     private func enterTerminalFallback() {
         guard !disposed else { return }
-        bridgeGeneration &+= 1
-        bridgeTask?.cancel()
-        bridgeTask = nil
+        invalidateBridgeAttempt()
         timeoutTask?.cancel()
         timeoutTask = nil
         queue.rendererBecameUnavailable()
         currentRuntimeID = nil
         currentNavigation = nil
+        navigationAuthorization.invalidate()
         documentGeneration &+= 1
         tearDown(webView, handler: scriptMessageHandler, removeFromContainer: true)
         setStatus(.fallback)
@@ -536,6 +535,12 @@ final class CharacterWebViewHost: NSObject {
         self.status = status
         delegate?.characterWebViewHost(self, didChangeStatus: status)
     }
+
+    private func invalidateBridgeAttempt() {
+        bridgeGeneration &+= 1
+        bridgeTask?.cancel()
+        bridgeTask = nil
+    }
 }
 
 extension CharacterWebViewHost: WKNavigationDelegate {
@@ -544,12 +549,27 @@ extension CharacterWebViewHost: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
-        let allowed = self.webView === webView
-            && pagePolicy.allowsNavigation(
-                to: navigationAction.request.url,
-                targetFrameIsMain: navigationAction.targetFrame?.isMainFrame == true
-            )
+        let webViewMatches = self.webView === webView
+        let targetsMainFrame = navigationAction.targetFrame?.isMainFrame == true
+        let pageMatches = pagePolicy.allowsNavigation(
+            to: navigationAction.request.url,
+            targetFrameIsMain: targetsMainFrame
+        )
+        let allowed = webViewMatches
+            && navigationAuthorization.consume(isExpectedPage: pageMatches)
         decisionHandler(allowed ? .allow : .cancel)
+        if webViewMatches, targetsMainFrame, !allowed {
+            Task { @MainActor [weak self, weak webView] in
+                guard
+                    let self,
+                    let webView,
+                    self.webView === webView,
+                    !self.disposed,
+                    !self.isInTerminalFallback
+                else { return }
+                self.perform(self.recovery.webProcessTerminated(at: self.now()))
+            }
+        }
     }
 
     func webView(

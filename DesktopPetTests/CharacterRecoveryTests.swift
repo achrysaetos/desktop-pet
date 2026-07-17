@@ -98,4 +98,16 @@ final class CharacterRecoveryTests: XCTestCase {
             )
         )
     }
+
+    func testTopLevelNavigationAuthorizationIsSingleUse() {
+        var authorization = CharacterTopLevelNavigationAuthorization()
+
+        XCTAssertFalse(authorization.consume(isExpectedPage: true))
+        authorization.prepare()
+        XCTAssertFalse(authorization.consume(isExpectedPage: false))
+        XCTAssertFalse(authorization.consume(isExpectedPage: true))
+        authorization.prepare()
+        XCTAssertTrue(authorization.consume(isExpectedPage: true))
+        XCTAssertFalse(authorization.consume(isExpectedPage: true))
+    }
 }

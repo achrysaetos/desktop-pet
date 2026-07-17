@@ -153,3 +153,20 @@ struct CharacterPagePolicy: Equatable, Sendable {
         return url.standardizedFileURL == pageURL
     }
 }
+
+struct CharacterTopLevelNavigationAuthorization: Equatable, Sendable {
+    private var isPrepared = false
+
+    mutating func prepare() {
+        isPrepared = true
+    }
+
+    mutating func consume(isExpectedPage: Bool) -> Bool {
+        defer { isPrepared = false }
+        return isPrepared && isExpectedPage
+    }
+
+    mutating func invalidate() {
+        isPrepared = false
+    }
+}

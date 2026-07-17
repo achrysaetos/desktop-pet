@@ -170,6 +170,68 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertTrue(restoredReady)
     }
 
+    func testContextLossCancelsInFlightBridgeAndIgnoresItsLateCompletion() async throws {
+        let fixture = try makeBridgeFixture(snapshotControlled: true)
+        defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
+        let host = fixture.host
+        defer { host.dispose() }
+        let pageLoaded = await waitUntilPageLoaded(in: host)
+        XCTAssertTrue(pageLoaded)
+        host.replaceSnapshot(snapshot(revision: 1))
+        host.handleTrustedRendererMessage(.ready(runtimeID: "runtime-1"))
+        let firstBridgePending = await waitUntil { host.hasPendingBridgeTask }
+        XCTAssertTrue(firstBridgePending)
+        let firstResolverRegistered = await waitUntil {
+            await self.snapshotResolverCount(in: host) == 1
+        }
+        XCTAssertTrue(firstResolverRegistered)
+        let firstResolverCount = await snapshotResolverCount(in: host)
+        XCTAssertEqual(firstResolverCount, 1)
+
+        host.handleTrustedRendererMessage(.contextLost)
+
+        XCTAssertFalse(host.hasPendingBridgeTask)
+        host.handleTrustedRendererMessage(.contextRestored)
+        let restoredBridgePending = await waitUntil { host.hasPendingBridgeTask }
+        XCTAssertTrue(restoredBridgePending)
+        let restoredResolverRegistered = await waitUntil {
+            await self.snapshotResolverCount(in: host) == 2
+        }
+        XCTAssertTrue(restoredResolverRegistered)
+        let restoredResolverCount = await snapshotResolverCount(in: host)
+        XCTAssertEqual(restoredResolverCount, 2)
+
+        await resolveSnapshot(at: 0, in: host)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(host.status, .loading)
+        XCTAssertTrue(host.hasPendingBridgeTask)
+
+        await resolveSnapshot(at: 1, in: host)
+        let becameReady = await waitUntil { host.status == .ready }
+        XCTAssertTrue(becameReady)
+    }
+
+    func testSamePageReloadIsDeniedAndRecoversWithFreshWebView() async throws {
+        let fixture = try makeBridgeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
+        let host = fixture.host
+        defer { host.dispose() }
+        let initialPageLoaded = await waitUntilPageLoaded(in: host)
+        XCTAssertTrue(initialPageLoaded)
+        let original = host.webView
+
+        original.loadFileURL(
+            fixture.pageURL,
+            allowingReadAccessTo: fixture.pageURL.deletingLastPathComponent()
+        )
+
+        let replacedWebView = await waitUntil { host.webView !== original }
+        XCTAssertTrue(replacedWebView)
+        XCTAssertNil(original.navigationDelegate)
+        let replacementPageLoaded = await waitUntilPageLoaded(in: host)
+        XCTAssertTrue(replacementPageLoaded)
+    }
+
     func testDisposeTaskCompletesWhenRendererNeverResolves() async throws {
         let fixture = try makeBridgeFixture(disposeNeverResolves: true)
         defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
@@ -248,16 +310,23 @@ final class CharacterWebViewHostTests: XCTestCase {
 
     private func makeBridgeFixture(
         disposeNeverResolves: Bool = false,
-        snapshotNeverResolves: Bool = false
+        snapshotNeverResolves: Bool = false,
+        snapshotControlled: Bool = false
     ) throws -> (host: CharacterWebViewHost, pageURL: URL) {
         let disposeBody = disposeNeverResolves
             ? "return new Promise(() => {});"
             : "return true;"
-        let snapshotBody = snapshotNeverResolves
-            ? "return new Promise(() => {});"
-            : "return true;"
+        let snapshotBody: String
+        if snapshotControlled {
+            snapshotBody = "return new Promise((resolve) => snapshotResolvers.push(resolve));"
+        } else if snapshotNeverResolves {
+            snapshotBody = "return new Promise(() => {});"
+        } else {
+            snapshotBody = "return true;"
+        }
         let html = """
         <html><body><script>
+        globalThis.snapshotResolvers = [];
         globalThis.desktopPetCharacter = {
           setSnapshot: async () => { \(snapshotBody) },
           setPointer: async () => true,
@@ -279,6 +348,25 @@ final class CharacterWebViewHostTests: XCTestCase {
                 )
             ),
             pageURL
+        )
+    }
+
+    private func snapshotResolverCount(in host: CharacterWebViewHost) async -> Int? {
+        let result = try? await host.webView.callAsyncJavaScript(
+            "return globalThis.snapshotResolvers.length;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        return (result as? NSNumber)?.intValue
+    }
+
+    private func resolveSnapshot(at index: Int, in host: CharacterWebViewHost) async {
+        _ = try? await host.webView.callAsyncJavaScript(
+            "globalThis.snapshotResolvers[index](true); return true;",
+            arguments: ["index": index],
+            in: nil,
+            contentWorld: .page
         )
     }
 
