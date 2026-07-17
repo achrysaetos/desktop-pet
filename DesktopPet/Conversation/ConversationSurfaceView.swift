@@ -6,12 +6,14 @@ struct ConversationSurfaceView: View {
     @ObservedObject var session: PetSession
     @ObservedObject var model: ConversationSurfaceModel
     @ObservedObject var characterSettings: CharacterSettingsModel
+    @ObservedObject var renderSignal: ConversationPanelRenderSignal
 
     let side: CharacterConversationSide
     let onSubmit: () -> Void
     let onStop: () -> Void
     let onCollapse: () -> Void
     let onRefit: () -> Void
+    let onComposerLayoutReady: () -> Void
     let onEditorReady: (NSTextView) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
@@ -44,6 +46,11 @@ struct ConversationSurfaceView: View {
         .accessibilityHidden(model.surfaceState != .composing)
         .frame(width: ConversationPanelController.contentWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: renderSignal.revision) { _, _ in
+            if model.surfaceState == .composing {
+                onComposerLayoutReady()
+            }
+        }
     }
 
     @ViewBuilder

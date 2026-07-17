@@ -35,6 +35,7 @@ final class ConversationPanelTests: XCTestCase {
             presentation: panelPresentation(health: .connecting),
             isSubmittingInput: false
         )
+        XCTAssertEqual(context.controller.renderSignal.revision, 0)
         XCTAssertTrue(context.controller.panel.isVisible)
         XCTAssertTrue(context.controller.panel.ignoresMouseEvents)
         XCTAssertFalse(context.controller.panel.isKeyWindow)
@@ -74,6 +75,47 @@ final class ConversationPanelTests: XCTestCase {
             context.controller.panel.firstResponder is NSTextView,
             "first responder: \(String(describing: context.controller.panel.firstResponder))"
         )
+    }
+
+    func testEmptyDraftActivationRefitsVisibleFocusedComposerAfterSwiftUIUpdate() async {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+        await settleMainActor()
+
+        context.controller.activateFromCharacter()
+        XCTAssertEqual(context.controller.renderSignal.revision, 1)
+        await settleMainActor()
+
+        assertVisibleComposer(in: context.controller, draft: "")
+    }
+
+    func testPreservedDraftReopenRefitsVisibleFocusedComposerWithoutDraftMutation() async {
+        let context = makeController()
+        defer { context.controller.dispose() }
+        context.controller.setAnchor(
+            characterFrame: NSRect(x: 300, y: 200, width: 220, height: 352),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1_000, height: 900)
+        )
+        await settleMainActor()
+        context.controller.activateFromCharacter()
+        XCTAssertEqual(context.controller.renderSignal.revision, 1)
+        context.session.composerText = "Preserve me"
+        await settleMainActor()
+        context.controller.collapseComposition()
+        await settleMainActor()
+        let preservedDraft = context.session.composerText
+        XCTAssertEqual(context.controller.renderSignal.revision, 1)
+
+        context.controller.activateFromCharacter()
+        XCTAssertEqual(context.controller.renderSignal.revision, 2)
+        await settleMainActor()
+
+        XCTAssertEqual(context.session.composerText, preservedDraft)
+        assertVisibleComposer(in: context.controller, draft: preservedDraft)
     }
 
     func testDeferredFocusCannotRestoreEditorAfterCollapse() {
@@ -308,11 +350,14 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(context.controller.panel.isVisible)
 
         context.controller.dispose()
+        let renderRevision = context.controller.renderSignal.revision
+        context.controller.activateFromCharacter()
         context.model.update(
             presentation: panelPresentation(health: .connecting),
             isSubmittingInput: false
         )
 
+        XCTAssertEqual(context.controller.renderSignal.revision, renderRevision)
         XCTAssertFalse(context.controller.panel.isVisible)
     }
 
@@ -355,10 +400,36 @@ final class ConversationPanelTests: XCTestCase {
         return (controller, model, session)
     }
 
+    private func assertVisibleComposer(
+        in controller: ConversationPanelController,
+        draft: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let panel = controller.panel
+        XCTAssertTrue(panel.isKeyWindow, file: file, line: line)
+        XCTAssertGreaterThan(
+            panel.frame.height,
+            40,
+            "composer panel remained at its hidden one-point fitting height",
+            file: file,
+            line: line
+        )
+        let editor = panel.firstResponder as? NSTextView
+        XCTAssertNotNil(editor, file: file, line: line)
+        XCTAssertEqual(editor?.string, draft, file: file, line: line)
+        XCTAssertFalse(editor?.isHiddenOrHasHiddenAncestor ?? true, file: file, line: line)
+        XCTAssertGreaterThan(editor?.visibleRect.height ?? 0, 0, file: file, line: line)
+    }
+
     private func settleMainActor() async {
-        await Task.yield()
-        await Task.yield()
-        try? await Task.sleep(for: .milliseconds(10))
+        for _ in 0..<3 {
+            await withCheckedContinuation { continuation in
+                RunLoop.main.perform(inModes: [.common]) {
+                    continuation.resume()
+                }
+            }
+        }
     }
 }
 

@@ -44,6 +44,15 @@ final class ConversationPanel: NSPanel {
 }
 
 @MainActor
+final class ConversationPanelRenderSignal: ObservableObject {
+    @Published private(set) var revision: UInt64 = 0
+
+    func pulse() {
+        revision &+= 1
+    }
+}
+
+@MainActor
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
     static let contentWidth: CGFloat = 300
 
@@ -80,6 +89,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var presentedState: ConversationSurfaceState = .hidden
     private var isChangingPresentation = false
     private var refitScheduled = false
+    private var composerLayoutRefitPending = false
     private var focusGeneration: UInt64 = 0
     private var submissionGeneration: UInt64 = 0
     private var activeSubmissionOperation: SubmissionOperation?
@@ -87,6 +97,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var disposed = false
 
     private(set) var panel: ConversationPanel
+    private(set) var renderSignal = ConversationPanelRenderSignal()
     private(set) var connectorSide: CharacterConversationSide = .above
     private(set) var presentationTransitionRevision: UInt64 = 0
     var activeActionTaskCount: Int { actionTasks.count }
@@ -166,6 +177,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         defer { isChangingPresentation = false }
         invalidateSubmissionOperation()
         invalidatePendingFocus()
+        invalidatePendingComposerLayoutRefit()
         panel.orderOut(nil)
         panel.makeFirstResponder(nil)
         model.collapse()
@@ -311,6 +323,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         disposed = true
         invalidateSubmissionOperation()
         invalidatePendingFocus()
+        invalidatePendingComposerLayoutRefit()
         let tasks = actionTasks.values
         actionTasks.removeAll()
         tasks.forEach { $0.cancel() }
@@ -389,6 +402,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         presentationTransitionRevision &+= 1
         let previous = presentedState
         presentedState = state
+        if state != .composing {
+            invalidatePendingComposerLayoutRefit()
+        }
 
         switch state {
         case .hidden:
@@ -404,6 +420,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             refitAndReanchor()
             panel.orderFrontRegardless()
         case .composing:
+            if previous != .composing {
+                composerLayoutRefitPending = true
+            }
             panel.ignoresMouseEvents = false
             refitAndReanchor()
             panel.orderFrontRegardless()
@@ -412,6 +431,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private func deactivatePanel(orderOut: Bool) {
         invalidatePendingFocus()
+        invalidatePendingComposerLayoutRefit()
         if orderOut {
             panel.orderOut(nil)
         }
@@ -451,6 +471,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         refitAndReanchor()
         hostingController.view.layoutSubtreeIfNeeded()
         panel.makeKeyAndOrderFront(nil)
+        renderSignal.pulse()
         requestEditorFocus()
     }
 
@@ -479,6 +500,26 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private func invalidatePendingFocus() {
         focusGeneration &+= 1
+    }
+
+    private func handleEditorReady(_ editor: NSTextView) {
+        guard !disposed else { return }
+        self.editor = editor
+    }
+
+    private func handleComposerLayoutReady() {
+        guard
+            !disposed,
+            composerLayoutRefitPending,
+            presentedState == .composing,
+            model.surfaceState == .composing
+        else { return }
+        composerLayoutRefitPending = false
+        scheduleRefit()
+    }
+
+    private func invalidatePendingComposerLayoutRefit() {
+        composerLayoutRefitPending = false
     }
 
     private func findEditor(in view: NSView) -> NSTextView? {
@@ -558,6 +599,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             session: session,
             model: model,
             characterSettings: characterSettings,
+            renderSignal: renderSignal,
             side: connectorSide,
             onSubmit: { [weak self] in
                 self?.submitFromSurface()
@@ -571,8 +613,11 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             onRefit: { [weak self] in
                 self?.scheduleRefit()
             },
+            onComposerLayoutReady: { [weak self] in
+                self?.handleComposerLayoutReady()
+            },
             onEditorReady: { [weak self] editor in
-                self?.editor = editor
+                self?.handleEditorReady(editor)
             }
         )
     }
