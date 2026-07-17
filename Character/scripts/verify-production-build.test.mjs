@@ -1,4 +1,4 @@
-import { cp, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,6 +22,26 @@ describe("production bundle verifier", () => {
     expect(result.models).toBe(2);
     expect(result.motions).toBe(6);
     expect(result.files).toBe(11);
+  });
+
+  it("accepts the stable executable names used by the packaged app", async () => {
+    const fixture = await createFixture();
+    await rename(
+      join(fixture.output, "assets/character-fixture.js"),
+      join(fixture.output, "assets/character.js"),
+    );
+    await rename(
+      join(fixture.output, "assets/production-fixture.css"),
+      join(fixture.output, "assets/production.css"),
+    );
+    await writeFile(
+      join(fixture.output, "production.html"),
+      '<link rel="stylesheet" href="./assets/production.css"><script type="module" src="./assets/character.js"></script>',
+    );
+
+    const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
+
+    expect(result).toEqual({ files: 11, models: 2, motions: 6 });
   });
 
   it.each([

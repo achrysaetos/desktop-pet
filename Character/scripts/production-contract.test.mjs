@@ -47,7 +47,7 @@ describe("production character build contract", () => {
     expect(runtimeSource).not.toContain('nativeNotify("ready")');
   });
 
-  it("provides native-loaded Vite scripts and the offline Xcode builder", async () => {
+  it("provides native-loaded Vite scripts and production verification", async () => {
     const packageJson = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
     expect(packageJson.scripts.test).toBe("vitest run");
     expect(packageJson.scripts.build).toBe("npm run typecheck && vite build");
@@ -63,12 +63,6 @@ describe("production character build contract", () => {
     expect(config).not.toContain("scrubForbiddenOutputLiterals");
     expect(config).not.toContain("replaceAll");
 
-    const builder = await readFile(new URL("scripts/build-xcode-resources.sh", root), "utf8");
-    expect(builder).toContain("cd Character && npm ci");
-    expect(builder).toContain("VITE_");
-    expect(builder).toContain("--configLoader");
-    expect(builder).not.toContain("npm install");
-    expect(builder).not.toMatch(/curl|wget/);
   });
 
   it("defines a stable embedded renderer build independent of public assets", async () => {
@@ -102,5 +96,50 @@ describe("production character build contract", () => {
     expect(checker).toContain("finally");
     expect(checker).toContain("recursive: true");
     expect(checker).not.toMatch(/npm install|npm ci|npx|curl|wget/);
+  });
+
+  it("stages exact Xcode resources without a JavaScript toolchain", async () => {
+    const builder = await readFile(
+      new URL("scripts/build-xcode-resources.sh", root),
+      "utf8",
+    );
+    const inputs = await readFile(
+      new URL("XcodeCharacterInputs.xcfilelist", root),
+      "utf8",
+    );
+    const outputs = await readFile(
+      new URL("XcodeCharacterOutputs.xcfilelist", root),
+      "utf8",
+    ).catch(() => "");
+    const project = await readFile(
+      new URL("../DesktopPet.xcodeproj/project.pbxproj", root),
+      "utf8",
+    );
+
+    expect(builder).not.toContain("node_modules");
+    expect(builder).not.toMatch(/(?:^|\n)\s*(?:node|npm|npx|tsc|vite|curl|wget)\b/im);
+    expect(builder).not.toContain("--configLoader");
+    expect(builder).toContain("cmp -s");
+    expect(builder).toContain("Unexpected character resource inventory");
+    expect(inputs.trim().split("\n")).toEqual([
+      "$(SRCROOT)/Character/scripts/build-xcode-resources.sh",
+      "$(SRCROOT)/Character/Embedded/production.html",
+      "$(SRCROOT)/Character/Embedded/assets/character.js",
+      "$(SRCROOT)/Character/Embedded/assets/production.css",
+      "$(SRCROOT)/Character/public/models/female.vrm",
+      "$(SRCROOT)/Character/public/models/male.vrm",
+      "$(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma",
+      "$(SRCROOT)/Character/public/motions/snake_hip_hop_dance.vrma",
+      "$(SRCROOT)/Character/public/motions/standing_idle.vrma",
+      "$(SRCROOT)/Character/public/motions/talking.vrma",
+      "$(SRCROOT)/Character/public/motions/thoughtful_head_nod.vrma",
+      "$(SRCROOT)/Character/public/motions/thoughtful_head_shake.vrma",
+    ]);
+    expect(outputs).toContain("/Character/assets/character.js");
+    expect(outputs).toContain("/Character/models/female.vrm");
+    expect(outputs).toContain("/Character/motions/thoughtful_head_shake.vrma");
+    expect(project).toContain("XcodeCharacterOutputs.xcfilelist");
+    expect(project).toContain("ENABLE_USER_SCRIPT_SANDBOXING = YES");
+    expect(project).not.toContain("desktop-pet-character.stamp");
   });
 });

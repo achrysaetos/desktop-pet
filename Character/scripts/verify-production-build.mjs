@@ -17,8 +17,8 @@ const EXPECTED_STATIC_FILES = new Set([
   ...EXPECTED_MODELS,
   ...EXPECTED_MOTIONS,
 ]);
-const CHARACTER_SCRIPT = /^assets\/character-[A-Za-z0-9_-]+\.js$/;
-const PRODUCTION_STYLE = /^assets\/production-[A-Za-z0-9_-]+\.css$/;
+const CHARACTER_SCRIPT = /^assets\/character(?:-[A-Za-z0-9_-]+)?\.js$/;
+const PRODUCTION_STYLE = /^assets\/production(?:-[A-Za-z0-9_-]+)?\.css$/;
 const TEXT_EXTENSIONS = new Set([".css", ".html", ".js", ".json", ".txt"]);
 const INERT_JAVASCRIPT_REMOTE_REFERENCES = [
   /document\.createElementNS\(\s*(["'`])http:\/\/www\.w3\.org\/1999\/xhtml\1\s*,/g,
@@ -58,10 +58,10 @@ export async function verifyProductionBuild(
   compareExactPaths("models", actualModels, EXPECTED_MODELS, errors);
   compareExactPaths("motions", actualMotions, EXPECTED_MOTIONS, errors);
   if (characterScripts.length !== 1) {
-    errors.push("assets: expected exactly one hashed character JavaScript file");
+    errors.push("assets: expected exactly one character JavaScript file");
   }
   if (productionStyles.length !== 1) {
-    errors.push("assets: expected exactly one hashed production CSS file");
+    errors.push("assets: expected exactly one production CSS file");
   }
   for (const path of [...EXPECTED_MODELS, ...EXPECTED_MOTIONS]) {
     if (!files.includes(path)) {

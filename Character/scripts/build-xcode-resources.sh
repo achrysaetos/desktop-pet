@@ -1,77 +1,74 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "usage: build-xcode-resources.sh DERIVED_DATA_DIRECTORY RESOURCES_DIRECTORY" >&2
+if [[ $# -ne 1 ]]; then
+  echo "usage: build-xcode-resources.sh RESOURCES_DIRECTORY" >&2
   exit 64
 fi
 
 SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
 CHARACTER_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd)"
-DERIVED_DATA_DIRECTORY="$1"
-RESOURCES_DIRECTORY="$2"
-BUILD_DIRECTORY="$DERIVED_DATA_DIRECTORY/desktop-pet-character-build"
-STAMP_PATH="$DERIVED_DATA_DIRECTORY/desktop-pet-character.stamp"
-TSC_PATH="$CHARACTER_DIRECTORY/node_modules/typescript/bin/tsc"
-VITE_PATH="$CHARACTER_DIRECTORY/node_modules/vite/bin/vite.js"
-VERIFIER_PATH="$CHARACTER_DIRECTORY/scripts/verify-production-build.mjs"
+EMBEDDED_DIRECTORY="$CHARACTER_DIRECTORY/Embedded"
+PUBLIC_DIRECTORY="$CHARACTER_DIRECTORY/public"
+RESOURCES_DIRECTORY="$1"
 
-if [[ ! -f "$TSC_PATH" || ! -f "$VITE_PATH" ]]; then
-  echo "cd Character && npm ci" >&2
-  exit 1
-fi
-
-resolve_node() {
-  if [[ -n "${NODE_BINARY:-}" ]]; then
-    if [[ -x "$NODE_BINARY" ]]; then
-      echo "$NODE_BINARY"
-      return
-    fi
-    if command -v "$NODE_BINARY" >/dev/null 2>&1; then
-      command -v "$NODE_BINARY"
-      return
-    fi
-  fi
-  if command -v node >/dev/null 2>&1; then
-    command -v node
-    return
-  fi
-  for candidate in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.local/bin/node"; do
-    if [[ -x "$candidate" ]]; then
-      echo "$candidate"
-      return
-    fi
-  done
-  return 1
-}
-
-NODE_PATH="$(resolve_node || true)"
-if [[ -z "$NODE_PATH" ]]; then
-  echo "Node.js is required to build Character resources." >&2
-  exit 1
-fi
-
-while IFS='=' read -r variable _; do
-  case "$variable" in
-    VITE_*) unset "$variable" ;;
-  esac
-done < <(env)
-
-rm -rf "$BUILD_DIRECTORY"
-mkdir -p "$BUILD_DIRECTORY" "$DERIVED_DATA_DIRECTORY"
-
-(
-  cd "$CHARACTER_DIRECTORY"
-  "$NODE_PATH" "$TSC_PATH" --noEmit
-  "$NODE_PATH" "$VITE_PATH" build \
-    --config "$CHARACTER_DIRECTORY/vite.production.config.ts" \
-    --configLoader native \
-    --outDir "$BUILD_DIRECTORY"
-  "$NODE_PATH" "$VERIFIER_PATH" "$BUILD_DIRECTORY"
+embedded_files=(
+  "production.html"
+  "assets/character.js"
+  "assets/production.css"
 )
+catalog_files=(
+  "models/female.vrm"
+  "models/male.vrm"
+  "motions/arms_hip_hop_dance.vrma"
+  "motions/snake_hip_hop_dance.vrma"
+  "motions/standing_idle.vrma"
+  "motions/talking.vrma"
+  "motions/thoughtful_head_nod.vrma"
+  "motions/thoughtful_head_shake.vrma"
+)
+expected_files=("${embedded_files[@]}" "${catalog_files[@]}")
 
-rm -rf "$RESOURCES_DIRECTORY"
-mkdir -p "$RESOURCES_DIRECTORY"
-cp -R "$BUILD_DIRECTORY/." "$RESOURCES_DIRECTORY/"
-"$NODE_PATH" "$VERIFIER_PATH" "$RESOURCES_DIRECTORY"
-touch "$STAMP_PATH"
+for relative_path in "${embedded_files[@]}"; do
+  if [[ ! -f "$EMBEDDED_DIRECTORY/$relative_path" ]]; then
+    echo "Missing embedded Character resources. Run: cd Character && npm run sync:embedded" >&2
+    exit 1
+  fi
+done
+for relative_path in "${catalog_files[@]}"; do
+  if [[ ! -f "$PUBLIC_DIRECTORY/$relative_path" ]]; then
+    echo "Missing Character catalog asset: $relative_path" >&2
+    exit 1
+  fi
+done
+
+mkdir -p \
+  "$RESOURCES_DIRECTORY/assets" \
+  "$RESOURCES_DIRECTORY/models" \
+  "$RESOURCES_DIRECTORY/motions"
+
+for relative_path in "${embedded_files[@]}"; do
+  cp "$EMBEDDED_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"
+  if ! cmp -s "$EMBEDDED_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"; then
+    echo "Embedded Character resource copy mismatch: $relative_path" >&2
+    exit 1
+  fi
+done
+for relative_path in "${catalog_files[@]}"; do
+  cp "$PUBLIC_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"
+  if ! cmp -s "$PUBLIC_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"; then
+    echo "Character catalog resource copy mismatch: $relative_path" >&2
+    exit 1
+  fi
+done
+
+actual_inventory="$(
+  cd "$RESOURCES_DIRECTORY"
+  find . -type f -print | sed 's#^\./##' | LC_ALL=C sort
+)"
+expected_inventory="$(printf '%s\n' "${expected_files[@]}" | LC_ALL=C sort)"
+if [[ "$actual_inventory" != "$expected_inventory" ]]; then
+  echo "Unexpected character resource inventory." >&2
+  diff <(printf '%s\n' "$expected_inventory") <(printf '%s\n' "$actual_inventory") >&2 || true
+  exit 1
+fi

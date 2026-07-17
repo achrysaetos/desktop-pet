@@ -177,14 +177,13 @@
 			);
 			name = "Build Character Resources";
 			outputFileListPaths = (
+				"$(SRCROOT)/Character/XcodeCharacterOutputs.xcfilelist",
 			);
 			outputPaths = (
-				"$(DERIVED_FILE_DIR)/desktop-pet-character.stamp",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "\"${SRCROOT}/Character/scripts/build-xcode-resources.sh\" \"${DERIVED_FILE_DIR}\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Character\"\n";
+			shellScript = "\"${SRCROOT}/Character/scripts/build-xcode-resources.sh\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Character\"\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
