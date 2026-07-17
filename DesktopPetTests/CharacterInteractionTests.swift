@@ -60,6 +60,26 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(PetPanelController.panelSize, CharacterPlacement.panelSize)
     }
 
+    func testCharacterPanelCanSwapToAMeaningfulVisibleFallback() {
+        let renderer = NSView(frame: .zero)
+        let panel = CharacterPanel(
+            frame: NSRect(origin: .zero, size: CharacterScale.medium.windowSize),
+            rendererView: renderer
+        )
+        let fallback = CharacterNativeFallbackView(frame: .zero)
+
+        panel.installRendererView(fallback)
+
+        XCTAssertNil(renderer.superview)
+        XCTAssertTrue(panel.rendererView === fallback)
+        XCTAssertTrue(panel.contentView?.subviews.last === panel.interactionOverlay)
+        XCTAssertEqual(fallback.accessibilityLabel(), "Desktop Pet character unavailable")
+        let labels = fallback.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(labels.contains("Desktop Pet"))
+        XCTAssertTrue(labels.contains("Character unavailable"))
+        XCTAssertTrue(fallback.subviews.contains { $0 is NSImageView })
+    }
+
     func testInteractionOverlayExposesOpenAccessibilityAction() {
         let overlay = CharacterInteractionOverlay(frame: .zero)
         let delegate = InteractionDelegateSpy()
@@ -69,7 +89,8 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(overlay.accessibilityLabel(), "Desktop Pet character")
         XCTAssertEqual(overlay.accessibilityHelp(), "Open the Desktop Pet panel")
         XCTAssertTrue(overlay.accessibilityPerformPress())
-        XCTAssertEqual(delegate.openCount, 1)
+        XCTAssertEqual(delegate.requestOpenCount, 1)
+        XCTAssertEqual(delegate.toggleCount, 0)
     }
 
     func testStatusMenuContainsRequiredCommandsAndSafeContextSubset() {
@@ -154,15 +175,27 @@ final class CharacterInteractionTests: XCTestCase {
                 rendererStatus: .fallback
             ).contains(.retryCharacter)
         )
+        XCTAssertFalse(
+            CharacterCoordinator.visibleCommands(
+                CharacterMenuCommand.contextCommands,
+                rendererStatus: .fallback,
+                retryAvailable: false
+            ).contains(.retryCharacter)
+        )
     }
 }
 
 @MainActor
 private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate {
-    private(set) var openCount = 0
+    private(set) var toggleCount = 0
+    private(set) var requestOpenCount = 0
 
-    func characterInteractionOverlayDidOpen(_ overlay: CharacterInteractionOverlay) {
-        openCount += 1
+    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
+        toggleCount += 1
+    }
+
+    func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay) {
+        requestOpenCount += 1
     }
 
     func characterInteractionOverlay(

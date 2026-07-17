@@ -91,7 +91,8 @@ enum CharacterMenuCommand: Equatable, Sendable {
 
 @MainActor
 protocol CharacterInteractionOverlayDelegate: AnyObject {
-    func characterInteractionOverlayDidOpen(_ overlay: CharacterInteractionOverlay)
+    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay)
+    func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay)
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
         didDragBy delta: NSPoint
@@ -158,7 +159,7 @@ final class CharacterInteractionOverlay: NSView {
 
     override func mouseUp(with event: NSEvent) {
         if interaction.end() {
-            delegate?.characterInteractionOverlayDidOpen(self)
+            delegate?.characterInteractionOverlayDidTogglePanel(self)
         }
     }
 
@@ -178,7 +179,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        delegate?.characterInteractionOverlayDidOpen(self)
+        delegate?.characterInteractionOverlayDidRequestOpenPanel(self)
         return true
     }
 

@@ -12,11 +12,18 @@ final class CharacterCoordinator: NSObject {
     private var panelSide: CharacterPanelSide?
     private var rendererStatus: CharacterWebViewHostStatus = .loading
     private var webViewHost: CharacterWebViewHost?
+    private var hostRecreationFailed = false
     private var characterPanel: CharacterPanel!
     private var stateAdapter: CharacterStateAdapter!
     private var statusItem: NSStatusItem?
     private var cancellables: Set<AnyCancellable> = []
     private var disposed = false
+    private lazy var nativeFallbackView = CharacterNativeFallbackView(frame: .zero)
+
+    private var isRetryAvailable: Bool {
+        webViewHost != nil
+            || (!hostRecreationFailed && CharacterWebViewHost.resourceURL(in: bundle) != nil)
+    }
 
     init(
         session: PetSession,
@@ -61,10 +68,12 @@ final class CharacterCoordinator: NSObject {
 
     static func visibleCommands(
         _ commands: [CharacterMenuCommand],
-        rendererStatus: CharacterWebViewHostStatus
+        rendererStatus: CharacterWebViewHostStatus,
+        retryAvailable: Bool = true
     ) -> [CharacterMenuCommand] {
         commands.filter { command in
-            command != .retryCharacter || rendererStatus == .fallback
+            command != .retryCharacter
+                || (rendererStatus == .fallback && retryAvailable)
         }
     }
 
@@ -93,10 +102,10 @@ final class CharacterCoordinator: NSObject {
 
         let rendererView: NSView
         if let host {
-            rendererView = host.webView
+            rendererView = host.view
             host.delegate = self
         } else {
-            rendererView = CharacterNativeFallbackView(frame: .zero)
+            rendererView = nativeFallbackView
         }
 
         characterPanel = CharacterPanel(frame: frame, rendererView: rendererView)
@@ -198,7 +207,11 @@ final class CharacterCoordinator: NSObject {
     private func makeMenu(commands: [CharacterMenuCommand]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for command in Self.visibleCommands(commands, rendererStatus: rendererStatus) {
+        for command in Self.visibleCommands(
+            commands,
+            rendererStatus: rendererStatus,
+            retryAvailable: isRetryAvailable
+        ) {
             switch command {
             case .openPanel:
                 menu.addItem(menuItem("Open Panel", action: #selector(openPanelAction(_:))))
@@ -460,13 +473,29 @@ final class CharacterCoordinator: NSObject {
     }
 
     @objc private func retryCharacter(_ sender: Any?) {
-        guard let webViewHost else {
-            rendererStatus = .fallback
+        if let webViewHost {
+            rendererStatus = .loading
+            characterPanel.installRendererView(webViewHost.view)
+            webViewHost.retry()
             rebuildStatusMenu()
             return
         }
+
+        guard
+            CharacterWebViewHost.resourceURL(in: bundle) != nil,
+            let replacement = CharacterWebViewHost(frame: .zero, bundle: bundle)
+        else {
+            hostRecreationFailed = true
+            rendererStatus = .fallback
+            characterPanel.installRendererView(nativeFallbackView)
+            rebuildStatusMenu()
+            return
+        }
+        replacement.delegate = self
+        webViewHost = replacement
+        hostRecreationFailed = false
         rendererStatus = .loading
-        webViewHost.retry()
+        characterPanel.installRendererView(replacement.view)
         rebuildStatusMenu()
     }
 
@@ -496,12 +525,18 @@ final class CharacterCoordinator: NSObject {
 }
 
 extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
-    func characterInteractionOverlayDidOpen(_ overlay: CharacterInteractionOverlay) {
+    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
         if petPanelController.isVisible {
             petPanelController.toggleFromUser()
         } else {
             openPetPanelFromUser()
         }
+    }
+
+    func characterInteractionOverlayDidRequestOpenPanel(
+        _ overlay: CharacterInteractionOverlay
+    ) {
+        openPetPanelFromUser()
     }
 
     func characterInteractionOverlay(
@@ -539,6 +574,12 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
     ) {
         guard host === webViewHost else { return }
         rendererStatus = status
+        switch status {
+        case .loading, .ready:
+            characterPanel.installRendererView(host.view)
+        case .fallback:
+            characterPanel.installRendererView(nativeFallbackView)
+        }
         rebuildStatusMenu()
     }
 
@@ -553,19 +594,5 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
                 configuration: currentSnapshotConfiguration()
             )
         }
-    }
-}
-
-@MainActor
-private final class CharacterNativeFallbackView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        nil
     }
 }
