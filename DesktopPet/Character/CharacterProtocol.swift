@@ -2,7 +2,7 @@ import CoreFoundation
 import Foundation
 
 enum CharacterProtocol {
-    static let version = 1
+    static let version = 2
     static let handlerName = "desktopPetCharacter"
 }
 
@@ -106,6 +106,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
     let avatar: CharacterAvatar
     let scale: CharacterScale
     let panelSide: CharacterPanelSide?
+    let dancing: Bool
 
     init(
         revision: UInt64,
@@ -116,7 +117,8 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         renderPolicy: CharacterRenderPolicy,
         avatar: CharacterAvatar,
         scale: CharacterScale,
-        panelSide: CharacterPanelSide?
+        panelSide: CharacterPanelSide?,
+        dancing: Bool = false
     ) {
         protocolVersion = CharacterProtocol.version
         self.revision = revision
@@ -128,6 +130,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         self.avatar = avatar
         self.scale = scale
         self.panelSide = panelSide
+        self.dancing = dancing
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -141,6 +144,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         case avatar
         case scale
         case panelSide
+        case dancing
     }
 
     init(from decoder: any Decoder) throws {
@@ -164,6 +168,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         avatar = try container.decode(CharacterAvatar.self, forKey: .avatar)
         scale = try container.decode(CharacterScale.self, forKey: .scale)
         panelSide = try container.decodeIfPresent(CharacterPanelSide.self, forKey: .panelSide)
+        dancing = try container.decode(Bool.self, forKey: .dancing)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -178,6 +183,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         try container.encode(avatar, forKey: .avatar)
         try container.encode(scale, forKey: .scale)
         try container.encode(panelSide, forKey: .panelSide)
+        try container.encode(dancing, forKey: .dancing)
     }
 
     var propertyList: [String: Any] {
@@ -192,6 +198,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
             "avatar": avatar.rawValue,
             "scale": scale.rawValue,
             "panelSide": panelSide?.rawValue ?? NSNull(),
+            "dancing": dancing,
         ]
     }
 }

@@ -6,6 +6,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { verifyProductionBuild } from "./verify-production-build.mjs";
 
 const temporaryDirectories = [];
+const validPolicy = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self' blob: desktop-pet-asset:",
+  "img-src 'self' blob: data:",
+  "font-src 'none'",
+  "media-src 'none'",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "worker-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
 
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((path) =>
@@ -36,12 +50,33 @@ describe("production bundle verifier", () => {
     );
     await writeFile(
       join(fixture.output, "production.html"),
-      '<link rel="stylesheet" href="./assets/production.css"><script defer src="./assets/character.js"></script>',
+      withPolicy('<link rel="stylesheet" href="./assets/production.css"><script defer src="./assets/character.js"></script>'),
     );
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
     expect(result).toEqual({ files: 11, models: 2, motions: 6 });
+  });
+
+  it.each([
+    ["missing texture blob permission", validPolicy.replace(
+      "connect-src 'self' blob: desktop-pet-asset:",
+      "connect-src 'self' desktop-pet-asset:",
+    )],
+    ["widened connection policy", validPolicy.replace(
+      "connect-src 'self' blob: desktop-pet-asset:",
+      "connect-src 'self' blob: desktop-pet-asset: https:",
+    )],
+  ])("rejects a %s", async (_label, policy) => {
+    const fixture = await createFixture();
+    await writeFile(
+      join(fixture.output, "production.html"),
+      `<meta http-equiv="Content-Security-Policy" content="${policy}"><link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>`,
+    );
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow("CSP");
   });
 
   it.each([
@@ -139,7 +174,7 @@ async function createFixture() {
   await cp(publicRoot, output, { recursive: true });
   await writeFile(
     join(output, "production.html"),
-    '<link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>',
+    withPolicy('<link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>'),
   );
   await writeFile(
     join(output, "assets/production-fixture.css"),
@@ -147,4 +182,8 @@ async function createFixture() {
   );
   await writeFile(join(output, "assets/character-fixture.js"), "globalThis.character=true;");
   return { output, publicRoot };
+}
+
+function withPolicy(html) {
+  return `<meta http-equiv="Content-Security-Policy" content="${validPolicy}">${html}`;
 }

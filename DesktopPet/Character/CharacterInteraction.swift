@@ -75,34 +75,11 @@ enum CharacterPointerNormalization {
 
 enum CharacterMenuCommand: Equatable, Sendable {
     case openPanel
-    case clickThrough
-    case pauseAnimations
-    case reduceMotion
-    case character
-    case size
-    case retryCharacter
-    case resetPosition
     case quit
 
     static let statusCommands: [CharacterMenuCommand] = [
         .openPanel,
-        .clickThrough,
-        .pauseAnimations,
-        .reduceMotion,
-        .character,
-        .size,
-        .retryCharacter,
-        .resetPosition,
         .quit,
-    ]
-
-    static let contextCommands: [CharacterMenuCommand] = [
-        .openPanel,
-        .clickThrough,
-        .pauseAnimations,
-        .reduceMotion,
-        .retryCharacter,
-        .resetPosition,
     ]
 }
 
@@ -121,10 +98,6 @@ protocol CharacterInteractionOverlayDelegate: AnyObject {
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
         didChangeDirectInteraction isActive: Bool
-    )
-    func characterInteractionOverlayRequestedMenu(
-        _ overlay: CharacterInteractionOverlay,
-        event: NSEvent
     )
 }
 
@@ -188,7 +161,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        delegate?.characterInteractionOverlayRequestedMenu(self, event: event)
+        delegate?.characterInteractionOverlayDidRequestOpenPanel(self)
     }
 
     override func mouseMoved(with event: NSEvent) {

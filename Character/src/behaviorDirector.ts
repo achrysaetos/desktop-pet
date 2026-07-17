@@ -65,11 +65,18 @@ interface ActiveReaction extends QueuedReaction {
   generation: number;
 }
 
+interface ActiveContinuousDance {
+  dance: "arms" | "snake";
+  generation: number;
+}
+
 export class BehaviorDirector {
   private snapshot: CharacterSnapshot | null = null;
   private highestSequence: bigint | null = null;
   private active: ActiveReaction | null = null;
+  private activeContinuousDance: ActiveContinuousDance | null = null;
   private pending: QueuedReaction | null = null;
+  private nextContinuousDance: ActiveContinuousDance["dance"] = "arms";
   private generation = 0;
   private pointerTarget: NormalizedPointer | null = null;
   private easedPointer: NormalizedPointer = { x: 0.5, y: 0.5 };
@@ -82,7 +89,7 @@ export class BehaviorDirector {
   ) {}
 
   public get hasActiveReaction(): boolean {
-    return this.active !== null;
+    return this.active !== null || this.activeContinuousDance !== null;
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
@@ -120,6 +127,7 @@ export class BehaviorDirector {
 
     const queued = { event, priority: eventPriority(event) };
     if (this.active === null) {
+      this.cancelContinuousDance();
       this.startReaction(queued);
     } else if (this.pending === null || queued.priority >= this.pending.priority) {
       this.pending = queued;
@@ -170,9 +178,10 @@ export class BehaviorDirector {
     this.disposed = true;
     this.pending = null;
     this.generation += 1;
-    if (this.active !== null) {
+    if (this.active !== null || this.activeContinuousDance !== null) {
       this.sink.cancelReaction(this.generation);
       this.active = null;
+      this.activeContinuousDance = null;
     }
   }
 
@@ -189,21 +198,26 @@ export class BehaviorDirector {
     if (invalidatesReaction) {
       this.cancelReactionGeneration();
     }
+    if (snapshot.dancing && previous?.dancing !== true) {
+      this.nextContinuousDance = "arms";
+    }
     this.snapshot = snapshot;
     this.allowsProceduralGaze = persistent.gaze === "ambient";
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
     }
+    this.reconcileContinuousDance();
   }
 
   private cancelReactionGeneration(): void {
     this.pending = null;
-    if (this.active === null) {
+    if (this.active === null && this.activeContinuousDance === null) {
       return;
     }
 
     this.generation += 1;
     this.active = null;
+    this.activeContinuousDance = null;
     this.sink.cancelReaction(this.generation);
   }
 
@@ -229,8 +243,56 @@ export class BehaviorDirector {
       this.pending = null;
       if (pending !== null) {
         this.startReaction(pending);
+      } else {
+        this.reconcileContinuousDance();
       }
     });
+  }
+
+  private reconcileContinuousDance(): void {
+    const shouldDance = this.snapshot?.dancing === true && !this.snapshot.reducedMotion;
+    if (!shouldDance) {
+      this.cancelContinuousDance();
+      return;
+    }
+    if (
+      this.active !== null ||
+      this.activeContinuousDance !== null ||
+      this.pending !== null
+    ) {
+      return;
+    }
+
+    const dance = this.nextContinuousDance;
+    const generation = ++this.generation;
+    this.activeContinuousDance = { dance, generation };
+    this.sink.playReaction(
+      {
+        motion: dance === "arms" ? "arms_dance" : "snake_dance",
+        restrained: false,
+      },
+      generation,
+      () => {
+        if (
+          this.disposed ||
+          this.activeContinuousDance?.generation !== generation
+        ) {
+          return;
+        }
+        this.activeContinuousDance = null;
+        this.nextContinuousDance = dance === "arms" ? "snake" : "arms";
+        this.reconcileContinuousDance();
+      },
+    );
+  }
+
+  private cancelContinuousDance(): void {
+    if (this.activeContinuousDance === null) {
+      return;
+    }
+    this.generation += 1;
+    this.activeContinuousDance = null;
+    this.sink.cancelReaction(this.generation);
   }
 }
 

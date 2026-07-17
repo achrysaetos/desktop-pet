@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PetRootView: View {
     @ObservedObject var session: PetSession
+    @ObservedObject var characterSettings: CharacterSettingsModel
     let onCollapseChanged: (Bool) -> Void
 
     var body: some View {
@@ -21,6 +22,7 @@ struct PetRootView: View {
             Divider().opacity(0.5)
             folderControls
             settingsControls
+            characterControls
             Divider().opacity(0.5)
 
             ScrollViewReader { proxy in
@@ -262,6 +264,105 @@ struct PetRootView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+
+    private var characterControls: some View {
+        GroupBox {
+            Grid(horizontalSpacing: 12, verticalSpacing: 5) {
+                GridRow {
+                    Picker("Avatar", selection: avatarSelection) {
+                        Text("Female").tag(CharacterAvatar.female)
+                        Text("Male").tag(CharacterAvatar.male)
+                    }
+                    .pickerStyle(.menu)
+
+                    Picker("Size", selection: scaleSelection) {
+                        Text("Small").tag(CharacterScale.small)
+                        Text("Medium").tag(CharacterScale.medium)
+                        Text("Large").tag(CharacterScale.large)
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                GridRow {
+                    Toggle("Click Through", isOn: clickThroughSelection)
+                    Toggle("Pause Animations", isOn: pausedAnimationsSelection)
+                }
+
+                GridRow {
+                    Toggle("Reduce Motion", isOn: reducedMotionSelection)
+                    Toggle("Dancing", isOn: dancingSelection)
+                        .disabled(characterSettings.state.effectiveReducedMotion)
+                        .help(
+                            characterSettings.state.isDancingSuppressed
+                                ? "Dancing will resume when Reduce Motion is off."
+                                : "Alternate the arms and snake dances."
+                        )
+                }
+
+                GridRow {
+                    Button("Reset Position") {
+                        characterSettings.resetPosition()
+                    }
+                    if characterSettings.state.canRetry {
+                        Button("Retry Character") {
+                            characterSettings.retryCharacter()
+                        }
+                    } else {
+                        Color.clear.frame(height: 1)
+                    }
+                }
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+        } label: {
+            Label("Character", systemImage: "person.crop.circle")
+                .font(.caption.weight(.semibold))
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private var avatarSelection: Binding<CharacterAvatar> {
+        Binding(
+            get: { characterSettings.state.avatar },
+            set: { characterSettings.selectAvatar($0) }
+        )
+    }
+
+    private var scaleSelection: Binding<CharacterScale> {
+        Binding(
+            get: { characterSettings.state.scale },
+            set: { characterSettings.selectScale($0) }
+        )
+    }
+
+    private var clickThroughSelection: Binding<Bool> {
+        Binding(
+            get: { characterSettings.state.clickThrough },
+            set: { characterSettings.setClickThrough($0) }
+        )
+    }
+
+    private var pausedAnimationsSelection: Binding<Bool> {
+        Binding(
+            get: { characterSettings.state.pausedAnimations },
+            set: { characterSettings.setPausedAnimations($0) }
+        )
+    }
+
+    private var reducedMotionSelection: Binding<Bool> {
+        Binding(
+            get: { characterSettings.state.forceReducedMotion },
+            set: { characterSettings.setReducedMotion($0) }
+        )
+    }
+
+    private var dancingSelection: Binding<Bool> {
+        Binding(
+            get: { characterSettings.state.dancing },
+            set: { characterSettings.setDancing($0) }
+        )
     }
 
     private var modelSelection: Binding<String> {

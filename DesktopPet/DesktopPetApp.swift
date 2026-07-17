@@ -15,18 +15,23 @@ struct DesktopPetApp: App {
 @MainActor
 final class DesktopPetAppDelegate: NSObject, NSApplicationDelegate {
     private let session = PetSession()
+    private let characterSettings = CharacterSettingsModel()
     private var panelController: PetPanelController?
     private var characterCoordinator: CharacterCoordinator?
     private var isTerminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
-        let panelController = PetPanelController(session: session)
+        let panelController = PetPanelController(
+            session: session,
+            characterSettings: characterSettings
+        )
         self.panelController = panelController
         panelController.show()
         characterCoordinator = CharacterCoordinator(
             session: session,
-            petPanelController: panelController
+            petPanelController: panelController,
+            settingsModel: characterSettings
         )
         Task { await session.connect() }
     }

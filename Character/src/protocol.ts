@@ -16,7 +16,7 @@ export type CharacterScale = "small" | "medium" | "large";
 export type PanelSide = "left" | "right" | null;
 
 export interface CharacterSnapshot {
-  protocolVersion: 1;
+  protocolVersion: 2;
   revision: bigint;
   mode: CharacterMode;
   isStreaming: boolean;
@@ -26,6 +26,7 @@ export interface CharacterSnapshot {
   avatar: CharacterAvatar;
   scale: CharacterScale;
   panelSide: PanelSide;
+  dancing: boolean;
 }
 
 export type EventImportance = "ambient" | "normal" | "attention" | "critical";
@@ -36,7 +37,7 @@ export type TurnCompletion =
   | "celebrationSnake";
 
 interface EventBase {
-  protocolVersion: 1;
+  protocolVersion: 2;
   sequence: bigint;
   importance: EventImportance;
 }
@@ -95,8 +96,9 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
       "avatar",
       "scale",
       "panelSide",
+      "dancing",
     ]) ||
-    value.protocolVersion !== 1 ||
+    value.protocolVersion !== 2 ||
     !isDecimalId(value.revision) ||
     !isOneOf(value.mode, MODES) ||
     typeof value.isStreaming !== "boolean" ||
@@ -105,13 +107,14 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     !isOneOf(value.renderPolicy, RENDER_POLICIES) ||
     !isOneOf(value.avatar, AVATARS) ||
     !isOneOf(value.scale, SCALES) ||
-    !(value.panelSide === null || isOneOf(value.panelSide, PANEL_SIDES))
+    !(value.panelSide === null || isOneOf(value.panelSide, PANEL_SIDES)) ||
+    typeof value.dancing !== "boolean"
   ) {
     return null;
   }
 
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     revision: BigInt(value.revision),
     mode: value.mode,
     isStreaming: value.isStreaming,
@@ -121,13 +124,14 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     avatar: value.avatar,
     scale: value.scale,
     panelSide: value.panelSide,
+    dancing: value.dancing,
   };
 }
 
 export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   if (
     !isRecord(value) ||
-    value.protocolVersion !== 1 ||
+    value.protocolVersion !== 2 ||
     !isDecimalId(value.sequence) ||
     !isOneOf(value.importance, IMPORTANCES)
   ) {
@@ -135,7 +139,7 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   }
 
   const base = {
-    protocolVersion: 1 as const,
+    protocolVersion: 2 as const,
     sequence: BigInt(value.sequence),
     importance: value.importance,
   };

@@ -3,6 +3,21 @@ import CoreFoundation
 import Foundation
 import WebKit
 
+@MainActor
+enum CharacterWebViewTransparency {
+    private static let drawsBackgroundGetter = NSSelectorFromString("_drawsBackground")
+    private static let drawsBackgroundSetter = NSSelectorFromString("_setDrawsBackground:")
+
+    static func disableBackgroundDrawing(on webView: WKWebView) -> Bool {
+        guard
+            webView.responds(to: drawsBackgroundGetter),
+            webView.responds(to: drawsBackgroundSetter)
+        else { return false }
+        webView.setValue(false, forKey: "drawsBackground")
+        return webView.value(forKey: "drawsBackground") as? Bool == false
+    }
+}
+
 enum CharacterWebViewHostStatus: Equatable, Sendable {
     case loading
     case ready
@@ -246,7 +261,7 @@ final class CharacterWebViewHost: NSObject {
         )
     }
 
-    init(
+    init?(
         frame: NSRect,
         pagePolicy: CharacterPagePolicy,
         delegate: (any CharacterWebViewHostDelegate)? = nil,
@@ -269,7 +284,10 @@ final class CharacterWebViewHost: NSObject {
             name: CharacterProtocol.handlerName
         )
         let container = NSView(frame: frame)
-        let webView = WKWebView(frame: container.bounds, configuration: configuration)
+        guard let webView = Self.makeWebView(
+            frame: container.bounds,
+            configuration: configuration
+        ) else { return nil }
         view = container
         self.webView = webView
         self.pagePolicy = pagePolicy
@@ -386,7 +404,10 @@ final class CharacterWebViewHost: NSObject {
         currentRuntimeID = nil
         setStatus(.loading)
         if replacingWebView {
-            replaceWebView()
+            guard replaceWebView() else {
+                enterTerminalFallback()
+                return
+            }
         }
         navigationAuthorization.prepare()
         currentNavigation = webView.loadFileURL(
@@ -395,14 +416,10 @@ final class CharacterWebViewHost: NSObject {
         )
     }
 
-    private func replaceWebView() {
-        let previousWebView = webView
-        let previousHandler = scriptMessageHandler
-        tearDown(previousWebView, handler: previousHandler, removeFromContainer: true)
-
-        documentGeneration &+= 1
+    private func replaceWebView() -> Bool {
+        let nextDocumentGeneration = documentGeneration &+ 1
         let handler = CharacterWeakScriptMessageHandler(
-            documentGeneration: documentGeneration
+            documentGeneration: nextDocumentGeneration
         )
         let configuration = Self.makeConfiguration(
             assetSchemeHandler: assetSchemeHandler
@@ -412,22 +429,43 @@ final class CharacterWebViewHost: NSObject {
             contentWorld: .page,
             name: CharacterProtocol.handlerName
         )
-        let replacement = WKWebView(frame: view.bounds, configuration: configuration)
+        guard let replacement = Self.makeWebView(
+            frame: view.bounds,
+            configuration: configuration
+        ) else { return false }
+
+        let previousWebView = webView
+        let previousHandler = scriptMessageHandler
+        tearDown(previousWebView, handler: previousHandler, removeFromContainer: true)
+
+        documentGeneration = nextDocumentGeneration
         handler.owner = self
         scriptMessageHandler = handler
         webView = replacement
         webViewGenerations[ObjectIdentifier(replacement)] = documentGeneration
         configure(replacement)
         install(replacement)
+        return true
+    }
+
+    private static func makeWebView(
+        frame: NSRect,
+        configuration: WKWebViewConfiguration
+    ) -> WKWebView? {
+        let webView = WKWebView(frame: frame, configuration: configuration)
+        webView.underPageBackgroundColor = .clear
+        webView.wantsLayer = true
+        webView.layer?.backgroundColor = NSColor.clear.cgColor
+        webView.layer?.isOpaque = false
+        guard CharacterWebViewTransparency.disableBackgroundDrawing(on: webView) else {
+            return nil
+        }
+        return webView
     }
 
     private func configure(_ webView: WKWebView) {
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.underPageBackgroundColor = .clear
-        webView.wantsLayer = true
-        webView.layer?.backgroundColor = NSColor.clear.cgColor
-        webView.layer?.isOpaque = false
         #if DEBUG
         webView.isInspectable = true
         #else

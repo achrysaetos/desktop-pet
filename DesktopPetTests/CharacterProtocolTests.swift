@@ -12,13 +12,14 @@ final class CharacterProtocolTests: XCTestCase {
             renderPolicy: .active,
             avatar: .female,
             scale: .medium,
-            panelSide: .left
+            panelSide: .left,
+            dancing: true
         )
         let snapshotObject = try jsonObject(snapshot)
         XCTAssertEqual(
             snapshotObject,
             [
-                "protocolVersion": 1,
+                "protocolVersion": 2,
                 "revision": "18446744073709551615",
                 "mode": "needsApproval",
                 "isStreaming": true,
@@ -28,6 +29,7 @@ final class CharacterProtocolTests: XCTestCase {
                 "avatar": "female",
                 "scale": "medium",
                 "panelSide": "left",
+                "dancing": true,
             ] as NSDictionary
         )
 
@@ -39,7 +41,7 @@ final class CharacterProtocolTests: XCTestCase {
                     kind: .turnCompleted(.celebrationArms)
                 ),
                 [
-                    "protocolVersion": 1,
+                    "protocolVersion": 2,
                     "sequence": "7",
                     "importance": "normal",
                     "kind": "turnCompleted",
@@ -49,7 +51,7 @@ final class CharacterProtocolTests: XCTestCase {
             (
                 CharacterEvent(sequence: 8, importance: .normal, kind: .turnInterrupted),
                 [
-                    "protocolVersion": 1,
+                    "protocolVersion": 2,
                     "sequence": "8",
                     "importance": "normal",
                     "kind": "turnInterrupted",
@@ -58,7 +60,7 @@ final class CharacterProtocolTests: XCTestCase {
             (
                 CharacterEvent(sequence: 9, importance: .critical, kind: .turnFailed),
                 [
-                    "protocolVersion": 1,
+                    "protocolVersion": 2,
                     "sequence": "9",
                     "importance": "critical",
                     "kind": "turnFailed",
@@ -67,7 +69,7 @@ final class CharacterProtocolTests: XCTestCase {
             (
                 CharacterEvent(sequence: 10, importance: .attention, kind: .requestArrived),
                 [
-                    "protocolVersion": 1,
+                    "protocolVersion": 2,
                     "sequence": "10",
                     "importance": "attention",
                     "kind": "requestArrived",
@@ -80,7 +82,7 @@ final class CharacterProtocolTests: XCTestCase {
                     kind: .explicitCelebration(.snake)
                 ),
                 [
-                    "protocolVersion": 1,
+                    "protocolVersion": 2,
                     "sequence": "18446744073709551615",
                     "importance": "ambient",
                     "kind": "explicitCelebration",
@@ -111,12 +113,42 @@ final class CharacterProtocolTests: XCTestCase {
         XCTAssertNil(CharacterPointer(x: 0.5, y: .infinity))
     }
 
+    func testSnapshotDecodingRejectsProtocolV1AndNonExactDancingShapes() throws {
+        let valid: [String: Any] = [
+            "protocolVersion": 2,
+            "revision": "1",
+            "mode": "ready",
+            "isStreaming": false,
+            "hasActiveTool": false,
+            "reducedMotion": false,
+            "renderPolicy": "active",
+            "avatar": "female",
+            "scale": "medium",
+            "panelSide": NSNull(),
+            "dancing": true,
+        ]
+        XCTAssertNoThrow(try decodeSnapshot(valid))
+
+        var protocolV1 = valid
+        protocolV1["protocolVersion"] = 1
+        var missingDancing = valid
+        missingDancing.removeValue(forKey: "dancing")
+        var invalidDancing = valid
+        invalidDancing["dancing"] = "true"
+        var extraKey = valid
+        extraKey["dance"] = "arms"
+
+        for value in [protocolV1, missingDancing, invalidDancing, extraKey] {
+            XCTAssertThrowsError(try decodeSnapshot(value))
+        }
+    }
+
     func testRendererCallbackValidationUsesExactKeysTypesAndBounds() {
         XCTAssertEqual(
             CharacterRendererMessageValidator.validate([
                 "kind": "ready",
                 "runtimeID": "runtime-1",
-                "protocolVersion": 1,
+                "protocolVersion": 2,
             ]),
             .success(.ready(runtimeID: "runtime-1"))
         )
@@ -124,7 +156,7 @@ final class CharacterProtocolTests: XCTestCase {
             CharacterRendererMessageValidator.validate([
                 "kind": "ready",
                 "runtimeID": "runtime-javascript",
-                "protocolVersion": NSNumber(value: 1),
+                "protocolVersion": NSNumber(value: 2),
             ]),
             .success(.ready(runtimeID: "runtime-javascript"))
         )
@@ -153,9 +185,9 @@ final class CharacterProtocolTests: XCTestCase {
         )
 
         let rejected: [Any] = [
-            ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": 2],
+            ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": 1],
             ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": NSNumber(value: true)],
-            ["kind": "ready", "runtimeID": "", "protocolVersion": 1],
+            ["kind": "ready", "runtimeID": "", "protocolVersion": 2],
             ["kind": "contextLost", "extra": "secret"],
             ["kind": "loadFailed", "category": "rawError", "diagnostic": "x"],
             ["kind": "loadFailed", "category": "asset", "diagnostic": String(repeating: "x", count: 129)],
@@ -172,5 +204,10 @@ final class CharacterProtocolTests: XCTestCase {
     private func jsonObject<T: Encodable>(_ value: T) throws -> NSDictionary {
         let data = try JSONEncoder().encode(value)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    private func decodeSnapshot(_ value: [String: Any]) throws -> CharacterSnapshot {
+        let data = try JSONSerialization.data(withJSONObject: value)
+        return try JSONDecoder().decode(CharacterSnapshot.self, from: data)
     }
 }

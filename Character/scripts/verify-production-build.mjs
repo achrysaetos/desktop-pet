@@ -25,6 +25,20 @@ const INERT_JAVASCRIPT_REMOTE_REFERENCES = [
   /acceptLicenseUrls\s*=\s*[^,;\n]{0,120}?\?\?\s*\[\s*(["'`])https:\/\/vrm\.dev\/licenses\/1\.0\/\1\s*\]/g,
   /\/\/ http:\/\/hacksoflife\.blogspot\.ch\/2009\/11\/per-pixel-tangent-space-normal-mapping\.html/g,
 ];
+export const REQUIRED_CSP_DIRECTIVES = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self' blob: desktop-pet-asset:",
+  "img-src 'self' blob: data:",
+  "font-src 'none'",
+  "media-src 'none'",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "worker-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+];
 
 export async function verifyProductionBuild(
   outputDirectory,
@@ -50,6 +64,10 @@ export async function verifyProductionBuild(
   }
 
   await validateCharacterWebFiles(output, files, errors);
+  if (files.includes("production.html")) {
+    const html = await readFile(join(output, "production.html"), "utf8");
+    validateCSPMeta(html, errors);
+  }
 
   const actualModels = files.filter((path) => path.startsWith("models/"));
   const actualMotions = files.filter((path) => path.startsWith("motions/"));
@@ -124,6 +142,66 @@ export async function validateCharacterWebFiles(outputDirectory, files, errors) 
       }
     }
   }
+}
+
+export function validateCSPMeta(html, errors) {
+  const activeHtml = html.replace(/<!--[\s\S]*?-->/g, "");
+  const policies = [];
+  for (const match of activeHtml.matchAll(/<meta\b[^>]*>/gi)) {
+    const attributes = parseAttributes(match[0]);
+    if (attributes === null) {
+      errors.push("production.html: CSP meta contains duplicate attributes");
+      continue;
+    }
+    if (attributes.get("http-equiv")?.trim().toLowerCase() === "content-security-policy") {
+      policies.push(attributes.get("content"));
+    }
+  }
+
+  if (policies.length !== 1 || policies[0] === undefined) {
+    errors.push("production.html: expected exactly one active CSP meta policy");
+    return;
+  }
+
+  const actual = normalizePolicy(policies[0]);
+  const expected = [...REQUIRED_CSP_DIRECTIVES].sort();
+  if (actual === null || JSON.stringify(actual) !== JSON.stringify(expected)) {
+    errors.push("production.html: active CSP policy does not match the required directives");
+  }
+}
+
+function parseAttributes(tag) {
+  const attributes = new Map();
+  const pattern = /\b([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  for (const match of tag.matchAll(pattern)) {
+    const name = match[1].toLowerCase();
+    if (attributes.has(name)) {
+      return null;
+    }
+    attributes.set(name, match[2] ?? match[3] ?? match[4]);
+  }
+  return attributes;
+}
+
+function normalizePolicy(policy) {
+  const directives = [];
+  const names = new Set();
+  for (const rawDirective of policy.split(";")) {
+    const normalized = rawDirective.trim().replace(/\s+/g, " ");
+    if (normalized.length === 0) {
+      continue;
+    }
+    const separator = normalized.indexOf(" ");
+    const name = (
+      separator === -1 ? normalized : normalized.slice(0, separator)
+    ).toLowerCase();
+    if (names.has(name)) {
+      return null;
+    }
+    names.add(name);
+    directives.push(separator === -1 ? name : `${name}${normalized.slice(separator)}`);
+  }
+  return directives.sort();
 }
 
 function validateFileCompatibleEntry(path, content, errors) {

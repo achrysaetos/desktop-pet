@@ -95,6 +95,7 @@ struct CharacterRenderLifecycleState: Equatable, Sendable {
 final class CharacterCoordinator: NSObject {
     private let session: PetSession
     private let petPanelController: PetPanelController
+    private let settingsModel: CharacterSettingsModel
     private let preferencesStore: any CharacterPreferencesStoring
     private let bundle: Bundle
 
@@ -109,6 +110,7 @@ final class CharacterCoordinator: NSObject {
     private var cancellables: Set<AnyCancellable> = []
     private var disposed = false
     private var renderLifecycle = CharacterRenderLifecycleState()
+    private var dancing = false
     private lazy var nativeFallbackView = CharacterNativeFallbackView(frame: .zero)
 
     private var isRetryAvailable: Bool {
@@ -119,6 +121,7 @@ final class CharacterCoordinator: NSObject {
     init(
         session: PetSession,
         petPanelController: PetPanelController,
+        settingsModel: CharacterSettingsModel,
         preferencesStore: any CharacterPreferencesStoring =
             UserDefaultsCharacterPreferencesStore(),
         legacyPositionStore: any CharacterLegacyPositionStoring =
@@ -127,6 +130,7 @@ final class CharacterCoordinator: NSObject {
     ) {
         self.session = session
         self.petPanelController = petPanelController
+        self.settingsModel = settingsModel
         self.preferencesStore = preferencesStore
         self.bundle = bundle
 
@@ -139,7 +143,11 @@ final class CharacterCoordinator: NSObject {
             screens: screens,
             mainScreenNumber: NSScreen.main?.characterGeometry.number
         )
+        if preferences.resetLaunchControls() {
+            _ = preferencesStore.save(preferences)
+        }
         super.init()
+        settingsModel.delegate = self
         configureShell()
     }
 
@@ -147,31 +155,23 @@ final class CharacterCoordinator: NSObject {
         preferences: CharacterPreferences,
         panelSide: CharacterPanelSide?,
         systemReducedMotion: Bool,
-        renderPolicy: CharacterRenderPolicy
+        renderPolicy: CharacterRenderPolicy,
+        dancing: Bool
     ) -> CharacterSnapshotConfiguration {
         CharacterSnapshotConfiguration(
             reducedMotion: preferences.forceReducedMotion || systemReducedMotion,
             renderPolicy: renderPolicy,
             avatar: preferences.avatar,
             scale: preferences.scale,
-            panelSide: panelSide
+            panelSide: panelSide,
+            dancing: dancing
         )
-    }
-
-    static func visibleCommands(
-        _ commands: [CharacterMenuCommand],
-        rendererStatus: CharacterWebViewHostStatus,
-        retryAvailable: Bool = true
-    ) -> [CharacterMenuCommand] {
-        commands.filter { command in
-            command != .retryCharacter
-                || (rendererStatus == .fallback && retryAvailable)
-        }
     }
 
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        settingsModel.delegate = nil
         cancellables.removeAll()
         stateAdapter?.dispose()
         stateAdapter = nil
@@ -221,6 +221,7 @@ final class CharacterCoordinator: NSObject {
 
         configureStatusItem()
         observeState()
+        publishSettingsState()
         characterPanel.orderFrontRegardless()
         updateCharacterOcclusion()
 
@@ -277,7 +278,7 @@ final class CharacterCoordinator: NSObject {
             for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
         )
         .sink { [weak self] _ in
-            self?.publishCurrentConfiguration()
+            self?.publishCurrentState()
         }
         .store(in: &cancellables)
 
@@ -324,50 +325,10 @@ final class CharacterCoordinator: NSObject {
     private func makeMenu(commands: [CharacterMenuCommand]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for command in Self.visibleCommands(
-            commands,
-            rendererStatus: rendererStatus,
-            retryAvailable: isRetryAvailable
-        ) {
+        for command in commands {
             switch command {
             case .openPanel:
                 menu.addItem(menuItem("Open Panel", action: #selector(openPanelAction(_:))))
-            case .clickThrough:
-                menu.addItem(
-                    menuItem(
-                        "Click Through",
-                        action: #selector(toggleClickThrough(_:)),
-                        isOn: preferences.clickThrough
-                    )
-                )
-            case .pauseAnimations:
-                menu.addItem(
-                    menuItem(
-                        "Pause Animations",
-                        action: #selector(togglePausedAnimations(_:)),
-                        isOn: preferences.pausedAnimations
-                    )
-                )
-            case .reduceMotion:
-                menu.addItem(
-                    menuItem(
-                        "Reduce Motion",
-                        action: #selector(toggleReducedMotion(_:)),
-                        isOn: preferences.forceReducedMotion
-                    )
-                )
-            case .character:
-                menu.addItem(characterSubmenuItem())
-            case .size:
-                menu.addItem(sizeSubmenuItem())
-            case .retryCharacter:
-                menu.addItem(
-                    menuItem("Retry Character", action: #selector(retryCharacter(_:)))
-                )
-            case .resetPosition:
-                menu.addItem(
-                    menuItem("Reset Position", action: #selector(resetPosition(_:)))
-                )
             case .quit:
                 menu.addItem(menuItem("Quit", action: #selector(quit(_:))))
             }
@@ -377,46 +338,11 @@ final class CharacterCoordinator: NSObject {
 
     private func menuItem(
         _ title: String,
-        action: Selector,
-        isOn: Bool = false
+        action: Selector
     ) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
-        item.state = isOn ? .on : .off
         return item
-    }
-
-    private func characterSubmenuItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Character", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "Character")
-        for avatar in CharacterAvatar.allCases {
-            let item = menuItem(
-                avatar == .female ? "Female" : "Male",
-                action: #selector(selectAvatar(_:)),
-                isOn: preferences.avatar == avatar
-            )
-            item.representedObject = avatar.rawValue
-            submenu.addItem(item)
-        }
-        parent.submenu = submenu
-        return parent
-    }
-
-    private func sizeSubmenuItem() -> NSMenuItem {
-        let parent = NSMenuItem(title: "Size", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "Size")
-        for scale in CharacterScale.allCases {
-            let title = scale.rawValue.prefix(1).uppercased() + scale.rawValue.dropFirst()
-            let item = menuItem(
-                title,
-                action: #selector(selectScale(_:)),
-                isOn: preferences.scale == scale
-            )
-            item.representedObject = scale.rawValue
-            submenu.addItem(item)
-        }
-        parent.submenu = submenu
-        return parent
     }
 
     private func currentSnapshotConfiguration() -> CharacterSnapshotConfiguration {
@@ -434,7 +360,30 @@ final class CharacterCoordinator: NSObject {
             preferences: preferences,
             panelSide: panelSide,
             systemReducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            renderPolicy: renderPolicy
+            renderPolicy: renderPolicy,
+            dancing: dancing
+        )
+    }
+
+    private func publishCurrentState() {
+        publishCurrentConfiguration()
+        publishSettingsState()
+    }
+
+    private func publishSettingsState() {
+        let systemReducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        settingsModel.publish(
+            CharacterSettingsState(
+                avatar: preferences.avatar,
+                scale: preferences.scale,
+                clickThrough: preferences.clickThrough,
+                pausedAnimations: preferences.pausedAnimations,
+                forceReducedMotion: preferences.forceReducedMotion,
+                dancing: dancing,
+                effectiveReducedMotion: preferences.forceReducedMotion || systemReducedMotion,
+                rendererStatus: rendererStatus,
+                retryAvailable: isRetryAvailable
+            )
         )
     }
 
@@ -573,56 +522,56 @@ final class CharacterCoordinator: NSObject {
         openPetPanelFromUser()
     }
 
-    @objc private func toggleClickThrough(_ sender: Any?) {
-        preferences.clickThrough.toggle()
+    private func setClickThrough(_ enabled: Bool) {
+        guard preferences.clickThrough != enabled else { return }
+        preferences.clickThrough = enabled
         characterPanel.ignoresMouseEvents = preferences.clickThrough
         persistPreferences()
-        rebuildStatusMenu()
+        publishSettingsState()
     }
 
-    @objc private func togglePausedAnimations(_ sender: Any?) {
-        preferences.pausedAnimations.toggle()
+    private func setPausedAnimations(_ enabled: Bool) {
+        guard preferences.pausedAnimations != enabled else { return }
+        preferences.pausedAnimations = enabled
         persistPreferences()
-        publishCurrentConfiguration()
-        rebuildStatusMenu()
+        publishCurrentState()
     }
 
-    @objc private func toggleReducedMotion(_ sender: Any?) {
-        preferences.forceReducedMotion.toggle()
+    private func setReducedMotion(_ enabled: Bool) {
+        guard preferences.forceReducedMotion != enabled else { return }
+        preferences.forceReducedMotion = enabled
         persistPreferences()
-        publishCurrentConfiguration()
-        rebuildStatusMenu()
+        publishCurrentState()
     }
 
-    @objc private func selectAvatar(_ sender: NSMenuItem) {
-        guard
-            let rawValue = sender.representedObject as? String,
-            let avatar = CharacterAvatar(rawValue: rawValue)
-        else { return }
+    private func selectAvatar(_ avatar: CharacterAvatar) {
+        guard preferences.avatar != avatar else { return }
         preferences.avatar = avatar
         persistPreferences()
-        publishCurrentConfiguration()
-        rebuildStatusMenu()
+        publishCurrentState()
     }
 
-    @objc private func selectScale(_ sender: NSMenuItem) {
-        guard
-            let rawValue = sender.representedObject as? String,
-            let scale = CharacterScale(rawValue: rawValue)
-        else { return }
+    private func selectScale(_ scale: CharacterScale) {
+        guard preferences.scale != scale else { return }
         preferences.scale = scale
         persistPreferences()
         repositionCharacter()
-        publishCurrentConfiguration()
-        rebuildStatusMenu()
+        publishCurrentState()
     }
 
-    @objc private func retryCharacter(_ sender: Any?) {
+    private func setDancing(_ enabled: Bool) {
+        guard dancing != enabled else { return }
+        dancing = enabled
+        publishCurrentState()
+    }
+
+    private func retryCharacter() {
+        guard rendererStatus == .fallback, isRetryAvailable else { return }
         if let webViewHost {
             rendererStatus = .loading
             characterPanel.installRendererView(nativeFallbackView)
             webViewHost.retry()
-            rebuildStatusMenu()
+            publishSettingsState()
             return
         }
 
@@ -633,7 +582,7 @@ final class CharacterCoordinator: NSObject {
             hostRecreationFailed = true
             rendererStatus = .fallback
             characterPanel.installRendererView(nativeFallbackView)
-            rebuildStatusMenu()
+            publishSettingsState()
             return
         }
         replacement.delegate = self
@@ -641,10 +590,10 @@ final class CharacterCoordinator: NSObject {
         hostRecreationFailed = false
         rendererStatus = .loading
         characterPanel.installRendererView(nativeFallbackView)
-        rebuildStatusMenu()
+        publishSettingsState()
     }
 
-    @objc private func resetPosition(_ sender: Any?) {
+    private func resetPosition() {
         let screens = NSScreen.screens.map(\.characterGeometry)
         guard let screen = CharacterPlacement.resolveScreen(
             savedNumber: preferences.screenNumber,
@@ -708,15 +657,32 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
         applyRenderLifecycle(.pointerPressChanged(isActive))
     }
 
-    func characterInteractionOverlayRequestedMenu(
-        _ overlay: CharacterInteractionOverlay,
-        event: NSEvent
+}
+
+extension CharacterCoordinator: CharacterSettingsModelDelegate {
+    func characterSettingsModel(
+        _ model: CharacterSettingsModel,
+        didRequest intent: CharacterSettingsIntent
     ) {
-        NSMenu.popUpContextMenu(
-            makeMenu(commands: CharacterMenuCommand.contextCommands),
-            with: event,
-            for: overlay
-        )
+        guard model === settingsModel, !disposed else { return }
+        switch intent {
+        case let .avatar(avatar):
+            selectAvatar(avatar)
+        case let .scale(scale):
+            selectScale(scale)
+        case let .clickThrough(enabled):
+            setClickThrough(enabled)
+        case let .pausedAnimations(enabled):
+            setPausedAnimations(enabled)
+        case let .reducedMotion(enabled):
+            setReducedMotion(enabled)
+        case let .dancing(enabled):
+            setDancing(enabled)
+        case .resetPosition:
+            resetPosition()
+        case .retryCharacter:
+            retryCharacter()
+        }
     }
 }
 
@@ -733,7 +699,7 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
         case .nativeFallback:
             characterPanel.installRendererView(nativeFallbackView)
         }
-        rebuildStatusMenu()
+        publishSettingsState()
     }
 
     func characterWebViewHost(

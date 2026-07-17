@@ -9,7 +9,7 @@ describe("production character build contract", () => {
     expect(html).toContain("default-src 'none'");
     expect(html).toContain("script-src 'self'");
     expect(html).toContain("style-src 'self'");
-    expect(html).toContain("connect-src 'self' desktop-pet-asset:");
+    expect(html).toContain("connect-src 'self' blob: desktop-pet-asset:");
     expect(html).toContain("img-src 'self' blob: data:");
     expect(html).toContain("font-src 'none'");
     expect(html).toContain("media-src 'none'");

@@ -1,3 +1,4 @@
+import AppKit
 import WebKit
 import XCTest
 @testable import DesktopPet
@@ -11,7 +12,19 @@ final class CharacterRuntimeHostedTests: XCTestCase {
                 bundle: .main
             )
         )
+        let window = NSWindow(
+            contentRect: host.view.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.contentView = host.view
+        window.orderFrontRegardless()
         defer { host.dispose() }
+        defer { window.orderOut(nil) }
 
         host.replaceSnapshot(snapshot(revision: 1, avatar: .female))
 
@@ -24,15 +37,23 @@ final class CharacterRuntimeHostedTests: XCTestCase {
         }
         let initialRuntimeIsUsable = await runtimeIsUsable(in: host.webView)
         XCTAssertTrue(initialRuntimeIsUsable)
+        try await assertTexturedCharacterOnTransparentBackground(
+            in: host.webView,
+            avatar: .female
+        )
 
         let originalWebView = host.webView
-        host.replaceSnapshot(snapshot(revision: 2, avatar: .male))
+        host.replaceSnapshot(snapshot(revision: 2, avatar: .male, dancing: true))
 
         let maleSnapshotApplied = await waitUntil {
             host.status == .ready && !host.hasPendingBridgeTask
         }
         XCTAssertTrue(maleSnapshotApplied)
         XCTAssertTrue(host.webView === originalWebView)
+        try await assertTexturedCharacterOnTransparentBackground(
+            in: host.webView,
+            avatar: .male
+        )
 
         host.webViewWebContentProcessDidTerminate(originalWebView)
 
@@ -47,6 +68,11 @@ final class CharacterRuntimeHostedTests: XCTestCase {
         }
         let recoveredRuntimeIsUsable = await runtimeIsUsable(in: host.webView)
         XCTAssertTrue(recoveredRuntimeIsUsable)
+        XCTAssertEqual(host.webView.value(forKey: "drawsBackground") as? Bool, false)
+        try await assertTexturedCharacterOnTransparentBackground(
+            in: host.webView,
+            avatar: .male
+        )
     }
 
     private func runtimeIsUsable(in webView: WKWebView) async -> Bool {
@@ -75,7 +101,8 @@ final class CharacterRuntimeHostedTests: XCTestCase {
 
     private func snapshot(
         revision: UInt64,
-        avatar: CharacterAvatar
+        avatar: CharacterAvatar,
+        dancing: Bool = false
     ) -> CharacterSnapshot {
         CharacterSnapshot(
             revision: revision,
@@ -86,7 +113,93 @@ final class CharacterRuntimeHostedTests: XCTestCase {
             renderPolicy: .active,
             avatar: avatar,
             scale: .medium,
-            panelSide: nil
+            panelSide: nil,
+            dancing: dancing
         )
+    }
+
+    private func assertTexturedCharacterOnTransparentBackground(
+        in webView: WKWebView,
+        avatar: CharacterAvatar,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = webView.bounds
+        let image = try await webView.takeSnapshot(configuration: configuration)
+        let statistics = try XCTUnwrap(
+            RenderedPixelStatistics(image: image),
+            "Could not inspect the rendered \(avatar.rawValue) character.",
+            file: file,
+            line: line
+        )
+
+        XCTAssertGreaterThan(
+            statistics.transparentFraction,
+            0.25,
+            "The \(avatar.rawValue) WebView background is not transparent.",
+            file: file,
+            line: line
+        )
+        XCTAssertGreaterThan(
+            statistics.chromaticPixelCount,
+            max(statistics.sampleCount / 1_000, 20),
+            "The \(avatar.rawValue) character has no meaningful colored or textured pixels.",
+            file: file,
+            line: line
+        )
+    }
+}
+
+private struct RenderedPixelStatistics {
+    let sampleCount: Int
+    let transparentPixelCount: Int
+    let chromaticPixelCount: Int
+
+    var transparentFraction: Double {
+        Double(transparentPixelCount) / Double(sampleCount)
+    }
+
+    init?(image: NSImage) {
+        guard
+            let data = image.tiffRepresentation,
+            let bitmap = NSBitmapImageRep(data: data),
+            bitmap.pixelsWide > 0,
+            bitmap.pixelsHigh > 0
+        else { return nil }
+
+        var samples = 0
+        var transparent = 0
+        var chromatic = 0
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                guard
+                    let source = bitmap.colorAt(x: x, y: y),
+                    let color = source.usingColorSpace(.deviceRGB)
+                else { continue }
+                samples += 1
+                if color.alphaComponent <= 0.05 {
+                    transparent += 1
+                    continue
+                }
+                let minimum = min(
+                    color.redComponent,
+                    color.greenComponent,
+                    color.blueComponent
+                )
+                let maximum = max(
+                    color.redComponent,
+                    color.greenComponent,
+                    color.blueComponent
+                )
+                if maximum - minimum >= 0.08, maximum >= 0.12 {
+                    chromatic += 1
+                }
+            }
+        }
+        guard samples > 0 else { return nil }
+        sampleCount = samples
+        transparentPixelCount = transparent
+        chromaticPixelCount = chromatic
     }
 }

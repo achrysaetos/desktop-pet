@@ -14,7 +14,10 @@ final class PetPanelController: NSObject {
     private let session: PetSession
     private var panel: PetPanel!
 
-    init(session: PetSession) {
+    init(
+        session: PetSession,
+        characterSettings: CharacterSettingsModel
+    ) {
         self.session = session
         super.init()
 
@@ -34,7 +37,10 @@ final class PetPanelController: NSObject {
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .utilityWindow
         panel.contentViewController = NSHostingController(
-            rootView: PetRootView(session: session) { [weak self] collapsed in
+            rootView: PetRootView(
+                session: session,
+                characterSettings: characterSettings
+            ) { [weak self] collapsed in
                 self?.setVisibility(collapsed: collapsed)
             }
         )

@@ -4,6 +4,13 @@ import XCTest
 
 @MainActor
 final class CharacterWebViewHostTests: XCTestCase {
+    func testWebViewBackgroundDrawingIsDisabled() throws {
+        let webView = WKWebView(frame: .zero)
+
+        XCTAssertTrue(CharacterWebViewTransparency.disableBackgroundDrawing(on: webView))
+        XCTAssertEqual(webView.value(forKey: "drawsBackground") as? Bool, false)
+    }
+
     func testConfigurationIsEphemeralAndDisablesAmbientCapabilities() {
         let assetSchemeHandler = CharacterRuntimeAssetSchemeHandler(
             rootURL: FileManager.default.temporaryDirectory
@@ -145,11 +152,13 @@ final class CharacterWebViewHostTests: XCTestCase {
             .appendingPathExtension("html")
         try "<html></html>".write(to: pageURL, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: pageURL) }
-        let host = CharacterWebViewHost(
-            frame: NSRect(x: 0, y: 0, width: 120, height: 160),
-            pagePolicy: CharacterPagePolicy(
-                pageURL: pageURL,
-                readAccessURL: pageURL.deletingLastPathComponent()
+        let host = try XCTUnwrap(
+            CharacterWebViewHost(
+                frame: NSRect(x: 0, y: 0, width: 120, height: 160),
+                pagePolicy: CharacterPagePolicy(
+                    pageURL: pageURL,
+                    readAccessURL: pageURL.deletingLastPathComponent()
+                )
             )
         )
         let container = host.view
@@ -314,6 +323,10 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertFalse(host.view.subviews.contains { $0 === timedOutWebView })
         XCTAssertEqual(host.view.subviews.count, 1)
         XCTAssertTrue(host.view.subviews.first === replacementWebView)
+        XCTAssertEqual(
+            replacementWebView.value(forKey: "drawsBackground") as? Bool,
+            false
+        )
         XCTAssertNil(timedOutWebView.navigationDelegate)
         XCTAssertNil(timedOutWebView.uiDelegate)
 
@@ -518,13 +531,16 @@ final class CharacterWebViewHostTests: XCTestCase {
             .appendingPathExtension("html")
         try html.write(to: pageURL, atomically: true, encoding: .utf8)
         return (
-            CharacterWebViewHost(
-                frame: NSRect(x: 0, y: 0, width: 120, height: 160),
-                pagePolicy: CharacterPagePolicy(
-                    pageURL: pageURL,
-                    readAccessURL: pageURL.deletingLastPathComponent()
+            try XCTUnwrap(
+                CharacterWebViewHost(
+                    frame: NSRect(x: 0, y: 0, width: 120, height: 160),
+                    pagePolicy: CharacterPagePolicy(
+                        pageURL: pageURL,
+                        readAccessURL: pageURL.deletingLastPathComponent()
+                    ),
+                    commandTimeoutMilliseconds: commandTimeoutMilliseconds
                 ),
-                commandTimeoutMilliseconds: commandTimeoutMilliseconds
+                "WebKit does not support transparent character hosting."
             ),
             pageURL
         )

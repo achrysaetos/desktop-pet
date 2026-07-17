@@ -145,7 +145,8 @@ final class CharacterStateAdapterTests: XCTestCase {
                 renderPolicy: .active,
                 avatar: .female,
                 scale: .medium,
-                panelSide: .right
+                panelSide: .right,
+                dancing: true
             )
         )
 
@@ -153,6 +154,7 @@ final class CharacterStateAdapterTests: XCTestCase {
         XCTAssertEqual(callbacks[0], "snapshot:right")
         XCTAssertTrue(callbacks[1].hasPrefix("event:turnCompleted"))
         XCTAssertEqual(callbacks[2], "event:requestArrived")
+        XCTAssertTrue(adapter.snapshot?.dancing == true)
     }
 
     func testTerminalKindsAndTaskReplacementAreDeduplicated() {

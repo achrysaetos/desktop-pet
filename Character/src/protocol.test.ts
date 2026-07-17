@@ -7,7 +7,7 @@ import {
 } from "./protocol";
 
 const snapshot = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   revision: "18446744073709551615",
   mode: "ready",
   isStreaming: false,
@@ -17,6 +17,7 @@ const snapshot = {
   avatar: "female",
   scale: "medium",
   panelSide: null,
+  dancing: true,
 } as const;
 
 describe("character protocol", () => {
@@ -30,7 +31,8 @@ describe("character protocol", () => {
   it.each([
     ["unknown key", { ...snapshot, taskTitle: "secret" }],
     ["missing key", without(snapshot, "scale")],
-    ["wrong version", { ...snapshot, protocolVersion: 2 }],
+    ["missing dancing", without(snapshot, "dancing")],
+    ["wrong version", { ...snapshot, protocolVersion: 1 }],
     ["bad revision", { ...snapshot, revision: "01" }],
     ["signed revision", { ...snapshot, revision: "+1" }],
     ["whitespace revision", { ...snapshot, revision: " 1" }],
@@ -40,6 +42,7 @@ describe("character protocol", () => {
     ["invalid avatar", { ...snapshot, avatar: "robot" }],
     ["invalid scale", { ...snapshot, scale: "huge" }],
     ["invalid panel side", { ...snapshot, panelSide: "top" }],
+    ["invalid dancing", { ...snapshot, dancing: "yes" }],
     ["non-object", "ready"],
   ])("rejects a snapshot with %s", (_label, value) => {
     expect(parseCharacterSnapshot(value)).toBeNull();
@@ -47,32 +50,32 @@ describe("character protocol", () => {
 
   it.each([
     {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "0",
       importance: "normal",
       kind: "turnCompleted",
       completion: "external",
     },
     {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       importance: "attention",
       kind: "turnInterrupted",
     },
     {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "2",
       importance: "critical",
       kind: "turnFailed",
     },
     {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "3",
       importance: "ambient",
       kind: "requestArrived",
     },
     {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "18446744073709551615",
       importance: "normal",
       kind: "explicitCelebration",
@@ -87,50 +90,50 @@ describe("character protocol", () => {
 
   it.each([
     ["unknown key", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       importance: "normal",
       kind: "requestArrived",
       prompt: "secret",
     }],
     ["missing key", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       kind: "turnInterrupted",
     }],
     ["bad importance", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       importance: "urgent",
       kind: "turnInterrupted",
     }],
     ["bad sequence", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1.0",
       importance: "normal",
       kind: "turnInterrupted",
     }],
     ["overflow sequence", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "18446744073709551616",
       importance: "normal",
       kind: "turnInterrupted",
     }],
     ["missing completion", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       importance: "normal",
       kind: "turnCompleted",
     }],
     ["unexpected completion", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       importance: "normal",
       kind: "turnFailed",
       completion: "standard",
     }],
     ["bad dance", {
-      protocolVersion: 1,
+      protocolVersion: 2,
       sequence: "1",
       importance: "normal",
       kind: "explicitCelebration",

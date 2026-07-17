@@ -10,7 +10,7 @@ const validPolicy = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "connect-src 'self' desktop-pet-asset:",
+  "connect-src 'self' blob: desktop-pet-asset:",
   "img-src 'self' blob: data:",
   "font-src 'none'",
   "media-src 'none'",
@@ -111,6 +111,14 @@ describe("embedded character bundle verifier", () => {
     [
       "widened policy directive",
       `<meta http-equiv="Content-Security-Policy" content="${validPolicy.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")}">${executableTags}`,
+    ],
+    [
+      "missing texture blob permission",
+      `<meta http-equiv="Content-Security-Policy" content="${validPolicy.replace("connect-src 'self' blob: desktop-pet-asset:", "connect-src 'self' desktop-pet-asset:")}">${executableTags}`,
+    ],
+    [
+      "widened connection policy",
+      `<meta http-equiv="Content-Security-Policy" content="${validPolicy.replace("connect-src 'self' blob: desktop-pet-asset:", "connect-src 'self' blob: desktop-pet-asset: https:")}">${executableTags}`,
     ],
   ])("rejects %s", async (_label, html) => {
     const fixture = await createFixture();

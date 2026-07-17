@@ -113,6 +113,149 @@ describe("BehaviorDirector", () => {
     expect(harness.director.hasActiveReaction).toBe(false);
   });
 
+  it("alternates continuous dances without emitting event completions", () => {
+    const harness = createHarness();
+
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+
+    expect(harness.director.hasActiveReaction).toBe(true);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+    ]);
+    harness.complete(0);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "snake_dance",
+    ]);
+    harness.complete(1);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "snake_dance",
+      "arms_dance",
+    ]);
+    expect(harness.completed).toEqual([]);
+  });
+
+  it("preempts continuous dancing for events and resumes the interrupted dance", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+
+    harness.director.dispatchEvent(makeEvent(7n, "attention", "requestArrived"));
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "nod",
+    ]);
+    harness.complete(0);
+    expect(harness.reactions).toHaveLength(2);
+    harness.complete(1);
+    expect(harness.completed).toEqual([7n]);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "nod",
+      "arms_dance",
+    ]);
+  });
+
+  it("remembers dancing while reduced motion suppresses it", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      dancing: true,
+      reducedMotion: true,
+    }));
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.director.hasActiveReaction).toBe(false);
+    harness.director.setSnapshot(makeSnapshot(3n, {
+      dancing: true,
+      reducedMotion: false,
+    }));
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "arms_dance",
+    ]);
+  });
+
+  it("turning dancing off leaves an event reaction running", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+    harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    vi.mocked(harness.cancelReaction).mockClear();
+
+    harness.director.setSnapshot(makeSnapshot(2n, { dancing: false }));
+
+    expect(harness.cancelReaction).not.toHaveBeenCalled();
+    expect(harness.director.hasActiveReaction).toBe(true);
+    harness.complete(1);
+    expect(harness.completed).toEqual([1n]);
+    expect(harness.director.hasActiveReaction).toBe(false);
+  });
+
+  it("starts every newly enabled dancing session with arms", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+    harness.complete(0);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("snake_dance");
+
+    harness.director.setSnapshot(makeSnapshot(2n, { dancing: false }));
+    harness.director.setSnapshot(makeSnapshot(3n, { dancing: true }));
+
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("arms_dance");
+  });
+
+  it("keeps the current dance frozen across a render-policy pause", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      dancing: true,
+      renderPolicy: "suspended",
+    }));
+    harness.director.setSnapshot(makeSnapshot(3n, {
+      dancing: true,
+      renderPolicy: "active",
+    }));
+
+    expect(harness.cancelReaction).not.toHaveBeenCalled();
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+    ]);
+    expect(harness.director.hasActiveReaction).toBe(true);
+  });
+
+  it("restarts the current dance phase after avatar replacement", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+    harness.complete(0);
+
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      avatar: "male",
+      dancing: true,
+    }));
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "snake_dance",
+      "snake_dance",
+    ]);
+  });
+
+  it("cancels continuous dancing and ignores its completion after disposal", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+
+    harness.director.dispose();
+    harness.complete(0);
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.director.hasActiveReaction).toBe(false);
+    expect(harness.reactions).toHaveLength(1);
+  });
+
   it("preserves active and pending reactions across renderer-only snapshot changes", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
@@ -299,7 +442,7 @@ function makeSnapshot(
   overrides: Partial<CharacterSnapshot> = {},
 ): CharacterSnapshot {
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     revision,
     mode: "ready",
     isStreaming: false,
@@ -309,6 +452,7 @@ function makeSnapshot(
     avatar: "female",
     scale: "medium",
     panelSide: null,
+    dancing: false,
     ...overrides,
   };
 }
@@ -318,7 +462,7 @@ function makeEvent(
   importance: CharacterEvent["importance"],
   kind: "turnInterrupted" | "turnFailed" | "requestArrived",
 ): CharacterEvent {
-  return { protocolVersion: 1, sequence, importance, kind };
+  return { protocolVersion: 2, sequence, importance, kind };
 }
 
 function makeCompletion(
@@ -326,7 +470,7 @@ function makeCompletion(
   completion: "external" | "standard" | "celebrationArms" | "celebrationSnake",
 ): CharacterEvent {
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     sequence,
     importance: "normal",
     kind: "turnCompleted",
@@ -339,7 +483,7 @@ function makeCelebration(
   dance: "arms" | "snake",
 ): CharacterEvent {
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     sequence,
     importance: "normal",
     kind: "explicitCelebration",

@@ -12,7 +12,7 @@ interface DesktopPetCharacterApi {
 }
 
 type NativeEnvelope =
-  | { kind: "ready"; runtimeID: string; protocolVersion: 1 }
+  | { kind: "ready"; runtimeID: string; protocolVersion: 2 }
   | {
       kind: "loadFailed";
       category: "asset" | "bootstrap" | "protocol" | "runtime" | "webgl" | "unknown";
@@ -47,7 +47,7 @@ function postNative(message: NativeEnvelope): void {
 const nativeNotify: NativeNotifier = (callback, detail) => {
   switch (callback) {
     case "ready":
-      postNative({ kind: "ready", runtimeID, protocolVersion: 1 });
+      postNative({ kind: "ready", runtimeID, protocolVersion: 2 });
       break;
     case "loadFailed":
       postNative({
@@ -107,5 +107,5 @@ globalThis.desktopPetCharacter = {
 };
 
 if (runtime !== null) {
-  postNative({ kind: "ready", runtimeID, protocolVersion: 1 });
+  postNative({ kind: "ready", runtimeID, protocolVersion: 2 });
 }

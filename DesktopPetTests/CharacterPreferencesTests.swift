@@ -45,6 +45,32 @@ final class CharacterPreferencesTests: XCTestCase {
         XCTAssertEqual(CharacterScale.large.windowSize, NSSize(width: 280, height: 448))
     }
 
+    func testLaunchResetClearsOnlySessionControls() throws {
+        var preferences = CharacterPreferences(
+            position: try XCTUnwrap(CharacterNormalizedPosition(x: 0.25, y: 0.75)),
+            screenNumber: 7,
+            avatar: .male,
+            scale: .large,
+            clickThrough: true,
+            pausedAnimations: true,
+            forceReducedMotion: true,
+            lastCelebrationTime: Date(timeIntervalSince1970: 1234),
+            nextDance: .snake
+        )
+
+        XCTAssertTrue(preferences.resetLaunchControls())
+        XCTAssertFalse(preferences.clickThrough)
+        XCTAssertFalse(preferences.pausedAnimations)
+        XCTAssertFalse(preferences.forceReducedMotion)
+        XCTAssertEqual(preferences.position, CharacterNormalizedPosition(x: 0.25, y: 0.75))
+        XCTAssertEqual(preferences.screenNumber, 7)
+        XCTAssertEqual(preferences.avatar, .male)
+        XCTAssertEqual(preferences.scale, .large)
+        XCTAssertEqual(preferences.lastCelebrationTime, Date(timeIntervalSince1970: 1234))
+        XCTAssertEqual(preferences.nextDance, .snake)
+        XCTAssertFalse(preferences.resetLaunchControls())
+    }
+
     func testNormalizedPlacementUsesVisibleTravelAndClamps() throws {
         let screen = CharacterScreenGeometry(
             number: 1,

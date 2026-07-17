@@ -94,6 +94,29 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(delegate.toggleCount, 0)
     }
 
+    func testRightClickOpensPanelDirectly() throws {
+        let overlay = CharacterInteractionOverlay(frame: .zero)
+        let delegate = InteractionDelegateSpy()
+        overlay.delegate = delegate
+        let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 1,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+
+        overlay.rightMouseDown(with: event)
+
+        XCTAssertEqual(delegate.requestOpenCount, 1)
+    }
+
     func testDirectPressAlsoForwardsPointerActivityToRendererBridge() throws {
         let overlay = CharacterInteractionOverlay(
             frame: NSRect(x: 0, y: 0, width: 100, height: 100)
@@ -142,31 +165,10 @@ final class CharacterInteractionTests: XCTestCase {
         )
     }
 
-    func testStatusMenuContainsRequiredCommandsAndSafeContextSubset() {
+    func testStatusMenuContainsOnlyOpenAndQuit() {
         XCTAssertEqual(
             CharacterMenuCommand.statusCommands,
-            [
-                .openPanel,
-                .clickThrough,
-                .pauseAnimations,
-                .reduceMotion,
-                .character,
-                .size,
-                .retryCharacter,
-                .resetPosition,
-                .quit,
-            ]
-        )
-        XCTAssertEqual(
-            CharacterMenuCommand.contextCommands,
-            [
-                .openPanel,
-                .clickThrough,
-                .pauseAnimations,
-                .reduceMotion,
-                .retryCharacter,
-                .resetPosition,
-            ]
+            [.openPanel, .quit]
         )
     }
 
@@ -182,14 +184,16 @@ final class CharacterInteractionTests: XCTestCase {
                 preferences: preferences,
                 panelSide: .left,
                 systemReducedMotion: true,
-                renderPolicy: .suspended
+                renderPolicy: .suspended,
+                dancing: true
             ),
             CharacterSnapshotConfiguration(
                 reducedMotion: true,
                 renderPolicy: .suspended,
                 avatar: .male,
                 scale: .large,
-                panelSide: .left
+                panelSide: .left,
+                dancing: true
             )
         )
 
@@ -200,7 +204,8 @@ final class CharacterInteractionTests: XCTestCase {
                 preferences: preferences,
                 panelSide: nil,
                 systemReducedMotion: false,
-                renderPolicy: .idle
+                renderPolicy: .idle,
+                dancing: false
             ).renderPolicy,
             .idle
         )
@@ -209,7 +214,8 @@ final class CharacterInteractionTests: XCTestCase {
                 preferences: preferences,
                 panelSide: nil,
                 systemReducedMotion: false,
-                renderPolicy: .idle
+                renderPolicy: .idle,
+                dancing: false
             ).reducedMotion
         )
     }
@@ -296,27 +302,6 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertFalse(lifecycle.hasDirectInteraction)
     }
 
-    func testRetryCommandIsConditionalForBothMenus() {
-        XCTAssertFalse(
-            CharacterCoordinator.visibleCommands(
-                CharacterMenuCommand.statusCommands,
-                rendererStatus: .ready
-            ).contains(.retryCharacter)
-        )
-        XCTAssertTrue(
-            CharacterCoordinator.visibleCommands(
-                CharacterMenuCommand.contextCommands,
-                rendererStatus: .fallback
-            ).contains(.retryCharacter)
-        )
-        XCTAssertFalse(
-            CharacterCoordinator.visibleCommands(
-                CharacterMenuCommand.contextCommands,
-                rendererStatus: .fallback,
-                retryAvailable: false
-            ).contains(.retryCharacter)
-        )
-    }
 }
 
 @MainActor
@@ -353,8 +338,4 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
         directInteractionChanges.append(isActive)
     }
 
-    func characterInteractionOverlayRequestedMenu(
-        _ overlay: CharacterInteractionOverlay,
-        event: NSEvent
-    ) {}
 }

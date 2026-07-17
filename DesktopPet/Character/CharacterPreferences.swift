@@ -126,6 +126,15 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
         lastCelebrationTime = state.lastCelebrationTime
         nextDance = state.nextDance
     }
+
+    @discardableResult
+    mutating func resetLaunchControls() -> Bool {
+        guard clickThrough || pausedAnimations || forceReducedMotion else { return false }
+        clickThrough = false
+        pausedAnimations = false
+        forceReducedMotion = false
+        return true
+    }
 }
 
 protocol CharacterPreferencesStoring: AnyObject {

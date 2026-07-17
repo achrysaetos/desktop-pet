@@ -6,13 +6,31 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
     var avatar: CharacterAvatar
     var scale: CharacterScale
     var panelSide: CharacterPanelSide?
+    var dancing: Bool
+
+    init(
+        reducedMotion: Bool,
+        renderPolicy: CharacterRenderPolicy,
+        avatar: CharacterAvatar,
+        scale: CharacterScale,
+        panelSide: CharacterPanelSide?,
+        dancing: Bool = false
+    ) {
+        self.reducedMotion = reducedMotion
+        self.renderPolicy = renderPolicy
+        self.avatar = avatar
+        self.scale = scale
+        self.panelSide = panelSide
+        self.dancing = dancing
+    }
 
     static let `default` = CharacterSnapshotConfiguration(
         reducedMotion: false,
         renderPolicy: .active,
         avatar: .female,
         scale: .medium,
-        panelSide: nil
+        panelSide: nil,
+        dancing: false
     )
 }
 
@@ -80,6 +98,7 @@ final class CharacterStateAdapter {
         let avatar: CharacterAvatar
         let scale: CharacterScale
         let panelSide: CharacterPanelSide?
+        let dancing: Bool
     }
 
     private struct TrackedTurn {
@@ -363,7 +382,8 @@ final class CharacterStateAdapter {
             renderPolicy: latestConfiguration.renderPolicy,
             avatar: latestConfiguration.avatar,
             scale: latestConfiguration.scale,
-            panelSide: latestConfiguration.panelSide
+            panelSide: latestConfiguration.panelSide,
+            dancing: latestConfiguration.dancing
         )
         if snapshotContent != nil, snapshotContent != content {
             snapshotRevision &+= 1
@@ -379,7 +399,8 @@ final class CharacterStateAdapter {
             renderPolicy: content.renderPolicy,
             avatar: content.avatar,
             scale: content.scale,
-            panelSide: content.panelSide
+            panelSide: content.panelSide,
+            dancing: content.dancing
         )
         self.snapshot = snapshot
         onSnapshot(snapshot)
