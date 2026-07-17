@@ -27,7 +27,7 @@ export default defineConfig({
     outDir: "dist-production",
     sourcemap: false,
     target: "es2022",
-    rollupOptions: {
+    rolldownOptions: {
       input: "production.html",
       output: {
         assetFileNames: "assets/[name]-[hash][extname]",

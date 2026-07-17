@@ -55,6 +55,8 @@ describe("production character build contract", () => {
     expect(config).toContain('base: "./"');
     expect(config).toContain('input: "production.html"');
     expect(config).toContain("sourcemap: false");
+    expect(config).toContain("rolldownOptions:");
+    expect(config).not.toContain("rollupOptions:");
 
     const builder = await readFile(new URL("scripts/build-xcode-resources.sh", root), "utf8");
     expect(builder).toContain("cd Character && npm ci");
