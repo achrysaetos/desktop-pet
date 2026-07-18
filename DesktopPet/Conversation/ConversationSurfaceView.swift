@@ -106,11 +106,11 @@ struct ConversationSurfaceView: View {
                         }
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(
                     maxHeight: ConversationSurfaceMetrics.maximumReplyHeight,
                     alignment: .top
                 )
+                .fixedSize(horizontal: false, vertical: true)
         }
             .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)

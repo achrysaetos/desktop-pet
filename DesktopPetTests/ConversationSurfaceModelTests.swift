@@ -250,6 +250,14 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(scrollView.hasVerticalScroller)
         XCTAssertFalse(scrollView.hasHorizontalScroller)
         XCTAssertTrue(hasOverflow)
+
+        hostingView.frame.size.height = hostingView.fittingSize.height
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(
+            scrollView.contentView.bounds.height,
+            ConversationSurfaceMetrics.maximumReplyHeight,
+            "The native scroll viewport itself must be capped, not merely clipped by an outer frame."
+        )
     }
 
     func testShortReplyRetainsIntrinsicHeightWithoutIndicator() {
