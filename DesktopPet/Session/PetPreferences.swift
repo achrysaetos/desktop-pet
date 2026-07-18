@@ -8,7 +8,7 @@ struct PetPreferences: Codable, Equatable, Sendable {
     init(
         selectedFolderPath: String? = nil,
         threadID: String? = nil,
-        isCollapsed: Bool = false
+        isCollapsed: Bool = true
     ) {
         self.selectedFolderPath = selectedFolderPath
         self.threadID = threadID
@@ -38,7 +38,7 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
         PetPreferences(
             selectedFolderPath: defaults.string(forKey: Key.selectedFolderPath),
             threadID: defaults.string(forKey: Key.threadID),
-            isCollapsed: defaults.bool(forKey: Key.collapsed)
+            isCollapsed: (defaults.object(forKey: Key.collapsed) as? Bool) ?? true
         )
     }
 

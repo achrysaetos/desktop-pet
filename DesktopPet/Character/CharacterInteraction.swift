@@ -113,7 +113,7 @@ final class CharacterInteractionOverlay: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Desktop Pet character")
-        setAccessibilityHelp("Open the Desktop Pet panel")
+        setAccessibilityHelp("Chat with Desktop Pet")
     }
 
     @available(*, unavailable)
@@ -176,7 +176,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        delegate?.characterInteractionOverlayDidRequestOpenPanel(self)
+        delegate?.characterInteractionOverlayDidTogglePanel(self)
         return true
     }
 

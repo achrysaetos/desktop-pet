@@ -11,11 +11,23 @@ struct CharacterPanelPlacement: Equatable, Sendable {
     let side: CharacterPanelSide
 }
 
+enum CharacterConversationSide: Equatable, Sendable {
+    case above
+    case below
+}
+
+struct CharacterConversationPlacement: Equatable, Sendable {
+    let frame: NSRect
+    let side: CharacterConversationSide
+}
+
 enum CharacterPlacement {
     static let resetRightInset: CGFloat = 24
     static let resetTopInset: CGFloat = 48
-    static let panelSize = NSSize(width: 376, height: 640)
+    static let panelSize = NSSize(width: 420, height: 640)
     static let panelGap: CGFloat = 12
+    static let conversationGap: CGFloat = 10
+    static let conversationVisibleInset: CGFloat = 12
 
     static func normalizedPosition(
         for origin: NSPoint,
@@ -143,6 +155,55 @@ enum CharacterPlacement {
         )
         return CharacterPanelPlacement(
             frame: NSRect(origin: origin, size: panelSize),
+            side: side
+        )
+    }
+
+    static func conversationPlacement(
+        surfaceSize: NSSize,
+        characterFrame: NSRect,
+        visibleFrame: NSRect
+    ) -> CharacterConversationPlacement {
+        let usableFrame = visibleFrame.insetBy(
+            dx: conversationVisibleInset,
+            dy: conversationVisibleInset
+        )
+        let size = NSSize(
+            width: min(max(surfaceSize.width, 0), max(usableFrame.width, 0)),
+            height: min(max(surfaceSize.height, 0), max(usableFrame.height, 0))
+        )
+        let centeredX = characterFrame.midX - size.width / 2
+        let aboveOrigin = NSPoint(
+            x: centeredX,
+            y: characterFrame.maxY + conversationGap
+        )
+        let belowOrigin = NSPoint(
+            x: centeredX,
+            y: characterFrame.minY - conversationGap - size.height
+        )
+        let aboveFrame = NSRect(origin: aboveOrigin, size: size)
+        let belowFrame = NSRect(origin: belowOrigin, size: size)
+
+        let side: CharacterConversationSide
+        let proposedOrigin: NSPoint
+        if usableFrame.contains(aboveFrame) {
+            side = .above
+            proposedOrigin = aboveOrigin
+        } else if usableFrame.contains(belowFrame) {
+            side = .below
+            proposedOrigin = belowOrigin
+        } else {
+            let roomAbove = usableFrame.maxY - characterFrame.maxY - conversationGap
+            let roomBelow = characterFrame.minY - usableFrame.minY - conversationGap
+            side = roomAbove >= roomBelow ? .above : .below
+            proposedOrigin = side == .above ? aboveOrigin : belowOrigin
+        }
+
+        return CharacterConversationPlacement(
+            frame: NSRect(
+                origin: clampedOrigin(proposedOrigin, size: size, in: usableFrame),
+                size: size
+            ),
             side: side
         )
     }
