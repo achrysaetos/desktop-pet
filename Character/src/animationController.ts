@@ -189,8 +189,8 @@ export class AnimationController {
       return;
     }
 
-    const role = motionDefinition(id).role;
-    if (role === "persistent") {
+    const loop = motionDefinition(id).loop;
+    if (loop === "repeat") {
       this.persistentMotion = id;
     }
 
@@ -198,7 +198,7 @@ export class AnimationController {
       if (id === this.fade.targetId) {
         this.pendingRequest = null;
         if (
-          role === "oneShot" &&
+          loop === "once" &&
           this.oneShot?.action === this.fade.target
         ) {
           this.playbackGeneration += 1;
@@ -434,20 +434,20 @@ export class AnimationController {
       throw new Error(`Missing action for transition to ${id}`);
     }
 
-    const role = motionDefinition(id).role;
+    const loop = motionDefinition(id).loop;
     target
       .reset()
       .setLoop(
-        role === "persistent" ? LoopRepeat : LoopOnce,
-        role === "persistent" ? Number.POSITIVE_INFINITY : 1,
+        loop === "repeat" ? LoopRepeat : LoopOnce,
+        loop === "repeat" ? Number.POSITIVE_INFINITY : 1,
       )
       .setEffectiveTimeScale(1)
       .setEffectiveWeight(1);
-    target.clampWhenFinished = role === "oneShot";
+    target.clampWhenFinished = loop === "once";
     target.play();
     source.crossFadeTo(target, FADE_DURATION, false);
 
-    if (role === "persistent") {
+    if (loop === "repeat") {
       this.persistentMotion = id;
       this.oneShot = null;
     } else {
