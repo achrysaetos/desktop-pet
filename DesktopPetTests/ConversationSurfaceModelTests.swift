@@ -331,6 +331,42 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
     }
 
+    func testMessageAnimationStateIgnoresStreamedTextButTracksVisualChanges() {
+        let id = UUID()
+        var message = ConversationDisplayMessage(
+            id: id,
+            text: "Partial",
+            createdAt: Date(timeIntervalSinceReferenceDate: 9_700),
+            finalizedAt: nil,
+            opacity: 1
+        )
+        let initial = ConversationMessageAnimationState(messages: [message])
+
+        message.text = "Partial response with another streamed delta"
+        XCTAssertEqual(
+            ConversationMessageAnimationState(messages: [message]),
+            initial
+        )
+
+        message.opacity = 0.55
+        XCTAssertNotEqual(
+            ConversationMessageAnimationState(messages: [message]),
+            initial
+        )
+
+        let replacement = ConversationDisplayMessage(
+            id: UUID(),
+            text: message.text,
+            createdAt: message.createdAt,
+            finalizedAt: nil,
+            opacity: 1
+        )
+        XCTAssertNotEqual(
+            ConversationMessageAnimationState(messages: [replacement]),
+            initial
+        )
+    }
+
     private func presentation(
         health: PetPresentationHealth,
         turnID: String?,

@@ -5,6 +5,19 @@ enum ConversationSurfaceAnimation {
     static let messageTransitionDuration = 0.25
 }
 
+struct ConversationMessageAnimationState: Equatable {
+    private struct Entry: Equatable {
+        let id: UUID
+        let opacity: Double
+    }
+
+    private let entries: [Entry]
+
+    init(messages: [ConversationDisplayMessage]) {
+        entries = messages.map { Entry(id: $0.id, opacity: $0.opacity) }
+    }
+}
+
 enum ConversationSurfaceMetrics {
     static let maximumReplyHeight: CGFloat = 120
     static let overflowTolerance: CGFloat = 0.5
@@ -63,7 +76,7 @@ struct ConversationSurfaceView: View {
             reduceMotion
                 ? nil
                 : .linear(duration: ConversationSurfaceAnimation.messageTransitionDuration),
-            value: model.messages
+            value: ConversationMessageAnimationState(messages: model.messages)
         )
         .onChange(of: composerHeight) { _, _ in onContentSizeChange() }
         .onChange(of: model.messages) { _, _ in onContentSizeChange() }
