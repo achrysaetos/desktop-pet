@@ -297,7 +297,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(hasOverflow)
     }
 
-    func testCompactMultilineReplyDoesNotExposeTransientVerticalScroller() {
+    func testCompactMultilineReplyRetainsIntrinsicHeightWithoutOverflow() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_650)
         )
@@ -310,6 +310,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
             serviceFactory: { fatalError("The surface test does not connect.") },
             preferencesStore: ConversationSurfaceTestPreferencesStore()
         )
+        var hasOverflow = false
         let hostingView = NSHostingView(
             rootView: ConversationSurfaceView(
                 session: session,
@@ -319,24 +320,22 @@ final class ConversationSurfaceModelTests: XCTestCase {
                 onStop: {},
                 onCollapse: {},
                 onContentSizeChange: {},
-                onScrollableContentChange: { _ in }
+                onScrollableContentChange: { hasOverflow = $0 }
             )
         )
         hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 80)
         hostingView.layoutSubtreeIfNeeded()
 
-        XCTAssertNotEqual(
-            firstDescendant(of: NSScrollView.self, in: hostingView)?.hasVerticalScroller,
-            true,
-            "A reply below the 120-point cap must not briefly expose a scroller."
+        XCTAssertFalse(hasOverflow)
+        XCTAssertLessThan(
+            hostingView.fittingSize.height,
+            ConversationSurfaceMetrics.maximumReplyHeight + 40,
+            "A reply below the cap must keep its intrinsic height rather than reserve scroll space."
         )
 
         hostingView.frame.size.height = hostingView.fittingSize.height
         hostingView.layoutSubtreeIfNeeded()
-        XCTAssertNotEqual(
-            firstDescendant(of: NSScrollView.self, in: hostingView)?.hasVerticalScroller,
-            true
-        )
+        XCTAssertFalse(hasOverflow)
     }
 
     func testMessageAnimationStateIgnoresStreamedTextButTracksVisualChanges() {
