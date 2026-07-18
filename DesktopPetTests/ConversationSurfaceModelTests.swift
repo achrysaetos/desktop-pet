@@ -240,12 +240,14 @@ final class ConversationSurfaceModelTests: XCTestCase {
         hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 420)
         hostingView.layoutSubtreeIfNeeded()
 
-        let scrollView = firstDescendant(of: NSScrollView.self, in: hostingView)
+        guard let scrollView = firstDescendant(of: NSScrollView.self, in: hostingView) else {
+            return XCTFail("A long reply must use a native vertical scroller.")
+        }
 
         XCTAssertLessThanOrEqual(hostingView.fittingSize.height, 180)
-        XCTAssertNotNil(scrollView)
-        XCTAssertEqual(scrollView?.hasVerticalScroller, true)
-        XCTAssertEqual(scrollView?.hasHorizontalScroller, false)
+        XCTAssertTrue(scrollView.hasVerticalScroller)
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
+        XCTAssertLessThanOrEqual(scrollView.contentView.bounds.height, 120)
     }
 
     func testShortReplyRetainsIntrinsicHeightWithoutScroller() {
@@ -306,6 +308,7 @@ private final class ConversationSurfaceTestPreferencesStore:
     func save(_ preferences: PetPreferences) {}
 }
 
+@MainActor
 private func firstDescendant<View: NSView>(of type: View.Type, in root: NSView) -> View? {
     if let match = root as? View { return match }
     for subview in root.subviews {

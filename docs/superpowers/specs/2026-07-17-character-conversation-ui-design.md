@@ -75,9 +75,9 @@ The character renderer remains unaware of both surfaces.
 
 ### Window behavior
 
-`ConversationPanelController` owns one transparent, borderless native panel for the application lifetime. It hosts a SwiftUI `ConversationSurfaceView` and switches between noninteractive passive presentation and a key composing presentation.
+`ConversationPanelController` owns one transparent, borderless native panel for the application lifetime. It hosts a SwiftUI `ConversationSurfaceView` and switches between a nonactivating passive presentation and a key composing presentation.
 
-- Passive thoughts ignore mouse events and cannot block desktop interaction.
+- The tightly fitted passive panel accepts native reply-scrolling input within its visible bounds while remaining nonactivating; it does not create a large invisible click-blocking region.
 - Composing mode accepts keyboard and pointer input and focuses the editor immediately.
 - Resigning key status collapses the composer without clearing its draft.
 - Escape explicitly performs the same collapse.
@@ -99,10 +99,11 @@ The surface is centered above the character's head with a small gap and a restra
 
 ### Passive presentation
 
-Passive mode contains no controls and shows at most three display messages:
+Passive mode contains no composition or action controls and shows at most three display messages:
 
-- The newest item is closest to the character, uses the strongest opacity, and may occupy two lines.
-- Each older item moves upward, collapses to one line, and uses a lower opacity.
+- The newest item is closest to the character and uses the strongest opacity.
+- Each older item moves upward and uses a lower opacity.
+- A short reply keeps its intrinsic height; a long reply keeps its complete text in the bounded native vertical viewport.
 - Overflow removes the oldest item immediately.
 - Finalized items use a hybrid age-and-sequence lifetime. Initial tuning is a short full-opacity hold followed by a gradual fade, with removal by approximately 30 seconds.
 - Arrival of a newer item advances the visual age of existing items, so a busy period never produces a persistent stack.
@@ -122,11 +123,10 @@ Thoughts may contain:
 Thoughts never contain:
 
 - The user's prompt.
-- Independently projected commands, tool payloads, approval payloads, or diagnostics.
-- Unbounded error descriptions.
+- Independently projected commands, tool names or output, file paths, diffs, approval payloads, or diagnostics.
 - HTML or rendered Markdown.
 
-The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, or commands into interactive content. Reply text uses its intrinsic height when short. Longer text remains in a 120-point reply viewport with native vertical scrolling and automatic indicators, with no horizontal scroll or second content truncation. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
+The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, or commands into interactive content. It never separately projects operational payloads, although those strings may be present if the assistant's own reply includes them. Reply text uses its intrinsic height when short. Longer text remains in a 120-point reply viewport with native vertical scrolling and automatic indicators, with no horizontal scroll or second content truncation. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
 
 ### Active composer
 
@@ -283,7 +283,7 @@ The design uses native macOS materials and controls rather than custom approxima
 - Full drafts and responses are not copied into a persistent second store.
 - Window placement is a general screen-geometry policy, not a collection of avatar- or display-specific offsets.
 - Window observers, Combine subscriptions, and scheduled work are cancelled during disposal.
-- Passive windows ignore mouse input and cannot create invisible click-blocking regions.
+- Tightly fitted passive panels accept native reply-scrolling input within their visible bounds while remaining nonactivating, without creating a large invisible click-blocking region.
 - Auto-presented attention does not unexpectedly take focus from another application.
 - Renderer failure and WebView recovery cannot erase the native draft or prevent settings-panel access.
 
@@ -321,7 +321,7 @@ Approvals and structured requests need complete context, robust focus handling, 
 - A click activates the composer; a drag does not.
 - Right-click opens the settings panel.
 - Accessibility press activates conversation.
-- Passive mode ignores mouse events.
+- Passive mode remains nonactivating while its visible reply viewport accepts native scrolling input.
 - Active mode can become key and focuses the editor.
 - Escape and resigning key status collapse while preserving the draft.
 - Submit, steer, and Stop call the existing session operations correctly.

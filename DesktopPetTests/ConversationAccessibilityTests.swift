@@ -27,4 +27,35 @@ final class ConversationAccessibilityTests: XCTestCase {
         fading.opacity = 0.5
         XCTAssertTrue(tracker.newAnnouncements(in: [fading]).isEmpty)
     }
+
+    func testTrackerReturnsACompletedLongReplyVerbatim() {
+        var tracker = ConversationAccessibilityAnnouncementTracker()
+        let now = Date(timeIntervalSinceReferenceDate: 8_100)
+        let reply = String(repeating: "long reply ", count: 100)
+        let completed = ConversationDisplayMessage(
+            id: UUID(),
+            text: reply,
+            createdAt: now,
+            finalizedAt: now,
+            opacity: 1
+        )
+
+        XCTAssertEqual(tracker.newAnnouncements(in: [completed]), [reply])
+    }
+
+    func testSystemAnnouncementPrefixesAShortReply() {
+        XCTAssertEqual(
+            SystemConversationAccessibilityAnnouncementText.notification(for: "Reply complete."),
+            "Desktop Pet says: Reply complete."
+        )
+    }
+
+    func testSystemAnnouncementSummarizesAReplyBeyondBudget() {
+        XCTAssertEqual(
+            SystemConversationAccessibilityAnnouncementText.notification(
+                for: String(repeating: "long reply ", count: 100)
+            ),
+            "Desktop Pet completed a long reply."
+        )
+    }
 }

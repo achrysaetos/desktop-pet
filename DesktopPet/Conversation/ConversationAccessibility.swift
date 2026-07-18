@@ -21,6 +21,23 @@ struct ConversationAccessibilityAnnouncementTracker {
     }
 }
 
+enum SystemConversationAccessibilityAnnouncementText {
+    private static let maximumReplyUTF8Bytes = 512
+    private static let longReplyAnnouncement = "Desktop Pet completed a long reply."
+
+    static func notification(for reply: String) -> String {
+        let utf8 = reply.utf8
+        if let limit = utf8.index(
+            utf8.startIndex,
+            offsetBy: Self.maximumReplyUTF8Bytes,
+            limitedBy: utf8.endIndex
+        ), limit != utf8.endIndex {
+            return Self.longReplyAnnouncement
+        }
+        return "Desktop Pet says: \(reply)"
+    }
+}
+
 @MainActor
 final class SystemConversationAccessibilityAnnouncer: ConversationAccessibilityAnnouncing {
     func announce(_ message: String) {
@@ -28,7 +45,7 @@ final class SystemConversationAccessibilityAnnouncer: ConversationAccessibilityA
             element: NSApplication.shared,
             notification: .announcementRequested,
             userInfo: [
-                .announcement: "Desktop Pet says: \(message)",
+                .announcement: SystemConversationAccessibilityAnnouncementText.notification(for: message),
                 .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ]
         )

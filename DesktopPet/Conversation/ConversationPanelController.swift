@@ -538,7 +538,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         case .passive:
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
-            panel.ignoresMouseEvents = true
+            panel.ignoresMouseEvents = false
             refitAndPosition()
             panel.orderFrontRegardless()
         case .composing:
