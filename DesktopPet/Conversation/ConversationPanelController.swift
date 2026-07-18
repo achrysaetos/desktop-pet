@@ -51,6 +51,18 @@ enum ConversationPanelRefocusPolicy {
     }
 }
 
+enum ConversationPanelSubmissionPolicy {
+    static func shouldLeaveWaiting(
+        sendResult: Bool?,
+        hasDraft: Bool,
+        isSubmitting: Bool,
+        isTurnActive: Bool
+    ) -> Bool {
+        guard let sendResult, !isSubmitting else { return false }
+        return sendResult ? !isTurnActive : hasDraft
+    }
+}
+
 @MainActor
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
     static let preferredWidth: CGFloat = 300
@@ -71,8 +83,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var stopTask: Task<Void, Never>?
     private var waitingTaskID: String?
     private var composerFocusTaskID: String?
-    private var submissionCallReturned = false
+    private var submissionResult: Bool?
     private var submissionGeneration = 0
+    private var observedTaskID: String?
     private var disposed = false
 
     init(
@@ -83,6 +96,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         self.session = session
         self.accessibilityAnnouncer = accessibilityAnnouncer
         model = ConversationSurfaceModel()
+        observedTaskID = session.presentationState.taskID
         super.init()
 
         configurePanel()
@@ -123,7 +137,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     func collapse() {
         guard !disposed else { return }
         waitingTaskID = nil
-        submissionCallReturned = false
+        submissionResult = nil
         composerFocusTaskID = nil
         panelState.canFocusComposer = false
         panel.makeFirstResponder(nil)
@@ -197,6 +211,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             .throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
+                guard presentation.taskID == self.observedTaskID else { return }
                 if !presentation.pendingAttentionRequests.isEmpty {
                     self.collapse()
                 }
@@ -212,6 +227,11 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 if !presentation.pendingAttentionRequests.isEmpty {
                     self.collapse()
                 }
+                guard presentation.taskID != self.observedTaskID else { return }
+                self.observedTaskID = presentation.taskID
+                self.model.consume(presentation, responseText: { [weak session] in
+                    session?.responseText ?? ""
+                })
             }
             .store(in: &cancellables)
 
@@ -299,7 +319,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         model.beginWaiting()
         guard model.state == .waiting else { return }
         waitingTaskID = taskID
-        submissionCallReturned = false
+        submissionResult = nil
         submissionGeneration &+= 1
         let generation = submissionGeneration
         model.setStopAvailable(session.petOwnedTurnID != nil)
@@ -307,16 +327,17 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         refitAndPosition()
 
         submissionTask?.cancel()
-        submissionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await session.send()
+        let session = session
+        submissionTask = Task { @MainActor [weak self, session] in
+            let sendResult = await session.send()
             guard
                 !Task.isCancelled,
-                !disposed,
-                generation == submissionGeneration
+                let self,
+                !self.disposed,
+                generation == self.submissionGeneration
             else { return }
-            submissionCallReturned = true
-            reconcileWaitingState()
+            self.submissionResult = sendResult
+            self.reconcileWaitingState()
         }
     }
 
@@ -324,14 +345,19 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard !disposed, model.state == .waiting, model.isStopEnabled else { return }
         model.markStopSubmitted()
         stopTask?.cancel()
-        stopTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+        let session = session
+        stopTask = Task { @MainActor [weak self, session] in
             let submitted = await session.stop()
-            guard !Task.isCancelled, !disposed, model.state == .waiting else { return }
+            guard
+                !Task.isCancelled,
+                let self,
+                !self.disposed,
+                self.model.state == .waiting
+            else { return }
             if !submitted {
-                model.restoreStopAfterFailure()
+                self.model.restoreStopAfterFailure()
             }
-            reconcileWaitingState()
+            self.reconcileWaitingState()
         }
     }
 
@@ -347,12 +373,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         }
 
         model.setStopAvailable(session.petOwnedTurnID != nil)
-        guard submissionCallReturned, !session.isSubmittingInput else { return }
-        let hasRestoredDraft = session.lastError != nil
-            && !session.composerText
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .isEmpty
-        guard hasRestoredDraft || !session.isTurnActive else { return }
+        let hasDraft = !session.composerText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+        guard ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
+            sendResult: submissionResult,
+            hasDraft: hasDraft,
+            isSubmitting: session.isSubmittingInput,
+            isTurnActive: session.isTurnActive
+        ) else { return }
 
         let shouldRefocus = ConversationPanelRefocusPolicy.shouldRefocus(
             surfaceState: model.state,
@@ -364,7 +393,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         )
         let completedTaskID = waitingTaskID
         waitingTaskID = nil
-        submissionCallReturned = false
+        submissionResult = nil
 
         guard shouldRefocus, model.resumeFromWaiting() else {
             model.collapse()

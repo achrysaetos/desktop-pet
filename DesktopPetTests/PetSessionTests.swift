@@ -320,7 +320,7 @@ final class PetSessionTests: XCTestCase {
         await session.selectFolder(URL(fileURLWithPath: "/tmp", isDirectory: true))
         await session.resumeRecentThread(recent)
         await turnGate.open()
-        await submission.value
+        _ = await submission.value
 
         let starts = await service.startRequests
         let resumes = await service.resumeRequests
@@ -344,7 +344,7 @@ final class PetSessionTests: XCTestCase {
         defer { Task { await turnGate.open() } }
         await session.reconnect()
         await turnGate.open()
-        await submission.value
+        _ = await submission.value
 
         let starts = await service.startRequests
         let resumes = await service.resumeRequests
@@ -493,13 +493,27 @@ final class PetSessionTests: XCTestCase {
         session.selectModel("gpt-5.2-codex")
         session.composerText = "Retry me"
 
-        await session.send()
+        let accepted = await session.send()
 
+        XCTAssertFalse(accepted)
         XCTAssertEqual(session.composerText, "Retry me")
         XCTAssertEqual(session.pendingOverrides.model, "gpt-5.2-codex")
         XCTAssertEqual(session.effectiveModel, "gpt-5-codex")
         XCTAssertNil(session.petOwnedTurnID)
         XCTAssertFalse(session.isSubmittingInput)
+    }
+
+    func testSendGuardRejectionReturnsFalseAndPreservesDraft() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        session.composerText = "Keep this draft"
+
+        let accepted = await session.send()
+
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(session.composerText, "Keep this draft")
+        let requests = await service.turnRequests
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testReviewerOverrideIsDisabledWhenApprovalPolicyIsNever() async {
@@ -612,14 +626,14 @@ final class PetSessionTests: XCTestCase {
         let currentSubmission = Task { await session.send() }
         await secondTurnGate.waitUntilEntered()
         await firstTurnGate.open()
-        await staleSubmission.value
+        _ = await staleSubmission.value
 
         XCTAssertTrue(session.isSubmittingInput)
         XCTAssertNil(session.petOwnedTurnID)
         XCTAssertFalse(session.isTurnActive)
 
         await secondTurnGate.open()
-        await currentSubmission.value
+        _ = await currentSubmission.value
         XCTAssertFalse(session.isSubmittingInput)
         XCTAssertEqual(session.petOwnedTurnID, "turn-2")
         XCTAssertTrue(session.isTurnActive)
@@ -685,7 +699,7 @@ final class PetSessionTests: XCTestCase {
         session.composerText = "Duplicate"
         await session.send()
         await turnGate.open()
-        await first.value
+        _ = await first.value
 
         let requests = await service.turnRequests
         XCTAssertEqual(requests.count, 1)
@@ -699,8 +713,9 @@ final class PetSessionTests: XCTestCase {
         session.selectModel("gpt-5.2-codex")
         session.composerText = "Finish immediately"
 
-        await session.send()
+        let accepted = await session.send()
 
+        XCTAssertTrue(accepted)
         XCTAssertFalse(session.isTurnActive)
         XCTAssertNil(session.activeTurnID)
         XCTAssertNil(session.petOwnedTurnID)

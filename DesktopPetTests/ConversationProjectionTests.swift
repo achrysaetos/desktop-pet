@@ -166,6 +166,38 @@ final class ConversationProjectionTests: XCTestCase {
         )
     }
 
+    func testExpiredResponseIsPurgedAndCannotReappearWhenTimeMovesBackward() {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_575)
+
+        projection.consume(
+            state(taskID: "task", turnID: "a", revision: 1),
+            responseText: { "Response A." },
+            now: start
+        )
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 1, health: .ready, turnStatus: .completed),
+            responseText: { "" },
+            now: start.addingTimeInterval(1)
+        )
+        let supersededAt = start.addingTimeInterval(2)
+        projection.consume(
+            state(taskID: "task", turnID: "b", revision: 2),
+            responseText: { "Response B." },
+            now: supersededAt
+        )
+
+        XCTAssertEqual(
+            projection.visibleMessages(at: supersededAt.addingTimeInterval(30)).map(\.text),
+            ["Response B."]
+        )
+        XCTAssertEqual(
+            projection.visibleMessages(at: supersededAt.addingTimeInterval(10)).map(\.text),
+            ["Response B."]
+        )
+        XCTAssertNil(projection.nextTransition(after: supersededAt.addingTimeInterval(10)))
+    }
+
     func testStatusDoesNotEvictResponsesOrResetSupersessionTiming() {
         var projection = ConversationHistoryProjection()
         let start = Date(timeIntervalSinceReferenceDate: 2_600)

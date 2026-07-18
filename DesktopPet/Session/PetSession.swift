@@ -273,7 +273,8 @@ final class PetSession: ObservableObject {
         publishPresentationState()
     }
 
-    func send() async {
+    @discardableResult
+    func send() async -> Bool {
         guard
             connectionState == .connected,
             !isTurnActive,
@@ -281,10 +282,10 @@ final class PetSession: ObservableObject {
             !isSubmittingInput,
             let service,
             let threadID = threadInfo?.id
-        else { return }
+        else { return false }
 
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return false }
 
         let submissionGeneration = selectionGeneration
         let overrides = pendingOverrides
@@ -316,7 +317,7 @@ final class PetSession: ObservableObject {
             guard isCurrentSubmission(
                 generation: submissionGeneration,
                 threadID: threadID
-            ) else { return }
+            ) else { return true }
             if let model = overrides.model { effectiveModel = model }
             if let reviewer = overrides.approvalsReviewer { effectiveReviewer = reviewer }
             pendingOverrides = .inherited
@@ -332,11 +333,12 @@ final class PetSession: ObservableObject {
                     receive(event)
                 }
             }
+            return true
         } catch {
             guard isCurrentSubmission(
                 generation: submissionGeneration,
                 threadID: threadID
-            ) else { return }
+            ) else { return false }
             let observedProvisionalTurn = startingTurnID != nil
             let externalTurnID = provisionalActiveTurnID()
             petOwnedTurnID = nil
@@ -352,6 +354,7 @@ final class PetSession: ObservableObject {
             }
             restoreCapturedText(text)
             lastError = error.localizedDescription
+            return false
         }
     }
 

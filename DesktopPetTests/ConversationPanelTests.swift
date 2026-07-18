@@ -84,4 +84,281 @@ final class ConversationPanelTests: XCTestCase {
             )
         }
     }
+
+    func testRejectedSendWithDraftLeavesWaitingDespiteExternalTurn() {
+        XCTAssertTrue(
+            ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
+                sendResult: false,
+                hasDraft: true,
+                isSubmitting: false,
+                isTurnActive: true
+            )
+        )
+        XCTAssertFalse(
+            ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
+                sendResult: true,
+                hasDraft: false,
+                isSubmitting: false,
+                isTurnActive: true
+            )
+        )
+        XCTAssertTrue(
+            ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
+                sendResult: true,
+                hasDraft: false,
+                isSubmitting: false,
+                isTurnActive: false
+            )
+        )
+        XCTAssertFalse(
+            ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
+                sendResult: nil,
+                hasDraft: true,
+                isSubmitting: false,
+                isTurnActive: false
+            )
+        )
+    }
+
+    func testTaskReplacementClearsOldResponseAndStatusBeforeThrottledDelivery() async throws {
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["first-task", "second-task"]
+        )
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        await service.emit(
+            .agentDelta(
+                threadId: "first-task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "Private first-task response."
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "first-task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        session.receive(
+            .compatibilityError(
+                threadId: "first-task",
+                turnId: nil,
+                message: "First-task status"
+            )
+        )
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        XCTAssertTrue(panel.isVisible)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let firstTaskHeight = panel.frame.height
+
+        await session.newTask()
+
+        XCTAssertEqual(session.threadInfo?.id, "second-task")
+        panel.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(
+            panel.frame.height,
+            firstTaskHeight,
+            "The new task's one status bubble must immediately replace both old-content bubbles."
+        )
+    }
+
+    func testGatedSendDoesNotRetainDisposedConversationController() async throws {
+        let gate = ConversationPanelTestGate()
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            turnGate: gate
+        )
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Wait at the service gate"
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        var controller: ConversationPanelController? = ConversationPanelController(
+            session: session
+        )
+        weak let weakController = controller
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        controller?.activateFromCharacter()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(
+            firstDescendant(of: NSTextView.self, in: try XCTUnwrap(panel.contentView))
+        )
+        let returnEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+            )
+        )
+        textView.keyDown(with: returnEvent)
+        await gate.waitUntilEntered()
+        defer { Task { await gate.open() } }
+
+        controller?.dispose()
+        controller = nil
+
+        XCTAssertNil(
+            weakController,
+            "The controller must not be promoted across the service await."
+        )
+    }
+}
+
+@MainActor
+private func makeConversationPanelSession(
+    service: ConversationPanelTestService
+) -> PetSession {
+    PetSession(
+        serviceFactory: { service },
+        preferencesStore: ConversationPanelTestPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp")
+        )
+    )
+}
+
+@MainActor
+private func firstDescendant<View: NSView>(
+    of type: View.Type,
+    in root: NSView
+) -> View? {
+    if let match = root as? View { return match }
+    for subview in root.subviews {
+        if let match = firstDescendant(of: type, in: subview) { return match }
+    }
+    return nil
+}
+
+private actor ConversationPanelTestGate {
+    private var isOpen = false
+    private var entered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var openWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func wait() async {
+        entered = true
+        let waiters = entryWaiters
+        entryWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+        guard !isOpen else { return }
+        await withCheckedContinuation { openWaiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        let waiters = openWaiters
+        openWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+}
+
+private actor ConversationPanelTestService: CodexServing {
+    private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
+    private var startedThreadIDs: [String]
+    private let turnGate: ConversationPanelTestGate?
+
+    init(
+        startedThreadIDs: [String],
+        turnGate: ConversationPanelTestGate? = nil
+    ) {
+        self.startedThreadIDs = startedThreadIDs
+        self.turnGate = turnGate
+    }
+
+    func connect(
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void
+    ) async throws -> ConnectionInfo {
+        self.eventHandler = eventHandler
+        return ConnectionInfo(codexVersion: "test", codexHome: nil, userAgent: nil, warning: nil)
+    }
+
+    func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { [] }
+    func listModels() async throws -> [ModelOption] { [] }
+
+    func startThread(cwd: String) async throws -> ThreadInfo {
+        let id = startedThreadIDs.removeFirst()
+        return ThreadInfo(
+            id: id,
+            cwd: cwd,
+            runtimeStatus: .idle,
+            model: nil,
+            sandbox: nil,
+            approvalPolicy: nil
+        )
+    }
+
+    func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo {
+        try await startThread(cwd: cwd)
+    }
+
+    func unsubscribeThread(threadId: String) async throws {}
+
+    func startTurn(
+        threadId: String,
+        text: String,
+        overrides: TurnOverrides
+    ) async throws -> TurnInfo {
+        if let turnGate { await turnGate.wait() }
+        return TurnInfo(id: "turn")
+    }
+
+    func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {}
+    func interrupt(threadId: String, turnId: String) async throws {}
+    func respond(requestId: RPCID, result: JSONValue) async throws {}
+
+    func emit(_ event: CodexEvent) async {
+        await eventHandler?(event)
+    }
+
+    func disconnect() async {
+        eventHandler = nil
+    }
+}
+
+private final class ConversationPanelTestPreferencesStore:
+    PetPreferencesStoring,
+    @unchecked Sendable
+{
+    private var preferences: PetPreferences
+
+    init(preferences: PetPreferences) {
+        self.preferences = preferences
+    }
+
+    func load() -> PetPreferences { preferences }
+    func save(_ preferences: PetPreferences) { self.preferences = preferences }
 }

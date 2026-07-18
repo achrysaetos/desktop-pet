@@ -93,11 +93,11 @@ struct ConversationHistoryProjection {
         updateStatus(for: state, now: now)
     }
 
-    func visibleMessages(at now: Date) -> [ConversationDisplayMessage] {
-        messages.compactMap { stored -> ConversationDisplayMessage? in
+    mutating func visibleMessages(at now: Date) -> [ConversationDisplayMessage] {
+        purgeExpiredResponses(at: now)
+        return messages.compactMap { stored -> ConversationDisplayMessage? in
             guard let supersededAt = stored.supersededAt else { return stored }
             let age = max(0, now.timeIntervalSince(supersededAt))
-            guard age < Self.finalizedLifetime else { return nil }
 
             var visible = stored
             visible.opacity = 0.55
@@ -111,8 +111,9 @@ struct ConversationHistoryProjection {
         }
     }
 
-    func nextTransition(after now: Date) -> Date? {
-        messages.compactMap { message -> Date? in
+    mutating func nextTransition(after now: Date) -> Date? {
+        purgeExpiredResponses(at: now)
+        return messages.compactMap { message -> Date? in
             guard let supersededAt = message.supersededAt else { return nil }
             let age = max(0, now.timeIntervalSince(supersededAt))
             if age < Self.finalizedHoldDuration {
@@ -166,6 +167,13 @@ struct ConversationHistoryProjection {
     private mutating func trimToResponseLimit() {
         if messages.count > 2 {
             messages.removeFirst(messages.count - 2)
+        }
+    }
+
+    private mutating func purgeExpiredResponses(at now: Date) {
+        messages.removeAll { message in
+            guard let supersededAt = message.supersededAt else { return false }
+            return now.timeIntervalSince(supersededAt) >= Self.finalizedLifetime
         }
     }
 }
