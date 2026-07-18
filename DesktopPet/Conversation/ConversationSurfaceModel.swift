@@ -57,6 +57,7 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     func activate() {
+        guard state != .waiting else { return }
         state = .composing
     }
 

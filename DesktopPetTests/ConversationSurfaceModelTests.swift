@@ -24,6 +24,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
 
         model.activate()
         XCTAssertEqual(model.state, .composing)
+        model.activate()
+        XCTAssertEqual(model.state, .composing)
 
         model.collapse()
         XCTAssertEqual(model.state, .passive)
@@ -111,6 +113,27 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertTrue(model.resumeFromWaiting())
         XCTAssertEqual(model.state, .composing)
         XCTAssertFalse(model.resumeFromWaiting())
+    }
+
+    func testActivationWhileWaitingPreservesStopStateAndInterruptLatch() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        XCTAssertEqual(model.state, .composing)
+        model.beginWaiting()
+        model.setStopAvailable(true)
+
+        model.activate()
+
+        XCTAssertEqual(model.state, .waiting)
+        XCTAssertTrue(model.isStopEnabled)
+
+        model.markStopSubmitted()
+        model.activate()
+
+        XCTAssertEqual(model.state, .waiting)
+        XCTAssertFalse(model.isStopEnabled)
+        model.restoreStopAfterFailure()
+        XCTAssertTrue(model.isStopEnabled)
     }
 
     func testCollapseWhileWaitingSuppressesLaterResume() {
