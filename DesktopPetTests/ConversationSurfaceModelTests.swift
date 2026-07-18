@@ -33,16 +33,12 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.state, .passive)
     }
 
-    func testOnlySupersededPreviousResponseSchedulesAndDisposalCancelsTransition() {
+    func testDismissAndRestoreManageOneCancellableTransition() {
         let scheduler = TestConversationScheduler(
-            now: Date(timeIntervalSinceReferenceDate: 6_000)
+            now: Date(timeIntervalSinceReferenceDate: 9_100)
         )
         let model = ConversationSurfaceModel(scheduler: scheduler)
 
-        model.consume(
-            presentation(health: .working, turnID: "turn", responseRevision: 1),
-            responseText: { "A final thought." }
-        )
         model.consume(
             presentation(
                 health: .ready,
@@ -50,31 +46,15 @@ final class ConversationSurfaceModelTests: XCTestCase {
                 responseRevision: 1,
                 turnStatus: .completed
             ),
-            responseText: { "" }
+            responseText: { "Done." }
         )
+
+        model.dismissLatestReply()
+        XCTAssertEqual(scheduler.activeCount, 1)
+        model.restoreLatestReply()
         XCTAssertEqual(scheduler.activeCount, 0)
-
-        model.consume(
-            presentation(health: .working, turnID: "next-turn", responseRevision: 2),
-            responseText: { "A newer thought." }
-        )
-        XCTAssertEqual(scheduler.activeCount, 1)
-
-        model.consume(
-            presentation(
-                health: .needsApproval,
-                turnID: "next-turn",
-                responseRevision: 2
-            ),
-            responseText: { "" }
-        )
-        XCTAssertEqual(model.liveStatus?.text, "Approval needed — open Settings.")
-        XCTAssertEqual(scheduler.activeCount, 1)
         XCTAssertEqual(scheduler.cancelCount, 1)
-
-        model.dispose()
-        XCTAssertEqual(scheduler.activeCount, 0)
-        XCTAssertEqual(scheduler.cancelCount, 2)
+        XCTAssertEqual(model.messages.first?.opacity, 1)
     }
 
     func testTerminalFirstResponseDoesNotScheduleExpiration() {
@@ -167,7 +147,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.isStopEnabled)
     }
 
-    func testLiveStatusTemporarilyShowsOnlyLatestStoredResponse() {
+    func testLiveStatusTemporarilyOccupiesTheSingleMessageSlot() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_000)
         )
@@ -182,35 +162,18 @@ final class ConversationSurfaceModelTests: XCTestCase {
             responseText: { "" }
         )
         model.consume(
-            presentation(health: .working, turnID: "b", responseRevision: 2),
-            responseText: { "Response B." }
-        )
-        XCTAssertEqual(model.messages.map(\.text), ["Response A.", "Response B."])
-
-        var bubbleCountsWhenStatusPublishes: [Int] = []
-        let statusObservation = model.$liveStatus
-            .dropFirst()
-            .sink { status in
-                bubbleCountsWhenStatusPublishes.append(
-                    model.messages.count + (status == nil ? 0 : 1)
-                )
-            }
-
-        model.consume(
-            presentation(health: .needsApproval, turnID: "b", responseRevision: 2),
+            presentation(health: .needsApproval, turnID: nil, responseRevision: 1),
             responseText: { "" }
         )
-        XCTAssertEqual(model.messages.map(\.text), ["Response B."])
+        XCTAssertTrue(model.messages.isEmpty)
         XCTAssertEqual(model.liveStatus?.text, "Approval needed — open Settings.")
 
         model.consume(
-            presentation(health: .ready, turnID: nil, responseRevision: 2, turnStatus: .completed),
+            presentation(health: .ready, turnID: nil, responseRevision: 1, turnStatus: .completed),
             responseText: { "" }
         )
-        XCTAssertEqual(model.messages.map(\.text), ["Response A.", "Response B."])
+        XCTAssertEqual(model.messages.map(\.text), ["Response A."])
         XCTAssertNil(model.liveStatus)
-        XCTAssertTrue(bubbleCountsWhenStatusPublishes.allSatisfy { $0 <= 2 })
-        withExtendedLifetime(statusObservation) {}
     }
 
     func testLongReplyUsesACompactBoundedSurfaceHeight() {

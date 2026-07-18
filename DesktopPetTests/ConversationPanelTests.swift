@@ -251,7 +251,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertNotEqual(controller.surfaceSnapshot.state, .waiting)
     }
 
-    func testTaskReplacementClearsOldResponseAndStatusBeforeThrottledDelivery() async throws {
+    func testTaskReplacementUsesASingleStatusSlotBeforeThrottledDelivery() async throws {
         let service = ConversationPanelTestService(
             startedThreadIDs: ["first-task", "second-task"]
         )
@@ -302,10 +302,11 @@ final class ConversationPanelTests: XCTestCase {
 
         XCTAssertEqual(session.threadInfo?.id, "second-task")
         panel.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertLessThan(
+        XCTAssertEqual(
             panel.frame.height,
             firstTaskHeight,
-            "The new task's one status bubble must immediately replace both old-content bubbles."
+            accuracy: 0.5,
+            "Task replacement must preserve the one-status-slot height without retaining an old reply."
         )
     }
 

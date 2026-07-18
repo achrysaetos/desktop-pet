@@ -58,7 +58,18 @@ final class ConversationSurfaceModel: ObservableObject {
 
     func activate() {
         guard state != .waiting else { return }
+        restoreLatestReply()
         state = .composing
+    }
+
+    func dismissLatestReply() {
+        guard projection.requestLatestDismissal(at: scheduler.now) else { return }
+        refresh()
+    }
+
+    func restoreLatestReply() {
+        guard projection.cancelLatestDismissal() else { return }
+        refresh()
     }
 
     func beginWaiting() {
@@ -113,7 +124,7 @@ final class ConversationSurfaceModel: ObservableObject {
         let visibleMessages = projection.visibleMessages(at: scheduler.now)
         let refreshedStatus = projection.liveStatus
         if refreshedStatus != nil {
-            messages = Array(visibleMessages.suffix(1))
+            messages = []
             liveStatus = refreshedStatus
         } else {
             liveStatus = nil
