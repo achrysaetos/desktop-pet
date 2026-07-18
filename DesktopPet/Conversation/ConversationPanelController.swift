@@ -75,6 +75,7 @@ enum ConversationPanelActivationPolicy {
 struct ConversationPanelSurfaceSnapshot: Equatable {
     let state: ConversationSurfaceState
     let isStopEnabled: Bool
+    let latestReplyIsDismissing: Bool
 }
 
 @MainActor
@@ -126,7 +127,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     var surfaceSnapshot: ConversationPanelSurfaceSnapshot {
         ConversationPanelSurfaceSnapshot(
             state: model.state,
-            isStopEnabled: model.isStopEnabled
+            isStopEnabled: model.isStopEnabled,
+            latestReplyIsDismissing: model.messages.last?.dismissedAt != nil
         )
     }
 
@@ -160,15 +162,27 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     func collapse() {
         guard !disposed else { return }
+        collapseSurface(resignKey: true)
+    }
+
+    private func collapseSurface(resignKey: Bool) {
         waitingTaskID = nil
         submissionResult = nil
         composerFocusTaskID = nil
         panelState.canFocusComposer = false
+        model.collapse()
         panel.makeFirstResponder(nil)
-        if panel.isKeyWindow {
+        if resignKey, panel.isKeyWindow {
             panel.resignKey()
         }
-        model.collapse()
+        updatePanelPresentation()
+    }
+
+    private func collapseFromFocusLoss() {
+        guard !disposed, model.state == .composing || model.state == .waiting else { return }
+        collapseSurface(resignKey: false)
+        guard !session.keepsLatestReplyVisible else { return }
+        model.dismissLatestReply()
         updatePanelPresentation()
     }
 
@@ -278,6 +292,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             }
             .store(in: &cancellables)
 
+        session.$keepsLatestReplyVisible
+            .sink { [weak self] keepsLatestReplyVisible in
+                guard let self, !self.disposed, keepsLatestReplyVisible else { return }
+                self.model.restoreLatestReply()
+                self.updatePanelPresentation()
+            }
+            .store(in: &cancellables)
+
         model.$state
             .combineLatest(model.$messages)
             .sink { [weak self] _, messages in
@@ -310,21 +332,13 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             object: panel
         )
         .sink { [weak self] _ in
-            guard
-                self?.model.state == .composing
-                    || self?.model.state == .waiting
-            else { return }
-            self?.collapse()
+            self?.collapseFromFocusLoss()
         }
         .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
             .sink { [weak self] _ in
-                guard
-                    self?.model.state == .composing
-                        || self?.model.state == .waiting
-                else { return }
-                self?.collapse()
+                self?.collapseFromFocusLoss()
             }
             .store(in: &cancellables)
 

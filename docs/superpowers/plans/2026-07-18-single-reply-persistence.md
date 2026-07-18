@@ -33,7 +33,7 @@
 - Consumes: `PetPresentationState`, `ConversationScheduling`, and the existing stable response-revision stream.
 - Produces: `ConversationHistoryProjection.requestLatestDismissal(at:) -> Bool`, `cancelLatestDismissal() -> Bool`, `ConversationSurfaceModel.dismissLatestReply()`, and `restoreLatestReply()`.
 
-- [ ] **Step 1: Replace two-response expectations with failing one-response and fade tests**
+- [x] **Step 1: Replace two-response expectations with failing one-response and fade tests**
 
 In `ConversationProjectionTests`, remove the supersession/previous-response aging tests and add these behavioral tests:
 
@@ -190,7 +190,7 @@ func testExpiredDismissedReplyCannotReappearWhenTimeMovesBackward() {
 }
 ```
 
-- [ ] **Step 2: Run focused tests and verify RED**
+- [x] **Step 2: Run focused tests and verify RED**
 
 Run:
 
@@ -202,7 +202,7 @@ xcodebuild test -project DesktopPet.xcodeproj -scheme DesktopPet -destination 'p
 
 Expected: FAIL because the projection still retains two replies and the dismissal APIs do not exist.
 
-- [ ] **Step 3: Implement one retained reply and projection-owned dismissal**
+- [x] **Step 3: Implement one retained reply and projection-owned dismissal**
 
 In `ConversationProjection.swift`, replace supersession metadata with dismissal metadata and remove the hold/previous-response logic:
 
@@ -267,13 +267,13 @@ func restoreLatestReply() {
 
 Have `activate()` call `restoreLatestReply()` before entering `.composing`. In `refresh()`, set `messages = []` while `projection.liveStatus` is non-nil; otherwise publish the projection's single visible response.
 
-- [ ] **Step 4: Run focused tests and verify GREEN**
+- [x] **Step 4: Run focused tests and verify GREEN**
 
 Run the Step 2 command again.
 
 Expected: all projection and surface-model tests pass; no test expects more than one retained response.
 
-- [ ] **Step 5: Commit Task 1**
+- [x] **Step 5: Commit Task 1**
 
 ```bash
 git add DesktopPet/Conversation/ConversationProjection.swift \
@@ -299,7 +299,7 @@ git commit -m "feat: retain one dismissible reply"
 - Consumes: existing `PetPreferencesStoring`, `UserDefaultsPetPreferencesStore`, and `PetRootView` session observation.
 - Produces: `PetPreferences.keepsLatestReplyVisible`, `PetSession.keepsLatestReplyVisible`, and `PetSession.setKeepsLatestReplyVisible(_:)`.
 
-- [ ] **Step 1: Add failing preference and session tests**
+- [x] **Step 1: Add failing preference and session tests**
 
 Extend `PetPreferencesTests`:
 
@@ -352,7 +352,7 @@ func testLatestReplyPersistenceBindingReflectsAndUpdatesSession() {
 }
 ```
 
-- [ ] **Step 2: Run preference tests and verify RED**
+- [x] **Step 2: Run preference tests and verify RED**
 
 Run:
 
@@ -365,7 +365,7 @@ xcodebuild test -project DesktopPet.xcodeproj -scheme DesktopPet -destination 'p
 
 Expected: FAIL because the preference and session API do not exist.
 
-- [ ] **Step 3: Add the persisted setting and native toggle**
+- [x] **Step 3: Add the persisted setting and native toggle**
 
 Add `keepsLatestReplyVisible: Bool = true` to `PetPreferences` and its initializer. In `UserDefaultsPetPreferencesStore`, add key `pet.keepsLatestReplyVisible`, load it with `(defaults.object(forKey:) as? Bool) ?? true`, and save it with `defaults.set`.
 
@@ -407,7 +407,7 @@ var latestReplyPersistenceSelection: Binding<Bool> {
 }
 ```
 
-- [ ] **Step 4: Run focused tests and verify GREEN**
+- [x] **Step 4: Run focused tests and verify GREEN**
 
 Run the Step 2 command and then build the app:
 
@@ -417,7 +417,7 @@ xcodebuild build -project DesktopPet.xcodeproj -scheme DesktopPet -destination '
 
 Expected: preference tests pass and the Settings toggle compiles.
 
-- [ ] **Step 5: Commit Task 2**
+- [x] **Step 5: Commit Task 2**
 
 ```bash
 git add DesktopPet/Session/PetPreferences.swift DesktopPet/Session/PetSession.swift \
@@ -441,7 +441,7 @@ git commit -m "feat: add latest reply persistence setting"
 - Consumes: `PetSession.keepsLatestReplyVisible`, `ConversationSurfaceModel.dismissLatestReply()`, `restoreLatestReply()`, and existing AppKit focus-loss notifications.
 - Produces: focus-loss-only dismissal wiring and `ConversationPanelSurfaceSnapshot.latestReplyIsDismissing` for deterministic integration tests.
 
-- [ ] **Step 1: Add failing controller integration tests**
+- [x] **Step 1: Add failing controller integration tests**
 
 Extend `ConversationPanelSurfaceSnapshot` expectations and add tests that:
 
@@ -599,7 +599,7 @@ func testEnablingPersistenceCancelsDismissal() async throws {
 }
 ```
 
-- [ ] **Step 2: Run controller tests and verify RED**
+- [x] **Step 2: Run controller tests and verify RED**
 
 Run:
 
@@ -610,7 +610,7 @@ xcodebuild test -project DesktopPet.xcodeproj -scheme DesktopPet -destination 'p
 
 Expected: FAIL because the snapshot and focus-loss dismissal wiring do not exist.
 
-- [ ] **Step 3: Implement focus-loss-only controller wiring**
+- [x] **Step 3: Implement focus-loss-only controller wiring**
 
 Extend the snapshot without exposing reply text:
 
@@ -642,7 +642,7 @@ Observe `session.$keepsLatestReplyVisible`; when it becomes `true`, call `model.
 
 Update `makeConversationPanelSession` to accept `keepsLatestReplyVisible: Bool = true` and pass it into `PetPreferences`.
 
-- [ ] **Step 4: Run focused conversation and preference tests**
+- [x] **Step 4: Run focused conversation and preference tests**
 
 Run:
 
@@ -656,7 +656,7 @@ xcodebuild test -project DesktopPet.xcodeproj -scheme DesktopPet -destination 'p
 
 Expected: all selected tests pass with no unexpected warnings or failures.
 
-- [ ] **Step 5: Update the existing conversation design documentation**
+- [x] **Step 5: Update the existing conversation design documentation**
 
 Amend the two earlier conversation specs so they no longer claim two retained replies or supersession-only fading. Point their retention sections to `2026-07-18-single-reply-persistence-design.md` and summarize the current contract:
 
@@ -669,7 +669,7 @@ the persisted setting is disabled, a completed reply begins an immediate linear
 
 Mark all checkboxes in this implementation plan complete after the corresponding evidence exists.
 
-- [ ] **Step 6: Run full verification**
+- [x] **Step 6: Run full verification**
 
 Run:
 
@@ -682,7 +682,7 @@ git status --short --branch
 
 Expected: all macOS and Character tests pass, typecheck/build/embedded freshness pass, diff check prints nothing, and only the intended documentation/plan files remain for the final commit.
 
-- [ ] **Step 7: Commit Task 3**
+- [x] **Step 7: Commit Task 3**
 
 ```bash
 git add DesktopPet/Conversation/ConversationPanelController.swift \
@@ -693,6 +693,6 @@ git add DesktopPet/Conversation/ConversationPanelController.swift \
 git commit -m "feat: fade completed reply after focus loss"
 ```
 
-- [ ] **Step 8: Review the final range**
+- [x] **Step 8: Review the final range**
 
 Review from design commit `56a79eb` through `HEAD` for specification compliance first, then code quality. Reject controller timers, response persistence, duplicate preference state, fade-clock resets, late callback resurrection, or any path that dismisses active Thinking/Working content.

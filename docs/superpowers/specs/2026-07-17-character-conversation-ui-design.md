@@ -6,7 +6,7 @@
 
 ## Summary
 
-Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, click-through display of the latest two assistant replies plus one replaceable status, except that an overflowing long reply accepts native scrolling; only a superseded previous reply fades. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
+Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, click-through display of one assistant reply or one replaceable live status, except that an overflowing long reply accepts native scrolling. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
 
 The design keeps `PetSession` authoritative for drafts, responses, pending requests, and Codex operations. It does not create another chat or networking layer, modify the VRM renderer, or move security-sensitive actions into the floating thought surface.
 
@@ -99,17 +99,16 @@ The surface is centered above the character's head with a small gap and a restra
 
 ### Passive presentation
 
-Passive mode contains no composition or action controls and shows at most two assistant replies plus one replaceable status:
+Passive mode contains no composition or action controls and shows one assistant reply or one replaceable live status:
 
-- The newest item is closest to the character and uses the strongest opacity.
-- Each older item moves upward and uses a lower opacity.
+- The current item is closest to the character.
 - A short reply keeps its intrinsic height; a long reply keeps its complete text in the bounded native vertical viewport.
-- A third reply removes the oldest reply immediately.
-- The latest reply persists until it is superseded or the task is replaced. Only the superseded previous reply holds briefly, then fades over the existing timing and is removed at approximately 30 seconds.
-- Arrival of a newer reply supersedes the previous reply, so the display never grows beyond two replies.
+- A new reply immediately replaces the previously retained reply.
 - When a task replacement or status change leaves no useful content, the entire panel orders out and leaves only the character visible.
 
-Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the latest reply and does not itself begin expiration; a later reply must supersede it before its fade lifetime begins.
+Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the latest reply but does not itself begin expiration.
+
+Reply retention and dismissal follow [Single Reply Persistence](2026-07-18-single-reply-persistence-design.md). The passive surface retains one assistant reply. Live status temporarily occupies that slot without deleting the reply. The latest reply persists by default; when the persisted setting is disabled, a completed reply begins an immediate linear 30-second fade after genuine conversation focus loss. Reopening cancels the fade.
 
 Live statuses such as "Thinking..." are replaceable state, not historical messages. They disappear or change when the underlying state changes. Attention remains authoritative in the settings panel, so a fading "Approval needed" thought cannot hide an unresolved request.
 
@@ -150,9 +149,9 @@ Click Through intentionally makes all direct character interaction unavailable. 
 `ConversationSurfaceModel` is a main-actor observable presentation model. It owns only:
 
 - `hidden`, `passive`, `composing`, or `waiting` surface state.
-- At most two reply display-message values plus one replaceable live status.
+- At most one reply display-message value plus one replaceable live status.
 - The identity of the current streaming item.
-- Expiration scheduling metadata for superseded replies.
+- Dismissal scheduling metadata for the retained reply.
 
 `PetSession` remains the single source of truth for:
 
@@ -165,7 +164,7 @@ Click Through intentionally makes all direct character interaction unavailable. 
 
 The model observes presentation-neutral session changes and projects only the content allowed by the display policy. It does not issue Codex requests directly; user intents call the existing `PetSession.send`, `steer`, and `stop` operations.
 
-One bounded expiration scheduler wakes for the next required transition instead of creating a timer for every bubble. Scheduled work is cancelled when the controller is disposed. Streaming projection is rate-limited, and disposal removes all observations and window references.
+One bounded projection-owned scheduler wakes for the next required dismissal transition instead of creating a controller timer. Scheduled work is cancelled when the model is disposed. Streaming projection is rate-limited, and disposal removes all observations and window references.
 
 Conceptual state flow:
 
@@ -288,7 +287,7 @@ The design uses native macOS materials and controls rather than custom approxima
 - Auto-presented attention does not unexpectedly take focus from another application.
 - Renderer failure and WebView recovery cannot erase the native draft or prevent settings-panel access.
 
-The floating surface can contain complete assistant text that may itself be sensitive. Its bounded vertical viewport and non-persistence do not provide screen-sharing privacy, and the latest reply remains visible until superseded or task replacement. Verbatim display therefore increases the screen-sharing trade-off compared with an excerpt; a separate privacy mode would require an explicit product decision and is outside this scope.
+The floating surface can contain complete assistant text that may itself be sensitive. Its bounded vertical viewport and non-persistence do not provide screen-sharing privacy. The latest reply persists by default until replacement or task replacement; the optional focus-loss fade reduces, but does not eliminate, this exposure. Verbatim display therefore increases the screen-sharing trade-off compared with an excerpt; a separate privacy mode would require an explicit product decision and is outside this scope.
 
 ## Rejected Alternatives
 
@@ -310,9 +309,9 @@ Approvals and structured requests need complete context, robust focus handling, 
 
 - User prompts and independently projected operational payloads are excluded; verbatim assistant replies may themselves contain tools, paths, or diagnostic-like strings.
 - Streaming revisions coalesce into one stable display item.
-- Finalization does not start expiration or duplicate the response; supersession starts expiration for the previous reply.
-- Reply count never exceeds two, with one replaceable live status.
-- Only superseded previous replies use the existing sequence-and-age dimming and removal.
+- Finalization does not start expiration or duplicate the response; qualified focus loss may dismiss a completed reply when persistence is disabled.
+- Reply count never exceeds one, with one replaceable live status.
+- Dismissal is idempotent, linear over 30 seconds, and cancellable by reopening or enabling persistence.
 - Live statuses replace rather than accumulate.
 - Scheduler cancellation prevents post-disposal changes.
 - Draft content is never owned or cleared by the presentation model.
@@ -361,7 +360,7 @@ Approvals and structured requests need complete context, robust focus handling, 
 - A normal character click produces a focused composer above the character without opening the settings panel.
 - Sending collapses the composer and produces one bounded thinking/response thought.
 - Escape and click-away preserve the draft.
-- Passive thoughts show verbatim assistant replies and allowlisted statuses, contain two replies plus one replaceable status, and fade only superseded previous replies. Replies use intrinsic height up to a fixed 120-point vertical viewport; measured overflow enables wheel and trackpad scrolling without a visible indicator.
+- Passive thoughts show verbatim assistant replies and allowlisted statuses in one shared slot. A completed reply persists by default or, when persistence is disabled, fades for 30 seconds after genuine focus loss; reopening cancels the fade. Replies use intrinsic height up to a fixed 120-point vertical viewport; measured overflow enables wheel and trackpad scrolling without a visible indicator.
 - User prompts and independently projected operational payloads never appear in passive thoughts; verbatim replies may contain such strings.
 - Right-click opens the reorganized settings panel.
 - Approvals and structured questions open the complete native attention UI automatically without stealing application focus.

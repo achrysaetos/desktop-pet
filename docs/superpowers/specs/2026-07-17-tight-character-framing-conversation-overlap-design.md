@@ -39,7 +39,7 @@ Submitting immediately replaces the composer with a `Thinking…` row and a Stop
 
 The panel does not collapse merely because a send starts. It stays interactive during waiting. Composer focus is restored after completion only while the same task is still selected, the panel remains key, no attention is pending, and the controller has not been disposed. Outside interaction, app deactivation, Settings presentation, required attention, task replacement, and disposal all suppress delayed refocus.
 
-Conversation history stores at most two response entries. The newest response remains visible. A response that is superseded holds for eight seconds, then fades for 22 seconds and is removed 30 seconds after supersession. Live status is separate transient content: it never consumes, expires, or evicts response history.
+Reply retention and dismissal follow [Single Reply Persistence](2026-07-18-single-reply-persistence-design.md). The passive surface retains one assistant reply. Live status temporarily occupies that slot without deleting the reply. The latest reply persists by default; when the persisted setting is disabled, a completed reply begins an immediate linear 30-second fade after genuine conversation focus loss. Reopening cancels the fade.
 
 Character clicks keep their assigned entry points: left opens chat and right opens Settings. Repeated clicks may reopen or refocus the appropriate surface; they are not character-click toggles.
 
@@ -61,6 +61,6 @@ Tests will establish the behavior before implementation:
 
 1. Camera framing with default parameters uses a margin of exactly `1.0`.
 2. Conversation placement at the default/reset medium character position selects `above` and uses an 18% overlap.
-3. Composer shortcut, height, waiting/Stop, conditional-refocus, and two-response supersession tests cover the interaction lifecycle.
+3. Composer shortcut, height, waiting/Stop, conditional-refocus, single-reply retention, and focus-loss dismissal tests cover the interaction lifecycle.
 4. An ordinary Settings panel collapses and persists state on key loss or application deactivation; required attention keeps it open, without retaining the controller through notification observers.
 5. Character TypeScript tests and the relevant Swift placement and panel tests pass, followed by the repository's full verification commands.

@@ -251,6 +251,104 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertNotEqual(controller.surfaceSnapshot.state, .waiting)
     }
 
+    func testCompletedReplyBeginsDismissalOnFocusLossOnlyWhenPersistenceIsOff() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(
+            service: service,
+            keepsLatestReplyVisible: false
+        )
+        await session.connect()
+        session.composerText = "Start"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        await service.emit(.agentDelta(
+            threadId: "task",
+            turnId: "turn",
+            itemId: "message",
+            delta: "Completed reply."
+        ))
+        await service.emit(.turnCompleted(
+            threadId: "task",
+            turnId: "turn",
+            status: .completed,
+            message: nil
+        ))
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        controller.activateFromCharacter()
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: panel
+        )
+
+        XCTAssertTrue(controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testPersistenceOnPreventsFocusLossDismissal() async throws {
+        let fixture = try await makeReplyFixture(keepsLatestReplyVisible: true)
+        defer { fixture.controller.dispose() }
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testStreamingReplyDoesNotDismissOnFocusLoss() async throws {
+        let fixture = try await makeReplyFixture(
+            keepsLatestReplyVisible: false,
+            complete: false
+        )
+        defer { fixture.controller.dispose() }
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testExplicitCollapseDoesNotDismissCompletedReply() async throws {
+        let fixture = try await makeReplyFixture(keepsLatestReplyVisible: false)
+        defer { fixture.controller.dispose() }
+        fixture.controller.collapse()
+        XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testReopeningConversationCancelsDismissal() async throws {
+        let fixture = try await makeReplyFixture(keepsLatestReplyVisible: false)
+        defer { fixture.controller.dispose() }
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+        fixture.controller.activateFromCharacter()
+        XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testEnablingPersistenceCancelsDismissal() async throws {
+        let fixture = try await makeReplyFixture(keepsLatestReplyVisible: false)
+        defer { fixture.controller.dispose() }
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+        fixture.session.setKeepsLatestReplyVisible(true)
+        XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
     func testTaskReplacementUsesASingleStatusSlotBeforeThrottledDelivery() async throws {
         let service = ConversationPanelTestService(
             startedThreadIDs: ["first-task", "second-task"]
@@ -616,16 +714,66 @@ final class ConversationPanelTests: XCTestCase {
             "The controller must not be promoted across the service await."
         )
     }
+
+    private func makeReplyFixture(
+        keepsLatestReplyVisible: Bool,
+        complete: Bool = true
+    ) async throws -> (
+        session: PetSession,
+        controller: ConversationPanelController,
+        panel: ConversationPanel
+    ) {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(
+            service: service,
+            keepsLatestReplyVisible: keepsLatestReplyVisible
+        )
+        await session.connect()
+        session.composerText = "Start"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        await service.emit(.agentDelta(
+            threadId: "task",
+            turnId: "turn",
+            itemId: "message",
+            delta: "Reply."
+        ))
+        if complete {
+            await service.emit(.turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            ))
+        }
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        controller.activateFromCharacter()
+        return (session, controller, panel)
+    }
 }
 
 @MainActor
 private func makeConversationPanelSession(
-    service: ConversationPanelTestService
+    service: ConversationPanelTestService,
+    keepsLatestReplyVisible: Bool = true
 ) -> PetSession {
     PetSession(
         serviceFactory: { service },
         preferencesStore: ConversationPanelTestPreferencesStore(
-            preferences: PetPreferences(selectedFolderPath: "/tmp")
+            preferences: PetPreferences(
+                selectedFolderPath: "/tmp",
+                keepsLatestReplyVisible: keepsLatestReplyVisible
+            )
         )
     )
 }
