@@ -120,6 +120,39 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
+    func testActivationRestoresWaitingOnlyForCurrentPetOwnedTurn() {
+        XCTAssertTrue(
+            ConversationPanelActivationPolicy.shouldRestoreWaiting(
+                hasCurrentTask: true,
+                petOwnedTurnID: "pet-turn"
+            )
+        )
+        XCTAssertFalse(
+            ConversationPanelActivationPolicy.shouldRestoreWaiting(
+                hasCurrentTask: true,
+                petOwnedTurnID: nil
+            ),
+            "An external active turn must not show a stoppable waiting surface."
+        )
+        XCTAssertFalse(
+            ConversationPanelActivationPolicy.shouldRestoreWaiting(
+                hasCurrentTask: false,
+                petOwnedTurnID: "pet-turn"
+            )
+        )
+    }
+
+    func testRestoredPetOwnedTurnLeavesWaitingWhenItCompletes() {
+        XCTAssertTrue(
+            ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
+                sendResult: true,
+                hasDraft: false,
+                isSubmitting: false,
+                isTurnActive: false
+            )
+        )
+    }
+
     func testTaskReplacementClearsOldResponseAndStatusBeforeThrottledDelivery() async throws {
         let service = ConversationPanelTestService(
             startedThreadIDs: ["first-task", "second-task"]

@@ -63,6 +63,15 @@ enum ConversationPanelSubmissionPolicy {
     }
 }
 
+enum ConversationPanelActivationPolicy {
+    static func shouldRestoreWaiting(
+        hasCurrentTask: Bool,
+        petOwnedTurnID: String?
+    ) -> Bool {
+        hasCurrentTask && petOwnedTurnID != nil
+    }
+}
+
 @MainActor
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
     static let preferredWidth: CGFloat = 300
@@ -85,6 +94,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var composerFocusTaskID: String?
     private var submissionResult: Bool?
     private var submissionGeneration = 0
+    private var submittedInterrupt: (taskID: String, turnID: String)?
     private var observedTaskID: String?
     private var disposed = false
 
@@ -114,6 +124,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         let requestedTaskID = session.threadInfo?.id
         panelState.canFocusComposer = false
         model.activate()
+        restoreOwnedWaitingIfNeeded()
         updatePanelPresentation()
         NSApplication.shared.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -163,6 +174,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         stopTask = nil
         waitingTaskID = nil
         composerFocusTaskID = nil
+        submittedInterrupt = nil
         panelState.canFocusComposer = false
         cancellables.removeAll()
         model.dispose()
@@ -244,6 +256,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         ]
         Publishers.MergeMany(authoritativeWaitingChanges)
             .sink { [weak self] in
+                self?.clearSubmittedInterruptIfStale()
                 self?.reconcileWaitingState()
                 self?.invalidateComposerFocusIfNeeded()
             }
@@ -342,8 +355,16 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func stop() {
-        guard !disposed, model.state == .waiting, model.isStopEnabled else { return }
+        guard
+            !disposed,
+            model.state == .waiting,
+            model.isStopEnabled,
+            let taskID = session.threadInfo?.id,
+            let turnID = session.petOwnedTurnID
+        else { return }
         model.markStopSubmitted()
+        let interrupt = (taskID: taskID, turnID: turnID)
+        submittedInterrupt = interrupt
         stopTask?.cancel()
         let session = session
         stopTask = Task { @MainActor [weak self, session] in
@@ -351,13 +372,53 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             guard
                 !Task.isCancelled,
                 let self,
-                !self.disposed,
-                self.model.state == .waiting
+                !self.disposed
             else { return }
-            if !submitted {
-                self.model.restoreStopAfterFailure()
+            if
+                !submitted,
+                self.submittedInterrupt?.taskID == interrupt.taskID,
+                self.submittedInterrupt?.turnID == interrupt.turnID
+            {
+                self.submittedInterrupt = nil
+                if self.model.state == .waiting {
+                    self.model.restoreStopAfterFailure()
+                }
             }
             self.reconcileWaitingState()
+        }
+    }
+
+    private func restoreOwnedWaitingIfNeeded() {
+        guard
+            ConversationPanelActivationPolicy.shouldRestoreWaiting(
+                hasCurrentTask: session.threadInfo != nil,
+                petOwnedTurnID: session.petOwnedTurnID
+            ),
+            let taskID = session.threadInfo?.id,
+            let turnID = session.petOwnedTurnID
+        else { return }
+
+        if model.state != .waiting {
+            model.beginWaiting()
+        }
+        guard model.state == .waiting else { return }
+
+        waitingTaskID = taskID
+        submissionResult = true
+        model.setStopAvailable(true)
+        if submittedInterrupt?.taskID == taskID, submittedInterrupt?.turnID == turnID {
+            model.markStopSubmitted()
+        }
+    }
+
+    private func clearSubmittedInterruptIfStale() {
+        guard let submittedInterrupt else { return }
+        guard
+            submittedInterrupt.taskID == session.threadInfo?.id,
+            submittedInterrupt.turnID == session.petOwnedTurnID
+        else {
+            self.submittedInterrupt = nil
+            return
         }
     }
 
