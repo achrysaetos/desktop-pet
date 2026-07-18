@@ -320,7 +320,7 @@ final class PetSessionTests: XCTestCase {
         await session.selectFolder(URL(fileURLWithPath: "/tmp", isDirectory: true))
         await session.resumeRecentThread(recent)
         await turnGate.open()
-        await submission.value
+        _ = await submission.value
 
         let starts = await service.startRequests
         let resumes = await service.resumeRequests
@@ -344,7 +344,7 @@ final class PetSessionTests: XCTestCase {
         defer { Task { await turnGate.open() } }
         await session.reconnect()
         await turnGate.open()
-        await submission.value
+        _ = await submission.value
 
         let starts = await service.startRequests
         let resumes = await service.resumeRequests
@@ -493,8 +493,9 @@ final class PetSessionTests: XCTestCase {
         session.selectModel("gpt-5.2-codex")
         session.composerText = "Retry me"
 
-        await session.send()
+        let outcome = await session.send()
 
+        XCTAssertEqual(outcome, .failed)
         XCTAssertEqual(session.composerText, "Retry me")
         XCTAssertEqual(session.pendingOverrides.model, "gpt-5.2-codex")
         XCTAssertEqual(session.effectiveModel, "gpt-5-codex")
@@ -530,8 +531,9 @@ final class PetSessionTests: XCTestCase {
         await steerGate.waitUntilEntered()
         session.composerText = "Typed while resolving"
         await steerGate.open()
-        await steering.value
+        let outcome = await steering.value
 
+        XCTAssertEqual(outcome, .failed)
         let requests = await service.steerRequests
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests[0].threadID, "live-thread")
@@ -576,7 +578,7 @@ final class PetSessionTests: XCTestCase {
         await session.selectFolder(URL(fileURLWithPath: "/tmp", isDirectory: true))
         await session.resumeRecentThread(recent)
         await steerGate.open()
-        await steering.value
+        _ = await steering.value
 
         let starts = await service.startRequests
         let resumes = await service.resumeRequests
@@ -612,14 +614,16 @@ final class PetSessionTests: XCTestCase {
         let currentSubmission = Task { await session.send() }
         await secondTurnGate.waitUntilEntered()
         await firstTurnGate.open()
-        await staleSubmission.value
+        let staleOutcome = await staleSubmission.value
 
+        XCTAssertEqual(staleOutcome, .superseded)
         XCTAssertTrue(session.isSubmittingInput)
         XCTAssertNil(session.petOwnedTurnID)
         XCTAssertFalse(session.isTurnActive)
 
         await secondTurnGate.open()
-        await currentSubmission.value
+        let currentOutcome = await currentSubmission.value
+        XCTAssertEqual(currentOutcome, .accepted)
         XCTAssertFalse(session.isSubmittingInput)
         XCTAssertEqual(session.petOwnedTurnID, "turn-2")
         XCTAssertTrue(session.isTurnActive)
@@ -645,8 +649,9 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
         session.composerText = "Fresh draft"
         await steerGate.open()
-        await staleSteering.value
+        let outcome = await staleSteering.value
 
+        XCTAssertEqual(outcome, .superseded)
         XCTAssertEqual(session.composerText, "Fresh draft")
         XCTAssertNil(session.lastError)
         XCTAssertFalse(session.isSubmittingInput)
@@ -660,8 +665,9 @@ final class PetSessionTests: XCTestCase {
         await session.send()
 
         session.composerText = "Refine this"
-        await session.steer()
+        let outcome = await session.steer()
 
+        XCTAssertEqual(outcome, .accepted)
         let requests = await service.steerRequests
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests[0].threadID, "live-thread")
@@ -683,10 +689,12 @@ final class PetSessionTests: XCTestCase {
         let first = Task { await session.send() }
         await turnGate.waitUntilEntered()
         session.composerText = "Duplicate"
-        await session.send()
+        let duplicateOutcome = await session.send()
         await turnGate.open()
-        await first.value
+        let firstOutcome = await first.value
 
+        XCTAssertEqual(duplicateOutcome, .rejected)
+        XCTAssertEqual(firstOutcome, .accepted)
         let requests = await service.turnRequests
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(session.composerText, "Duplicate")
@@ -749,10 +757,12 @@ final class PetSessionTests: XCTestCase {
         await session.connect()
         session.composerText = "Do not send"
 
-        await session.send()
-        await session.steer()
+        let sendOutcome = await session.send()
+        let steerOutcome = await session.steer()
         await session.stop()
 
+        XCTAssertEqual(sendOutcome, .rejected)
+        XCTAssertEqual(steerOutcome, .rejected)
         XCTAssertTrue(session.isExternallyActive)
         XCTAssertNil(session.petOwnedTurnID)
         let turns = await service.turnRequests

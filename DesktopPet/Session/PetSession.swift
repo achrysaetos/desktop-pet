@@ -30,6 +30,13 @@ enum PetConnectionState: Equatable, Sendable {
     case failed(String)
 }
 
+enum PetSubmissionOutcome: Equatable, Sendable {
+    case accepted
+    case rejected
+    case failed
+    case superseded
+}
+
 struct ToolActivity: Identifiable, Equatable, Sendable {
     let id: UUID
     let title: String
@@ -273,7 +280,8 @@ final class PetSession: ObservableObject {
         publishPresentationState()
     }
 
-    func send() async {
+    @discardableResult
+    func send() async -> PetSubmissionOutcome {
         guard
             connectionState == .connected,
             !isTurnActive,
@@ -281,10 +289,10 @@ final class PetSession: ObservableObject {
             !isSubmittingInput,
             let service,
             let threadID = threadInfo?.id
-        else { return }
+        else { return .rejected }
 
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return .rejected }
 
         let submissionGeneration = selectionGeneration
         let overrides = pendingOverrides
@@ -316,7 +324,7 @@ final class PetSession: ObservableObject {
             guard isCurrentSubmission(
                 generation: submissionGeneration,
                 threadID: threadID
-            ) else { return }
+            ) else { return .superseded }
             if let model = overrides.model { effectiveModel = model }
             if let reviewer = overrides.approvalsReviewer { effectiveReviewer = reviewer }
             pendingOverrides = .inherited
@@ -332,11 +340,12 @@ final class PetSession: ObservableObject {
                     receive(event)
                 }
             }
+            return .accepted
         } catch {
             guard isCurrentSubmission(
                 generation: submissionGeneration,
                 threadID: threadID
-            ) else { return }
+            ) else { return .superseded }
             let observedProvisionalTurn = startingTurnID != nil
             let externalTurnID = provisionalActiveTurnID()
             petOwnedTurnID = nil
@@ -352,10 +361,12 @@ final class PetSession: ObservableObject {
             }
             restoreCapturedText(text)
             lastError = error.localizedDescription
+            return .failed
         }
     }
 
-    func steer() async {
+    @discardableResult
+    func steer() async -> PetSubmissionOutcome {
         guard
             connectionState == .connected,
             isTurnActive,
@@ -363,10 +374,10 @@ final class PetSession: ObservableObject {
             let service,
             let threadID = threadInfo?.id,
             let turnID = petOwnedTurnID
-        else { return }
+        else { return .rejected }
 
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return .rejected }
         let submissionGeneration = selectionGeneration
         composerText = ""
         isSubmittingInput = true
@@ -387,14 +398,16 @@ final class PetSession: ObservableObject {
             guard isCurrentSubmission(
                 generation: submissionGeneration,
                 threadID: threadID
-            ) else { return }
+            ) else { return .superseded }
+            return .accepted
         } catch {
             guard isCurrentSubmission(
                 generation: submissionGeneration,
                 threadID: threadID
-            ) else { return }
+            ) else { return .superseded }
             restoreCapturedText(text)
             lastError = error.localizedDescription
+            return .failed
         }
     }
 

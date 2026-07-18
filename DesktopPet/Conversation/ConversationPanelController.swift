@@ -217,15 +217,21 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         submissionTask?.cancel()
         submissionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            switch action {
+            let outcome = switch action {
             case .send:
                 await session.send()
             case .steer:
                 await session.steer()
             }
             guard !Task.isCancelled, !disposed else { return }
-            let restored = session.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if session.lastError != nil, !restored.isEmpty {
+            switch outcome {
+            case .accepted, .superseded:
+                return
+            case .rejected, .failed:
+                break
+            }
+            let draft = session.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !draft.isEmpty {
                 activateFromCharacter()
             }
         }
