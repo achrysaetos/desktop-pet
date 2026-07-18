@@ -16,7 +16,7 @@ enum ConversationExcerptPolicy {
             let prose = paragraph
                 .split(whereSeparator: { $0.isWhitespace })
                 .joined(separator: " ")
-            if isSafeProse(raw: paragraph, normalized: prose) {
+            if isPlainProse(raw: paragraph, normalized: prose) {
                 return bound(prose)
             }
         }
@@ -24,62 +24,79 @@ enum ConversationExcerptPolicy {
         return nil
     }
 
-    private static func isSafeProse(raw: String, normalized paragraph: String) -> Bool {
+    private static func isPlainProse(raw: String, normalized paragraph: String) -> Bool {
         guard !paragraph.isEmpty else { return false }
 
-        return !raw.split(separator: "\n", omittingEmptySubsequences: false).contains(where: isUnsafeRawLine)
-            && !isUnsafeRawLine(Substring(paragraph))
+        return raw.split(separator: "\n", omittingEmptySubsequences: false).allSatisfy(isPlainProseLine)
+            && isPlainProseLine(Substring(paragraph))
     }
 
-    private static func isUnsafeRawLine(_ rawLine: Substring) -> Bool {
+    private static func isPlainProseLine(_ rawLine: Substring) -> Bool {
         let line = String(rawLine)
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else { return true }
 
-        if line.hasPrefix("    ") || line.hasPrefix("\t") || line.contains("`")
-            || line.contains("*") || line.contains("_") {
-            return true
-        }
+        return !isCode(line)
+            && !isStructuralMarkup(line)
+            && !isObviousURLOrPath(line)
+            && !isStructuredFragment(line, trimmed: trimmed)
+            && !isErrorMessage(line)
+    }
 
-        let lowercased = line.lowercased()
-        let unsafeFragments = [
-            "://", "www.", "](", "![", "```", "~~~",
-        ]
-        if unsafeFragments.contains(where: lowercased.contains) {
-            return true
-        }
+    private static func isCode(_ line: String) -> Bool {
+        line.hasPrefix("    ") || line.hasPrefix("\t") || line.contains("`")
+            || line.range(of: #"^\s*~~~"#, options: .regularExpression) != nil
+    }
 
-        let patterns = [
-            #"<[A-Za-z/!?]"#,
-            #"(?:~?/|\.{1,2}/|[A-Za-z]:\\|\\\\)\S+"#,
-            #"[A-Za-z0-9_.-]+\\\S+"#,
-            #"\S+/\S+"#,
-            #"(?i)[A-Za-z][A-Za-z0-9+.-]*:\S+"#,
-            #"(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/\S*)?"#,
-            #"(?m)^\s*#{1,6}\s+"#,
-            #"(?i)^\s*(?:(?:public|private|internal|fileprivate|open|final|static|override|mutating|nonmutating|async|throws|rethrows|actor|indirect|lazy|weak|unowned|convenience|required|prefix|postfix|infix)\s+)*(?:func|function|class|struct|enum|protocol|extension|interface|type|typealias|package|using|import|let|var|const|return|if|for|while|switch|guard|await|try|select|insert|update|delete|create|alter|drop|def|throw|raise|yield)\b"#,
-            #"(?i)^\s*from\s+\S+\s+import\b"#,
-            #"(?m)^\s*(?:[$%]\s+|>\s+|[-*+]\s+|\d+[.)]\s+|\[[^\]]+\]:\s*)"#,
-            #"(\*{1,3}|_{1,3})\S(?:.*?\S)?\1"#,
-            #"\b[A-Za-z_]\w*\s*(?:[+\-*/%]?=)\s*[^=\s]"#,
-            #"\b[A-Za-z_]\w*\s*(?:->|=>)\s*[A-Za-z_]\w*"#,
-            #"(?m)^\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*\([^)]*\))?\s*;\s*$"#,
-            #"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\([^)]*\)\s*;?\s*$"#,
-            #"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\([^)]*$"#,
-            #"(?i)(?:[\"'])?\b[A-Za-z0-9_ -]*(?:api(?:[-_ ]?key)|authorization|cookie|credential|password|secret|session(?:[_-]?id)?|token)[A-Za-z0-9_ -]*(?:[\"'])?\s*(?:=|:)\s*\S+"#,
-            #"[\"'][^\"'\n]+[\"']\s*:\s*\S+"#,
-            #"(?i)^\s*with\b.*\bselect\b"#,
-            #"(?i)^\s*(?:error|exception|fatal|traceback|uncaught|failure|failed|panic)\b"#,
-        ]
-        guard !patterns.contains(where: { pattern in
-            line.range(of: pattern, options: .regularExpression) != nil
-        }) else { return true }
+    private static func isStructuralMarkup(_ line: String) -> Bool {
+        matches(
+            line,
+            patterns: [
+                #"<[A-Za-z/!][^>]*>"#,
+                #"^\s*(?:#{1,6}\s+|>\s+|[-+*]\s+|\d+[.)]\s+|\[[^\]]+\]:\s*)"#,
+                #"!?\[[^\]]*\]\([^)]*\)"#,
+            ]
+        )
+    }
 
+    private static func isObviousURLOrPath(_ line: String) -> Bool {
+        line.lowercased().contains("://") || line.lowercased().contains("www.")
+            || matches(
+                line,
+                patterns: [
+                    #"(?:~?/|\.{1,2}/|[A-Za-z]:\\|\\\\)\S*"#,
+                    #"\b(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"#,
+                    #"\S+\\\S+"#,
+                ]
+            )
+    }
+
+    private static func isStructuredFragment(_ line: String, trimmed: String) -> Bool {
         if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
             return true
         }
 
-        return false
+        return matches(
+            line,
+            patterns: [
+                #"(?:^|[,{])\s*\"[^\"]+\"\s*:\s*"#,
+                #"^\s*(?:[$%]\s+|>\s+)"#,
+                #"\b[A-Za-z_]\w*\s*(?:[+\-*/%]?=)\s*[^=\s]"#,
+                #"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\([^)]*\)\s*;?\s*$"#,
+                #"(?i)^\s*(?:func|function|class|struct|enum|protocol|extension|interface|typealias|import|let|var|const|def|return|if|for|while|switch|guard|throw|raise|yield|select|insert|update|delete|create|alter|drop|from)\b"#,
+            ]
+        )
+    }
+
+    private static func isErrorMessage(_ line: String) -> Bool {
+        line.range(
+            of: #"(?i)^\s*(?:error|exception|fatal|traceback|uncaught|failure|failed|panic)\b"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    private static func matches(_ line: String, patterns: [String]) -> Bool {
+        patterns.contains { line.range(of: $0, options: .regularExpression) != nil }
     }
 
     private static func bound(_ prose: String) -> String {

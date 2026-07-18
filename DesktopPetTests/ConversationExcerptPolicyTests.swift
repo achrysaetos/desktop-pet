@@ -2,279 +2,63 @@ import XCTest
 @testable import DesktopPet
 
 final class ConversationExcerptPolicyTests: XCTestCase {
-    func testSelectsFirstPlainProseParagraph() {
-        let text = """
-        Here is a concise answer.
+    func testKeepsSafeAssistantProse() {
+        let cases = [
+            ("Here is a concise answer.", "Here is a concise answer."),
+            ("Use snake_case identifiers when helpful.", "Use snake_case identifiers when helpful."),
+            ("Use *brief emphasis* in ordinary prose.", "Use *brief emphasis* in ordinary prose."),
+            ("Note: the requested work is ready.", "Note: the requested work is ready."),
+            ("The credential token can be rotated later.", "The credential token can be rotated later."),
+            ("Call tel:+1-312-555-0100 if needed.", "Call tel:+1-312-555-0100 if needed."),
+            ("example.com is the public bare domain.", "example.com is the public bare domain."),
+            ("An unfinished <div marker is ordinary prose.", "An unfinished <div marker is ordinary prose."),
+            ("The update is ready\r\nincluding all requested tests.", "The update is ready including all requested tests."),
+        ]
 
-        A second paragraph should not be surfaced.
-        """
-
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(from: text),
-            "Here is a concise answer."
-        )
+        for (source, expected) in cases {
+            XCTAssertEqual(ConversationExcerptPolicy.excerpt(from: source), expected, source)
+        }
     }
 
-    func testAllowsNaturalParentheticalProse() {
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "The update is ready (including all requested tests)."
-            ),
-            "The update is ready (including all requested tests)."
-        )
+    func testRejectsNonProsePresentationCategories() {
+        let cases = [
+            ("    indentedCode()", "indented code"),
+            ("\tindentedCode()", "tab-indented code"),
+            ("```swift\nlet token = secret\n```", "fenced code"),
+            ("Ran `git status` before replying.", "inline code"),
+            ("<aside>Internal status</aside>", "HTML tag"),
+            ("## Internal diagnostic output", "heading"),
+            ("> quoted reply", "quote"),
+            ("- private list entry", "unordered list"),
+            ("1. private list entry", "ordered list"),
+            ("[Open the report](file:///tmp/report.txt)", "link"),
+            ("![preview](file:///tmp/report.png)", "image"),
+            ("See https://example.com/private for details.", "hierarchical URL"),
+            ("See www.example.com/private for details.", "www URL"),
+            ("Updated Sources/DesktopPet/Secrets.swift successfully.", "slash path"),
+            (#"Open \\fileserver\private\reply.txt now."#, "backslash path"),
+            (#"{\"token\":\"secret\"}"#, "JSON structure"),
+            (#"\"token\": \"secret\""#, "JSON field"),
+            ("$ defaults read com.example.secret", "shell prompt"),
+            ("value = calculateResult()", "assignment"),
+            ("loadSecret()", "call-shaped fragment"),
+            ("func loadSecret() { return value }", "code declaration"),
+            ("SELECT * FROM private_records;", "SQL declaration"),
+            ("Error: request failed while reading the response.", "error marker"),
+        ]
+
+        for (source, category) in cases {
+            XCTAssertNil(ConversationExcerptPolicy.excerpt(from: source), category)
+        }
     }
 
-    func testTreatsWhitespaceOnlyLinesAsParagraphBreaks() {
+    func testSelectsFirstSafeParagraphAndNormalizesWhitespace() {
+        let source = "See https://example.com/private for details.\n \t \nA safe summary\n"
+            + "follows.\n\nA later paragraph should not be surfaced."
+
         XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "https://example.com/private\n \t \nA safe summary follows."
-            ),
+            ConversationExcerptPolicy.excerpt(from: source),
             "A safe summary follows."
-        )
-    }
-
-    func testSkipsParagraphsThatCouldExposeMarkupPathsOrCode() {
-        let unsafeParagraphs = [
-            "See https://example.com/private for details.",
-            "Updated /Users/me/Secret/file.swift successfully.",
-            "Updated Sources/DesktopPet/Secrets.swift successfully.",
-            "[Open the report](file:///tmp/report.txt)",
-            "```swift\nlet token = secret\n```",
-            "func loadSecret() { return value }",
-            #"{\"token\":\"secret\"}"#,
-            "value = calculateResult()",
-            "$ defaults read com.example.secret",
-            "    indentedCode()",
-            "SELECT * FROM private_records;",
-        ]
-
-        for unsafe in unsafeParagraphs {
-            XCTAssertEqual(
-                ConversationExcerptPolicy.excerpt(
-                    from: "\(unsafe)\n\nThe requested work is ready."
-                ),
-                "The requested work is ready.",
-                "Unexpectedly surfaced: \(unsafe)"
-            )
-        }
-    }
-
-    func testSkipsAmbiguousRawParagraphsAndSelectsTheNextSafeParagraph() {
-        let unsafeParagraphs = [
-            "Ran `git status` before replying.",
-            "The command begins `git status and never closes.",
-            "## Internal diagnostic output",
-            "<script src=internal.example/private",
-            "Fetch ssh://build.internal.example/private now.",
-            "See build.internal.example/private for details.",
-            #"Open \\fileserver\private\reply.txt."#,
-            #"Open .\private\reply.txt."#,
-            #"{\"token\":\"secret\""#,
-            "Token: private-value",
-            "Error: request failed while reading the response.",
-        ]
-
-        for unsafe in unsafeParagraphs {
-            XCTAssertEqual(
-                ConversationExcerptPolicy.excerpt(
-                    from: "\(unsafe)\n\nThe requested work is ready."
-                ),
-                "The requested work is ready.",
-                "Unexpectedly surfaced: \(unsafe)"
-            )
-        }
-    }
-
-    func testRejectsSensitiveRawLinesBeforeWhitespaceNormalization() {
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "The requested work is ready.\nAuthorization: Bearer private-token\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsSpaceSeparatedAPIKeyPayload() {
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "API Key: sk-live-private\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsSensitiveAssignmentSplitAcrossLines() {
-        XCTAssertNil(
-            ConversationExcerptPolicy.excerpt(from: "token\n=\nprivate-value")
-        )
-
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "token\n=\nprivate-value\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsNonHierarchicalURI() {
-        XCTAssertNil(
-            ConversationExcerptPolicy.excerpt(from: "tel:+1-312-555-0100")
-        )
-
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "tel:+1-312-555-0100\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsPunctuationBoundNonHierarchicalURI() {
-        let unsafe = "Contact \"tel:+1-312-555-0100\" now."
-
-        XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe))
-
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "\(unsafe)\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsQuotedSensitiveJSONField() {
-        let unsafe = "\"token\": \"private-value\""
-
-        XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe))
-
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "\(unsafe)\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsCompoundSensitiveConfigKey() {
-        let unsafe = "access_token: ghp_private"
-
-        XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe))
-
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "\(unsafe)\n\nOpen Activity."
-            ),
-            "Open Activity."
-        )
-    }
-
-    func testRejectsExpandedUnsafeExcerptCategories() {
-        let unsafeParagraphs = [
-            "<!-- ghp_private -->",
-            "<?private declaration?>",
-            "Contact _tel:+1-312-555-0100_ now.",
-            "- private list entry",
-            "> private quote entry",
-            "[private]: reference entry",
-            "*private emphasis entry*",
-            "accessToken: ghp_private",
-            "def reveal():",
-            "from vault import token",
-            "total += delta",
-            "value -> transform",
-            "WITH private_values AS (SELECT token FROM vault) SELECT token FROM private_values",
-            "Failure: private operation failed",
-            "panic: private operation failed",
-        ]
-
-        for unsafe in unsafeParagraphs {
-            XCTAssertNil(
-                ConversationExcerptPolicy.excerpt(from: unsafe),
-                "Unexpectedly surfaced: \(unsafe)"
-            )
-            XCTAssertEqual(
-                ConversationExcerptPolicy.excerpt(
-                    from: "\(unsafe)\n\nOpen Activity."
-                ),
-                "Open Activity.",
-                "Unexpectedly selected: \(unsafe)"
-            )
-        }
-    }
-
-    func testAllowsSafeStructuralProseControls() {
-        let safeParagraphs = [
-            "The platform is ready for review.",
-            "Importantly, the requested work is complete.",
-            "The returned result is ready to inspect.",
-            "A constant reminder helps keep the focus clear.",
-        ]
-
-        for safe in safeParagraphs {
-            XCTAssertEqual(
-                ConversationExcerptPolicy.excerpt(from: safe),
-                safe,
-                "Unexpectedly rejected: \(safe)"
-            )
-        }
-    }
-
-    func testRejectsRemainingUnsafeBoundaryCategories() {
-        let unsafeParagraphs = [
-            #"Open "\\server\share\secret.txt" now."#,
-            #"Open"(./private/secret.txt)" now."#,
-            "function reveal() {}",
-            "const token = secret",
-            "throw privateError",
-            "value => transform",
-            "privateValue;",
-            "Failed: private operation",
-        ]
-
-        for unsafe in unsafeParagraphs {
-            XCTAssertNil(
-                ConversationExcerptPolicy.excerpt(from: unsafe),
-                "Unexpectedly surfaced: \(unsafe)"
-            )
-            XCTAssertEqual(
-                ConversationExcerptPolicy.excerpt(
-                    from: "\(unsafe)\n\nOpen Activity."
-                ),
-                "Open Activity.",
-                "Unexpectedly selected: \(unsafe)"
-            )
-        }
-    }
-
-    func testRejectsStreamingMarkdownMarkersAndSensitiveSuffixKeys() {
-        let unsafeParagraphs = [
-            "*ghp_private",
-            "_ghp_private",
-            "secretKey: ghp_private",
-            "Secret Key: sk-live-private",
-        ]
-
-        for unsafe in unsafeParagraphs {
-            XCTAssertNil(
-                ConversationExcerptPolicy.excerpt(from: unsafe),
-                "Unexpectedly surfaced: \(unsafe)"
-            )
-            XCTAssertEqual(
-                ConversationExcerptPolicy.excerpt(
-                    from: "\(unsafe)\n\nOpen Activity."
-                ),
-                "Open Activity.",
-                "Unexpectedly selected: \(unsafe)"
-            )
-        }
-    }
-
-    func testAllowsGenericNoteProse() {
-        XCTAssertEqual(
-            ConversationExcerptPolicy.excerpt(
-                from: "Note: the requested work is ready for review."
-            ),
-            "Note: the requested work is ready for review."
         )
     }
 

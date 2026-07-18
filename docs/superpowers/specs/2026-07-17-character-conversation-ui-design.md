@@ -126,7 +126,7 @@ Thoughts never contain:
 - Unbounded error descriptions.
 - HTML or rendered Markdown.
 
-Assistant excerpts are derived locally from existing response text, normalized to plain text, and truncated by character and line count. This does not make another model request and does not store another full response. The complete selectable response remains available in the settings panel's Activity disclosure.
+Assistant excerpts are derived locally from existing response text, normalized and filtered as best-effort plain-prose presentation hygiene, and truncated by character and line count. This does not make another model request and does not store another full response. Excerpts may contain sensitive natural-language assistant content; the complete selectable response remains available in the settings panel's Activity disclosure.
 
 ### Active composer
 
