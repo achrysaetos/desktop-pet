@@ -50,6 +50,7 @@ describe("motion manifest", () => {
     ["bad extension", replacePath(rawManifest, "motions/a.glb")],
     ["nested motion path", replacePath(rawManifest, "motions/nested/a.vrma")],
     ["bad bootstrap premise", replaceBootstrapPremise(rawManifest, "phone")],
+    ["missing bootstrap idle", removeBootstrapIdle(rawManifest)],
   ])("rejects %s", (_label, value) => {
     expect(() => parseMotionManifest(value)).toThrow();
   });
@@ -83,5 +84,14 @@ function replaceBootstrapPremise(
   return mutateManifest(value, (copy) => {
     const motion = copy.motions.find(({ preload }) => preload === "bootstrap")!;
     motion.premise = premise;
+  });
+}
+
+function removeBootstrapIdle(value: typeof rawManifest): unknown {
+  return mutateManifest(value, (copy) => {
+    const idle = copy.motions.find(
+      ({ role, preload }) => role === "idle" && preload === "bootstrap",
+    )!;
+    idle.preload = "lazy";
   });
 }

@@ -215,6 +215,9 @@ function validateManifest(
     new Set(motions.map((motion) => motion.path)).size !== motions.length) {
     throw new Error("Motion manifest must define 52 unique motions and paths");
   }
+  if (!motions.some((motion) => motion.preload === "bootstrap" && motion.role === "idle")) {
+    throw new Error("Motion manifest must define a bootstrap idle motion");
+  }
   if (typeof defaultIdleMotionId !== "string") {
     throw new Error("Motion manifest default idle must be a motion ID");
   }
