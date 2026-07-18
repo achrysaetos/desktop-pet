@@ -9,6 +9,29 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
     }
 
+    func testSettingsPresentationHidesConversationWithoutMutatingSurfaceState() {
+        let service = ConversationPanelTestService(startedThreadIDs: [])
+        let session = makeConversationPanelSession(service: service)
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+
+        controller.activateFromCharacter()
+        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        XCTAssertTrue(controller.isVisible)
+
+        controller.setSettingsPresented(true)
+        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        XCTAssertFalse(controller.isVisible)
+
+        controller.setSettingsPresented(true)
+        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        XCTAssertFalse(controller.isVisible)
+
+        controller.setSettingsPresented(false)
+        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        XCTAssertTrue(controller.isVisible)
+    }
+
     func testConversationPanelIsBorderlessFloatingAndCanFocusOnlyWhenNeeded() {
         let panel = ConversationPanel(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),

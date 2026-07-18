@@ -203,6 +203,7 @@ final class CharacterCoordinator: NSObject {
         characterPanel.interactionOverlay.delegate = self
         characterPanel.ignoresMouseEvents = preferences.clickThrough
         conversationController = ConversationPanelController(session: session)
+        conversationController?.setSettingsPresented(!session.isCollapsed)
         positionConversationPanel()
 
         stateAdapter = CharacterStateAdapter(
@@ -263,6 +264,7 @@ final class CharacterCoordinator: NSObject {
             .dropFirst()
             .sink { [weak self] collapsed in
                 guard let self, !self.disposed else { return }
+                self.conversationController?.setSettingsPresented(!collapsed)
                 if collapsed {
                     self.panelSide = nil
                     self.publishCurrentConfiguration()
@@ -647,6 +649,11 @@ final class CharacterCoordinator: NSObject {
 
 extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
+        if petPanelController.isVisible,
+           !petPanelController.dismissForConversation()
+        {
+            return
+        }
         conversationController?.activateFromCharacter()
     }
 

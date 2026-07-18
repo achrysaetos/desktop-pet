@@ -186,6 +186,15 @@ final class PetPanelController: NSObject {
         open(activate: false)
     }
 
+    @discardableResult
+    func dismissForConversation() -> Bool {
+        guard session.presentationState.pendingAttentionRequests.isEmpty else { return false }
+        guard panel.isVisible else { return true }
+        session.setCollapsed(true)
+        panel.orderOut(nil)
+        return true
+    }
+
     func toggleFromUser() {
         if panel.isVisible {
             session.setCollapsed(true)

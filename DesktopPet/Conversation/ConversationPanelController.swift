@@ -6,6 +6,7 @@ import SwiftUI
 protocol CharacterConversationControlling: AnyObject {
     func activateFromCharacter()
     func collapse()
+    func setSettingsPresented(_ presented: Bool)
     func setAnchor(characterFrame: NSRect, visibleFrame: NSRect)
     func dispose()
 }
@@ -103,6 +104,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var submittedInterrupt: (taskID: String, turnID: String)?
     private var observedTaskID: String?
     private var hasScrollableReply = false
+    private var settingsPresented = false
     private var disposed = false
 
     init(
@@ -130,6 +132,10 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             isStopEnabled: model.isStopEnabled,
             latestReplyIsDismissing: model.messages.last?.dismissedAt != nil
         )
+    }
+
+    var isVisible: Bool {
+        !disposed && panel?.isVisible == true
     }
 
     func activateFromCharacter() {
@@ -165,6 +171,12 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         collapseSurface(resignKey: true)
     }
 
+    func setSettingsPresented(_ presented: Bool) {
+        guard !disposed, settingsPresented != presented else { return }
+        settingsPresented = presented
+        updatePanelPresentation()
+    }
+
     private func collapseSurface(resignKey: Bool) {
         waitingTaskID = nil
         submissionResult = nil
@@ -179,7 +191,11 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func collapseFromFocusLoss() {
-        guard !disposed, model.state == .composing || model.state == .waiting else { return }
+        guard
+            !disposed,
+            !settingsPresented,
+            model.state == .composing || model.state == .waiting
+        else { return }
         collapseSurface(resignKey: false)
         guard !session.keepsLatestReplyVisible else { return }
         model.dismissLatestReply()
@@ -547,6 +563,11 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private func updatePanelPresentation() {
         guard !disposed, panel != nil else { return }
+        guard !settingsPresented else {
+            panel.makeFirstResponder(nil)
+            panel.orderOut(nil)
+            return
+        }
         switch model.state {
         case .hidden:
             composerFocusTaskID = nil

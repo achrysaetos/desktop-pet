@@ -114,6 +114,46 @@ final class PetPanelLayoutTests: XCTestCase {
         XCTAssertEqual(PetPanelSummary.activity(itemCount: 3, status: "Ready"), "3 items")
     }
 
+    func testDismissForConversationClosesOrdinarySettings() {
+        let session = makePanelSession()
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: CharacterSettingsModel()
+        )
+        controller.open(activate: false)
+
+        XCTAssertTrue(controller.dismissForConversation())
+        XCTAssertTrue(session.isCollapsed)
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    func testDismissForConversationRefusesUnresolvedAttention() async {
+        let session = makePanelSession()
+        await session.connect()
+        session.receive(
+            .pendingRequest(
+                PendingServerRequest(
+                    id: .integer(2),
+                    method: "item/commandExecution/requestApproval",
+                    params: .object([
+                        "threadId": .string("panel-test-thread"),
+                        "turnId": .string("attention-turn"),
+                        "command": .string("pwd"),
+                    ])
+                )
+            )
+        )
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: CharacterSettingsModel()
+        )
+        controller.presentForPendingRequest()
+
+        XCTAssertFalse(controller.dismissForConversation())
+        XCTAssertFalse(session.isCollapsed)
+        XCTAssertTrue(controller.isVisible)
+    }
+
     func testOrdinarySettingsDismissesOnAppDeactivationAndPersistsCollapsed() {
         let session = makePanelSession()
         let controller = PetPanelController(

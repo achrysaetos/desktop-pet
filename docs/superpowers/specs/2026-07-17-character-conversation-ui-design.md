@@ -4,6 +4,8 @@
 
 **Date:** 2026-07-17
 
+> Settings geometry, accordion hierarchy, and shared-slot presentation are superseded by [Compact Settings Panel Design](./2026-07-18-compact-settings-panel-design.md). Conversation projection and attention ownership in this document remain current.
+
 ## Summary
 
 Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, click-through display of one assistant reply or one replaceable live status, except that an overflowing long reply accepts native scrolling. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
