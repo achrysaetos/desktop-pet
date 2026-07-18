@@ -103,6 +103,172 @@ final class ConversationExcerptPolicyTests: XCTestCase {
         )
     }
 
+    func testRejectsSensitiveAssignmentSplitAcrossLines() {
+        XCTAssertNil(
+            ConversationExcerptPolicy.excerpt(from: "token\n=\nprivate-value")
+        )
+
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(
+                from: "token\n=\nprivate-value\n\nOpen Activity."
+            ),
+            "Open Activity."
+        )
+    }
+
+    func testRejectsNonHierarchicalURI() {
+        XCTAssertNil(
+            ConversationExcerptPolicy.excerpt(from: "tel:+1-312-555-0100")
+        )
+
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(
+                from: "tel:+1-312-555-0100\n\nOpen Activity."
+            ),
+            "Open Activity."
+        )
+    }
+
+    func testRejectsPunctuationBoundNonHierarchicalURI() {
+        let unsafe = "Contact \"tel:+1-312-555-0100\" now."
+
+        XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe))
+
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(
+                from: "\(unsafe)\n\nOpen Activity."
+            ),
+            "Open Activity."
+        )
+    }
+
+    func testRejectsQuotedSensitiveJSONField() {
+        let unsafe = "\"token\": \"private-value\""
+
+        XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe))
+
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(
+                from: "\(unsafe)\n\nOpen Activity."
+            ),
+            "Open Activity."
+        )
+    }
+
+    func testRejectsCompoundSensitiveConfigKey() {
+        let unsafe = "access_token: ghp_private"
+
+        XCTAssertNil(ConversationExcerptPolicy.excerpt(from: unsafe))
+
+        XCTAssertEqual(
+            ConversationExcerptPolicy.excerpt(
+                from: "\(unsafe)\n\nOpen Activity."
+            ),
+            "Open Activity."
+        )
+    }
+
+    func testRejectsExpandedUnsafeExcerptCategories() {
+        let unsafeParagraphs = [
+            "<!-- ghp_private -->",
+            "<?private declaration?>",
+            "Contact _tel:+1-312-555-0100_ now.",
+            "- private list entry",
+            "> private quote entry",
+            "[private]: reference entry",
+            "*private emphasis entry*",
+            "accessToken: ghp_private",
+            "def reveal():",
+            "from vault import token",
+            "total += delta",
+            "value -> transform",
+            "WITH private_values AS (SELECT token FROM vault) SELECT token FROM private_values",
+            "Failure: private operation failed",
+            "panic: private operation failed",
+        ]
+
+        for unsafe in unsafeParagraphs {
+            XCTAssertNil(
+                ConversationExcerptPolicy.excerpt(from: unsafe),
+                "Unexpectedly surfaced: \(unsafe)"
+            )
+            XCTAssertEqual(
+                ConversationExcerptPolicy.excerpt(
+                    from: "\(unsafe)\n\nOpen Activity."
+                ),
+                "Open Activity.",
+                "Unexpectedly selected: \(unsafe)"
+            )
+        }
+    }
+
+    func testAllowsSafeStructuralProseControls() {
+        let safeParagraphs = [
+            "The platform is ready for review.",
+            "Importantly, the requested work is complete.",
+            "The returned result is ready to inspect.",
+            "A constant reminder helps keep the focus clear.",
+        ]
+
+        for safe in safeParagraphs {
+            XCTAssertEqual(
+                ConversationExcerptPolicy.excerpt(from: safe),
+                safe,
+                "Unexpectedly rejected: \(safe)"
+            )
+        }
+    }
+
+    func testRejectsRemainingUnsafeBoundaryCategories() {
+        let unsafeParagraphs = [
+            #"Open "\\server\share\secret.txt" now."#,
+            #"Open"(./private/secret.txt)" now."#,
+            "function reveal() {}",
+            "const token = secret",
+            "throw privateError",
+            "value => transform",
+            "privateValue;",
+            "Failed: private operation",
+        ]
+
+        for unsafe in unsafeParagraphs {
+            XCTAssertNil(
+                ConversationExcerptPolicy.excerpt(from: unsafe),
+                "Unexpectedly surfaced: \(unsafe)"
+            )
+            XCTAssertEqual(
+                ConversationExcerptPolicy.excerpt(
+                    from: "\(unsafe)\n\nOpen Activity."
+                ),
+                "Open Activity.",
+                "Unexpectedly selected: \(unsafe)"
+            )
+        }
+    }
+
+    func testRejectsStreamingMarkdownMarkersAndSensitiveSuffixKeys() {
+        let unsafeParagraphs = [
+            "*ghp_private",
+            "_ghp_private",
+            "secretKey: ghp_private",
+            "Secret Key: sk-live-private",
+        ]
+
+        for unsafe in unsafeParagraphs {
+            XCTAssertNil(
+                ConversationExcerptPolicy.excerpt(from: unsafe),
+                "Unexpectedly surfaced: \(unsafe)"
+            )
+            XCTAssertEqual(
+                ConversationExcerptPolicy.excerpt(
+                    from: "\(unsafe)\n\nOpen Activity."
+                ),
+                "Open Activity.",
+                "Unexpectedly selected: \(unsafe)"
+            )
+        }
+    }
+
     func testAllowsGenericNoteProse() {
         XCTAssertEqual(
             ConversationExcerptPolicy.excerpt(
