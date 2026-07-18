@@ -196,6 +196,38 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(interruptCalls, 1)
     }
 
+    func testPendingStopRemainsLatchedAcrossCollapseAndReopen() async throws {
+        let interruptGate = ConversationPanelTestGate()
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            interruptGate: interruptGate
+        )
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Keep thinking"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        controller.activateFromCharacter()
+
+        let firstStop = try XCTUnwrap(controller.stopCurrentTurn())
+        await interruptGate.waitUntilEntered()
+        controller.collapse()
+        controller.activateFromCharacter()
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+        XCTAssertFalse(controller.surfaceSnapshot.isStopEnabled)
+        XCTAssertNil(controller.stopCurrentTurn())
+        let pendingInterruptCalls = await service.interruptCallCount()
+        XCTAssertEqual(pendingInterruptCalls, 1)
+
+        await interruptGate.open()
+        await firstStop.value
+        let completedInterruptCalls = await service.interruptCallCount()
+        XCTAssertEqual(completedInterruptCalls, 1)
+    }
+
     func testRestoredOwnedTurnLeavesWaitingWhenItCompletes() async throws {
         let service = ConversationPanelTestService(startedThreadIDs: ["task"])
         let session = makeConversationPanelSession(service: service)
@@ -277,7 +309,75 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
-    func testPassiveReplyPanelAcceptsMouseEventsForScrolling() async throws {
+    func testPassiveShortReplyPanelIgnoresMouseEvents() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        await service.emit(
+            .agentDelta(
+                threadId: "task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "A short reply."
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+    }
+
+    func testPassiveStatusOnlyPanelIgnoresMouseEvents() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.receive(
+            .compatibilityError(
+                threadId: "task",
+                turnId: nil,
+                message: "Status only"
+            )
+        )
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+    }
+
+    func testPassiveLongReplyPanelAcceptsMouseEventsForScrolling() async throws {
         let service = ConversationPanelTestService(startedThreadIDs: ["task"])
         let session = makeConversationPanelSession(service: service)
         await session.connect()
@@ -314,6 +414,11 @@ final class ConversationPanelTests: XCTestCase {
         )
 
         XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let scrollView = try XCTUnwrap(
+            firstDescendant(of: NSScrollView.self, in: try XCTUnwrap(panel.contentView))
+        )
+        XCTAssertGreaterThan(scrollView.contentView.bounds.height, 0)
         XCTAssertFalse(panel.ignoresMouseEvents)
     }
 
@@ -429,16 +534,19 @@ private actor ConversationPanelTestService: CodexServing {
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private var startedThreadIDs: [String]
     private let turnGate: ConversationPanelTestGate?
+    private let interruptGate: ConversationPanelTestGate?
     private var interruptFailures: Int
     private var interruptCalls = 0
 
     init(
         startedThreadIDs: [String],
         turnGate: ConversationPanelTestGate? = nil,
+        interruptGate: ConversationPanelTestGate? = nil,
         interruptFailures: Int = 0
     ) {
         self.startedThreadIDs = startedThreadIDs
         self.turnGate = turnGate
+        self.interruptGate = interruptGate
         self.interruptFailures = interruptFailures
     }
 
@@ -482,6 +590,7 @@ private actor ConversationPanelTestService: CodexServing {
     func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {}
     func interrupt(threadId: String, turnId: String) async throws {
         interruptCalls += 1
+        if let interruptGate { await interruptGate.wait() }
         guard interruptFailures > 0 else { return }
         interruptFailures -= 1
         throw ConversationPanelTestError.interruptFailed

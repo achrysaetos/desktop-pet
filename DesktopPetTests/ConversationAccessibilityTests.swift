@@ -50,10 +50,28 @@ final class ConversationAccessibilityTests: XCTestCase {
         )
     }
 
-    func testSystemAnnouncementSummarizesAReplyBeyondBudget() {
+    func testSystemAnnouncementKeepsA512ByteASCIIReply() {
+        let reply = String(repeating: "A", count: 512)
+
+        XCTAssertEqual(
+            SystemConversationAccessibilityAnnouncementText.notification(for: reply),
+            "Desktop Pet says: \(reply)"
+        )
+    }
+
+    func testSystemAnnouncementSummarizesA513ByteASCIIReply() {
         XCTAssertEqual(
             SystemConversationAccessibilityAnnouncementText.notification(
-                for: String(repeating: "long reply ", count: 100)
+                for: String(repeating: "A", count: 513)
+            ),
+            "Desktop Pet completed a long reply."
+        )
+    }
+
+    func testSystemAnnouncementSummarizesAMultibyteReplyBeyondBudget() {
+        XCTAssertEqual(
+            SystemConversationAccessibilityAnnouncementText.notification(
+                for: String(repeating: "é", count: 257)
             ),
             "Desktop Pet completed a long reply."
         )

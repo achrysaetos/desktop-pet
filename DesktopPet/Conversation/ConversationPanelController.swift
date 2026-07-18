@@ -538,8 +538,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         case .passive:
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
-            panel.ignoresMouseEvents = false
             refitAndPosition()
+            hostingController.view.layoutSubtreeIfNeeded()
+            panel.ignoresMouseEvents = !hostingController.view.hasLaidOutScrollView()
             panel.orderFrontRegardless()
         case .composing:
             panel.ignoresMouseEvents = false
@@ -578,5 +579,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         } else {
             panel.setContentSize(size)
         }
+    }
+}
+
+private extension NSView {
+    func hasLaidOutScrollView() -> Bool {
+        if let scrollView = self as? NSScrollView {
+            return scrollView.contentView.bounds.height > 0
+        }
+        return subviews.contains { $0.hasLaidOutScrollView() }
     }
 }

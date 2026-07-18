@@ -6,7 +6,7 @@
 
 ## Summary
 
-Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, noninteractive stack of at most three fading assistant thoughts. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
+Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, click-through display of the latest two assistant replies plus one replaceable status; only a superseded previous reply fades. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
 
 The design keeps `PetSession` authoritative for drafts, responses, pending requests, and Codex operations. It does not create another chat or networking layer, modify the VRM renderer, or move security-sensitive actions into the floating thought surface.
 
@@ -25,7 +25,7 @@ This coupling makes a casual message require opening the application's densest s
 
 - Make clicking the character the direct, intuitive way to start or steer a conversation.
 - Place the composer visually above the character's head.
-- Keep inactive conversation history quiet, short-lived, and visually thought-like.
+- Keep inactive conversation history quiet, bounded, and visually thought-like.
 - Show only assistant replies and useful high-level statuses in passive thoughts.
 - Preserve full responses, request details, tool activity, and diagnostics when the user needs them.
 - Reorganize the side panel into a clean native macOS control center.
@@ -99,17 +99,17 @@ The surface is centered above the character's head with a small gap and a restra
 
 ### Passive presentation
 
-Passive mode contains no composition or action controls and shows at most three display messages:
+Passive mode contains no composition or action controls and shows at most two assistant replies plus one replaceable status:
 
 - The newest item is closest to the character and uses the strongest opacity.
 - Each older item moves upward and uses a lower opacity.
 - A short reply keeps its intrinsic height; a long reply keeps its complete text in the bounded native vertical viewport.
-- Overflow removes the oldest item immediately.
-- Finalized items use a hybrid age-and-sequence lifetime. Initial tuning is a short full-opacity hold followed by a gradual fade, with removal by approximately 30 seconds.
-- Arrival of a newer item advances the visual age of existing items, so a busy period never produces a persistent stack.
-- When no useful item remains, the entire panel orders out and leaves only the character visible.
+- A third reply removes the oldest reply immediately.
+- The latest reply persists until it is superseded or the task is replaced. Only the superseded previous reply holds briefly, then fades over the existing timing and is removed at approximately 30 seconds.
+- Arrival of a newer reply supersedes the previous reply, so the display never grows beyond two replies.
+- When a task replacement or status change leaves no useful content, the entire panel orders out and leaves only the character visible.
 
-Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the item and begins its expiration period.
+Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the latest reply; its fade lifetime begins only if a later reply supersedes it.
 
 Live statuses such as "Thinking..." are replaceable state, not historical messages. They disappear or change when the underlying state changes. Attention remains authoritative in the settings panel, so a fading "Approval needed" thought cannot hide an unresolved request.
 
@@ -120,13 +120,13 @@ Thoughts may contain:
 - Verbatim, plain-text assistant responses.
 - A small allowlist of deterministic application statuses, such as ready, thinking, approval needed, or input needed.
 
-Thoughts never contain:
+Thoughts never independently project:
 
 - The user's prompt.
-- Independently projected commands, tool names or output, file paths, diffs, approval payloads, or diagnostics.
+- Commands, tool names or output, file paths, diffs, approval payloads, or diagnostics.
 - HTML or rendered Markdown.
 
-The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, or commands into interactive content. It never separately projects operational payloads, although those strings may be present if the assistant's own reply includes them. Reply text uses its intrinsic height when short. Longer text remains in a 120-point reply viewport with native vertical scrolling and automatic indicators, with no horizontal scroll or second content truncation. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
+The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, tools, or diagnostics into interactive content. It never separately projects operational payloads, although those diagnostic-like strings may be present if the assistant's own reply includes them. Reply text uses its intrinsic height when short. Longer text remains in a 120-point reply viewport with native vertical scrolling and automatic indicators, with no horizontal scroll or second content truncation. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
 
 ### Active composer
 
@@ -149,10 +149,10 @@ Click Through intentionally makes all direct character interaction unavailable. 
 
 `ConversationSurfaceModel` is a main-actor observable presentation model. It owns only:
 
-- `hidden`, `passive`, or `composing` surface state.
-- At most three lightweight display-message values.
+- `hidden`, `passive`, `composing`, or `waiting` surface state.
+- At most two reply display-message values plus one replaceable live status.
 - The identity of the current streaming item.
-- Expiration scheduling metadata.
+- Expiration scheduling metadata for superseded replies.
 
 `PetSession` remains the single source of truth for:
 
@@ -172,10 +172,11 @@ Conceptual state flow:
 ```text
 hidden -- useful response/status --> passive
 passive -- character click -------> composing
-composing -- send ----------------> passive/thinking
+composing -- send ----------------> waiting
+waiting -- turn update -----------> passive/thinking
 composing -- Escape/resign key ---> passive or hidden
 any -- approval/input request ----> passive status + settings panel presentation
-passive -- all items expire ------> hidden
+passive -- content cleared -------> hidden
 ```
 
 ## Character Interaction Changes
@@ -278,7 +279,7 @@ The design uses native macOS materials and controls rather than custom approxima
 
 - The conversation surface is native SwiftUI/AppKit and does not expand the WebKit trust boundary.
 - Display text is plain text; no response-controlled markup or command action is created.
-- Raw tool and request payloads remain in `PetSession` and existing request views.
+- Raw tool and request payloads remain in `PetSession` and existing request views; they are not independently projected into thoughts.
 - The thought buffer is bounded and never persisted; it holds the visible verbatim replies without adding a content-truncation layer.
 - Full drafts and responses are not copied into a persistent second store.
 - Window placement is a general screen-geometry policy, not a collection of avatar- or display-specific offsets.
@@ -287,7 +288,7 @@ The design uses native macOS materials and controls rather than custom approxima
 - Auto-presented attention does not unexpectedly take focus from another application.
 - Renderer failure and WebView recovery cannot erase the native draft or prevent settings-panel access.
 
-The floating surface can contain complete assistant text that may itself be sensitive. Its bounded vertical viewport, brief lifetime, and non-persistence reduce exposure, but verbatim display increases the screen-sharing trade-off compared with an excerpt. The design does not claim to provide screen-sharing privacy; a separate privacy mode would require an explicit product decision and is outside this scope.
+The floating surface can contain complete assistant text that may itself be sensitive. Its bounded vertical viewport and non-persistence do not provide screen-sharing privacy, and the latest reply remains visible until superseded or task replacement. Verbatim display therefore increases the screen-sharing trade-off compared with an excerpt; a separate privacy mode would require an explicit product decision and is outside this scope.
 
 ## Rejected Alternatives
 
@@ -307,11 +308,11 @@ Approvals and structured requests need complete context, robust focus handling, 
 
 ### Pure model tests
 
-- User prompts, tools, paths, diagnostics, and unbounded errors are excluded.
+- User prompts and independently projected operational payloads are excluded; verbatim assistant replies may themselves contain tools, paths, or diagnostic-like strings.
 - Streaming revisions coalesce into one stable display item.
 - Finalization starts expiration without duplicating the response.
-- Message count never exceeds three.
-- Sequence and age produce the expected ordering, dimming, and removal.
+- Reply count never exceeds two, with one replaceable live status.
+- Only superseded previous replies use the existing sequence-and-age dimming and removal.
 - Live statuses replace rather than accumulate.
 - Scheduler cancellation prevents post-disposal changes.
 - Draft content is never owned or cleared by the presentation model.
@@ -360,8 +361,8 @@ Approvals and structured requests need complete context, robust focus handling, 
 - A normal character click produces a focused composer above the character without opening the settings panel.
 - Sending collapses the composer and produces one bounded thinking/response thought.
 - Escape and click-away preserve the draft.
-- Passive thoughts show verbatim assistant replies and allowlisted statuses, contain a bounded history, become progressively dimmer, and disappear. Long replies use a 120-point native vertical viewport.
-- User prompts and operational payloads never appear in passive thoughts.
+- Passive thoughts show verbatim assistant replies and allowlisted statuses, contain two replies plus one replaceable status, and fade only superseded previous replies. Long replies use a 120-point native vertical viewport.
+- User prompts and independently projected operational payloads never appear in passive thoughts; verbatim replies may contain such strings.
 - Right-click opens the reorganized settings panel.
 - Approvals and structured questions open the complete native attention UI automatically without stealing application focus.
 - Full latest response, tool activity, and diagnostics remain accessible in the panel.
