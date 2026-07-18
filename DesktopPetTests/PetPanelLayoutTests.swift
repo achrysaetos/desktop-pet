@@ -12,19 +12,4 @@ final class PetPanelLayoutTests: XCTestCase {
 
         XCTAssertEqual(frame, NSRect(x: 12, y: 12, width: 420, height: 576))
     }
-
-    func testViewStateKeepsAttentionConditionalAndActivityCollapsed() {
-        let quiet = PetPanelViewState(hasAttention: false)
-        XCTAssertEqual(
-            quiet.sections,
-            [.header, .task, .character, .activity, .footer]
-        )
-        XCTAssertFalse(quiet.isActivityExpanded)
-
-        let attention = PetPanelViewState(hasAttention: true)
-        XCTAssertEqual(
-            attention.sections,
-            [.header, .attention, .task, .character, .activity, .footer]
-        )
-    }
 }

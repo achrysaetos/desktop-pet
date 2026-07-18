@@ -105,7 +105,7 @@ final class CharacterCoordinator: NSObject {
     private var webViewHost: CharacterWebViewHost?
     private var hostRecreationFailed = false
     private var characterPanel: CharacterPanel!
-    private var conversationController: (any CharacterConversationControlling)?
+    private var conversationController: ConversationPanelController?
     private var stateAdapter: CharacterStateAdapter!
     private var statusItem: NSStatusItem?
     private var cancellables: Set<AnyCancellable> = []

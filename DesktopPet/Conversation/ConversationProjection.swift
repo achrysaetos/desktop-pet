@@ -3,7 +3,6 @@ import Foundation
 struct ConversationDisplayMessage: Identifiable, Equatable, Sendable {
     let id: UUID
     var text: String
-    let createdAt: Date
     var finalizedAt: Date?
     var opacity: Double
 }
@@ -62,7 +61,6 @@ struct ConversationHistoryProjection {
                     let message = ConversationDisplayMessage(
                         id: UUID(),
                         text: excerpt,
-                        createdAt: now,
                         finalizedAt: nil,
                         opacity: 1
                     )
@@ -85,7 +83,7 @@ struct ConversationHistoryProjection {
             responseMessageID = nil
         }
 
-        updateStatus(for: state, now: now)
+        updateStatus(for: state)
     }
 
     @discardableResult
@@ -148,7 +146,7 @@ struct ConversationHistoryProjection {
         }.min()
     }
 
-    private mutating func updateStatus(for state: PetPresentationState, now: Date) {
+    private mutating func updateStatus(for state: PetPresentationState) {
         let text: String?
         switch state.health {
         case .connecting:
@@ -178,7 +176,6 @@ struct ConversationHistoryProjection {
             let message = ConversationDisplayMessage(
                 id: UUID(),
                 text: text,
-                createdAt: now,
                 finalizedAt: nil,
                 opacity: 1
             )

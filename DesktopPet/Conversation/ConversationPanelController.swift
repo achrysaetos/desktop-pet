@@ -3,14 +3,6 @@ import Combine
 import SwiftUI
 
 @MainActor
-protocol CharacterConversationControlling: AnyObject {
-    func activateFromCharacter()
-    func collapse()
-    func setAnchor(characterFrame: NSRect, visibleFrame: NSRect)
-    func dispose()
-}
-
-@MainActor
 final class ConversationPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -34,7 +26,7 @@ final class ConversationPanel: NSPanel {
 }
 
 @MainActor
-final class ConversationPanelController: NSObject, CharacterConversationControlling {
+final class ConversationPanelController: NSObject {
     static let preferredWidth: CGFloat = 300
     static let maximumHeight: CGFloat = 420
 

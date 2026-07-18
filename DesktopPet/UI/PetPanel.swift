@@ -1,27 +1,6 @@
 import AppKit
 import SwiftUI
 
-enum PetPanelSection: Equatable, Sendable {
-    case header
-    case attention
-    case task
-    case character
-    case activity
-    case footer
-}
-
-struct PetPanelViewState: Equatable, Sendable {
-    let hasAttention: Bool
-    var isActivityExpanded = false
-
-    var sections: [PetPanelSection] {
-        var result: [PetPanelSection] = [.header]
-        if hasAttention { result.append(.attention) }
-        result.append(contentsOf: [.task, .character, .activity, .footer])
-        return result
-    }
-}
-
 enum PetPanelGeometry {
     static let visibleInset: CGFloat = 12
 
@@ -112,15 +91,6 @@ final class PetPanelController: NSObject {
 
     func presentForPendingRequest() {
         open(activate: false)
-    }
-
-    func toggleFromUser() {
-        if panel.isVisible {
-            session.setCollapsed(true)
-            panel.orderOut(nil)
-        } else {
-            open(activate: true)
-        }
     }
 
     func setFrame(_ frame: NSRect, visibleFrame: NSRect) {

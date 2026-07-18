@@ -8,14 +8,12 @@ final class ConversationAccessibilityTests: XCTestCase {
         let streaming = ConversationDisplayMessage(
             id: UUID(),
             text: "Still streaming",
-            createdAt: now,
             finalizedAt: nil,
             opacity: 1
         )
         let completed = ConversationDisplayMessage(
             id: UUID(),
             text: "Reply complete.",
-            createdAt: now,
             finalizedAt: now,
             opacity: 1
         )
@@ -35,7 +33,6 @@ final class ConversationAccessibilityTests: XCTestCase {
         let completed = ConversationDisplayMessage(
             id: id,
             text: "Reply complete.",
-            createdAt: now,
             finalizedAt: now,
             opacity: 1
         )
