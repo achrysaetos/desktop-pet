@@ -72,6 +72,11 @@ enum ConversationPanelActivationPolicy {
     }
 }
 
+struct ConversationPanelSurfaceSnapshot: Equatable {
+    let state: ConversationSurfaceState
+    let isStopEnabled: Bool
+}
+
 @MainActor
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
     static let preferredWidth: CGFloat = 300
@@ -115,6 +120,13 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             session?.responseText ?? ""
         })
         updatePanelPresentation()
+    }
+
+    var surfaceSnapshot: ConversationPanelSurfaceSnapshot {
+        ConversationPanelSurfaceSnapshot(
+            state: model.state,
+            isStopEnabled: model.isStopEnabled
+        )
     }
 
     func activateFromCharacter() {
@@ -206,7 +218,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             model: model,
             panelState: panelState,
             onSubmit: { [weak self] action in self?.submit(action) },
-            onStop: { [weak self] in self?.stop() },
+            onStop: { [weak self] in _ = self?.stopCurrentTurn() },
             onCollapse: { [weak self] in self?.collapse() },
             onContentSizeChange: { [weak self] in
                 DispatchQueue.main.async { self?.refitAndPosition() }
@@ -354,20 +366,21 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         }
     }
 
-    private func stop() {
+    @discardableResult
+    func stopCurrentTurn() -> Task<Void, Never>? {
         guard
             !disposed,
             model.state == .waiting,
             model.isStopEnabled,
             let taskID = session.threadInfo?.id,
             let turnID = session.petOwnedTurnID
-        else { return }
+        else { return nil }
         model.markStopSubmitted()
         let interrupt = (taskID: taskID, turnID: turnID)
         submittedInterrupt = interrupt
         stopTask?.cancel()
         let session = session
-        stopTask = Task { @MainActor [weak self, session] in
+        let task = Task { @MainActor [weak self, session] in
             let submitted = await session.stop()
             guard
                 !Task.isCancelled,
@@ -386,6 +399,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             }
             self.reconcileWaitingState()
         }
+        stopTask = task
+        return task
     }
 
     private func restoreOwnedWaitingIfNeeded() {

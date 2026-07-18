@@ -120,37 +120,103 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
-    func testActivationRestoresWaitingOnlyForCurrentPetOwnedTurn() {
-        XCTAssertTrue(
-            ConversationPanelActivationPolicy.shouldRestoreWaiting(
-                hasCurrentTask: true,
-                petOwnedTurnID: "pet-turn"
-            )
-        )
-        XCTAssertFalse(
-            ConversationPanelActivationPolicy.shouldRestoreWaiting(
-                hasCurrentTask: true,
-                petOwnedTurnID: nil
-            ),
-            "An external active turn must not show a stoppable waiting surface."
-        )
-        XCTAssertFalse(
-            ConversationPanelActivationPolicy.shouldRestoreWaiting(
-                hasCurrentTask: false,
-                petOwnedTurnID: "pet-turn"
-            )
-        )
+    func testOwnedTurnActivationEntersWaitingWithStopEnabled() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Keep thinking"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+
+        controller.activateFromCharacter()
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+        XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
     }
 
-    func testRestoredPetOwnedTurnLeavesWaitingWhenItCompletes() {
-        XCTAssertTrue(
-            ConversationPanelSubmissionPolicy.shouldLeaveWaiting(
-                sendResult: true,
-                hasDraft: false,
-                isSubmitting: false,
-                isTurnActive: false
+    func testExternalActiveTurnActivationDoesNotEnterWaiting() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.receive(.turnStarted(threadId: "task", turnId: "external-turn"))
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+
+        controller.activateFromCharacter()
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        XCTAssertFalse(controller.surfaceSnapshot.isStopEnabled)
+    }
+
+    func testCollapseAndReopenKeepsSubmittedStopLatchedForOwnedTurn() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Keep thinking"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        controller.activateFromCharacter()
+
+        let firstStop = try XCTUnwrap(controller.stopCurrentTurn())
+        await firstStop.value
+        controller.collapse()
+        controller.activateFromCharacter()
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+        XCTAssertFalse(controller.surfaceSnapshot.isStopEnabled)
+        XCTAssertNil(controller.stopCurrentTurn())
+        let interruptCalls = await service.interruptCallCount()
+        XCTAssertEqual(interruptCalls, 1)
+    }
+
+    func testFailedStopReenablesStopForOwnedTurn() async throws {
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            interruptFailures: 1
+        )
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Keep thinking"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        controller.activateFromCharacter()
+
+        let stop = try XCTUnwrap(controller.stopCurrentTurn())
+        await stop.value
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+        XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
+        let interruptCalls = await service.interruptCallCount()
+        XCTAssertEqual(interruptCalls, 1)
+    }
+
+    func testRestoredOwnedTurnLeavesWaitingWhenItCompletes() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Keep thinking"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        controller.activateFromCharacter()
+
+        session.receive(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
             )
         )
+
+        XCTAssertNotEqual(controller.surfaceSnapshot.state, .waiting)
     }
 
     func testTaskReplacementClearsOldResponseAndStatusBeforeThrottledDelivery() async throws {
@@ -323,13 +389,17 @@ private actor ConversationPanelTestService: CodexServing {
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private var startedThreadIDs: [String]
     private let turnGate: ConversationPanelTestGate?
+    private var interruptFailures: Int
+    private var interruptCalls = 0
 
     init(
         startedThreadIDs: [String],
-        turnGate: ConversationPanelTestGate? = nil
+        turnGate: ConversationPanelTestGate? = nil,
+        interruptFailures: Int = 0
     ) {
         self.startedThreadIDs = startedThreadIDs
         self.turnGate = turnGate
+        self.interruptFailures = interruptFailures
     }
 
     func connect(
@@ -370,7 +440,12 @@ private actor ConversationPanelTestService: CodexServing {
     }
 
     func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {}
-    func interrupt(threadId: String, turnId: String) async throws {}
+    func interrupt(threadId: String, turnId: String) async throws {
+        interruptCalls += 1
+        guard interruptFailures > 0 else { return }
+        interruptFailures -= 1
+        throw ConversationPanelTestError.interruptFailed
+    }
     func respond(requestId: RPCID, result: JSONValue) async throws {}
 
     func emit(_ event: CodexEvent) async {
@@ -380,6 +455,12 @@ private actor ConversationPanelTestService: CodexServing {
     func disconnect() async {
         eventHandler = nil
     }
+
+    func interruptCallCount() -> Int { interruptCalls }
+}
+
+private enum ConversationPanelTestError: Error {
+    case interruptFailed
 }
 
 private final class ConversationPanelTestPreferencesStore:
