@@ -27,6 +27,7 @@ enum CharacterPlacement {
     static let panelSize = NSSize(width: 420, height: 640)
     static let panelGap: CGFloat = 12
     static let conversationGap: CGFloat = 10
+    static let conversationOverlapRatio: CGFloat = 0.18
     static let conversationVisibleInset: CGFloat = 12
 
     static func normalizedPosition(
@@ -173,12 +174,16 @@ enum CharacterPlacement {
             height: min(max(surfaceSize.height, 0), max(usableFrame.height, 0))
         )
         let centeredX = characterFrame.midX - size.width / 2
+        let minimumX = usableFrame.minX
+        let maximumX = max(minimumX, usableFrame.maxX - size.width)
+        let clampedX = min(max(centeredX, minimumX), maximumX)
+        let overlap = characterFrame.height * conversationOverlapRatio
         let aboveOrigin = NSPoint(
-            x: centeredX,
-            y: characterFrame.maxY + conversationGap
+            x: clampedX,
+            y: characterFrame.maxY - overlap
         )
         let belowOrigin = NSPoint(
-            x: centeredX,
+            x: clampedX,
             y: characterFrame.minY - conversationGap - size.height
         )
         let aboveFrame = NSRect(origin: aboveOrigin, size: size)
@@ -193,7 +198,7 @@ enum CharacterPlacement {
             side = .below
             proposedOrigin = belowOrigin
         } else {
-            let roomAbove = usableFrame.maxY - characterFrame.maxY - conversationGap
+            let roomAbove = usableFrame.maxY - characterFrame.maxY + overlap
             let roomBelow = characterFrame.minY - usableFrame.minY - conversationGap
             side = roomAbove >= roomBelow ? .above : .below
             proposedOrigin = side == .above ? aboveOrigin : belowOrigin

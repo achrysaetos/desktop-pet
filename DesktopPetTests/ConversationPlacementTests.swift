@@ -3,6 +3,26 @@ import XCTest
 @testable import DesktopPet
 
 final class ConversationPlacementTests: XCTestCase {
+    func testResetPositionPlacesConversationAboveWithEighteenPercentOverlap() {
+        let visible = NSRect(x: 0, y: 0, width: 1_600, height: 1_000)
+        let characterSize = CharacterScale.medium.windowSize
+        let characterFrame = NSRect(
+            origin: CharacterPlacement.resetOrigin(size: characterSize, in: visible),
+            size: characterSize
+        )
+
+        let placement = CharacterPlacement.conversationPlacement(
+            surfaceSize: NSSize(width: 300, height: 80),
+            characterFrame: characterFrame,
+            visibleFrame: visible
+        )
+
+        XCTAssertEqual(placement.side, .above)
+        XCTAssertEqual(placement.frame.origin.x, 1_288, accuracy: 0.001)
+        XCTAssertEqual(placement.frame.origin.y, 888.64, accuracy: 0.001)
+        XCTAssertEqual(placement.frame.size, NSSize(width: 300, height: 80))
+    }
+
     func testPrefersCenteredPlacementAboveThenFallsBackBelow() {
         let visible = NSRect(x: 0, y: 0, width: 1_200, height: 900)
         let surface = NSSize(width: 300, height: 100)
@@ -13,7 +33,9 @@ final class ConversationPlacementTests: XCTestCase {
             visibleFrame: visible
         )
         XCTAssertEqual(above.side, .above)
-        XCTAssertEqual(above.frame, NSRect(x: 460, y: 662, width: 300, height: 100))
+        XCTAssertEqual(above.frame.origin.x, 460, accuracy: 0.001)
+        XCTAssertEqual(above.frame.origin.y, 588.64, accuracy: 0.001)
+        XCTAssertEqual(above.frame.size, surface)
 
         let below = CharacterPlacement.conversationPlacement(
             surfaceSize: surface,
@@ -31,7 +53,7 @@ final class ConversationPlacementTests: XCTestCase {
             visibleFrame: NSRect(x: 0, y: 0, width: 250, height: 180)
         )
 
-        XCTAssertEqual(placement.side, .below)
+        XCTAssertEqual(placement.side, .above)
         XCTAssertEqual(placement.frame, NSRect(x: 12, y: 12, width: 226, height: 156))
     }
 }
