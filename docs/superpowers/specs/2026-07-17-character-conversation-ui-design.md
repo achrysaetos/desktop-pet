@@ -116,17 +116,17 @@ Live statuses such as "Thinking..." are replaceable state, not historical messag
 
 Thoughts may contain:
 
-- Plain-text excerpts of assistant responses.
+- Verbatim, plain-text assistant responses.
 - A small allowlist of deterministic application statuses, such as ready, thinking, approval needed, or input needed.
 
 Thoughts never contain:
 
 - The user's prompt.
-- Raw commands, tool names, tool output, file paths, diffs, approval payloads, or diagnostics.
+- Independently projected commands, tool payloads, approval payloads, or diagnostics.
 - Unbounded error descriptions.
 - HTML or rendered Markdown.
 
-Assistant excerpts are derived locally from existing response text, normalized to plain text, and truncated by character and line count. This does not make another model request and does not store another full response. The complete selectable response remains available in the settings panel's Activity disclosure.
+The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, or commands into interactive content. Reply text uses its intrinsic height when short. Longer text remains in a 120-point reply viewport with native vertical scrolling and automatic indicators, with no horizontal scroll or second content truncation. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
 
 ### Active composer
 
@@ -187,7 +187,7 @@ The native interaction overlay remains responsible for distinguishing clicks fro
 - Accessibility press requests conversation activation.
 - Drag behavior, drag threshold, hover throttling, and direct-interaction renderer state remain unchanged.
 
-`CharacterCoordinator` creates and retains the conversation controller, routes interaction intents, and requests placement updates. It does not own message expiration or response excerpt rules.
+`CharacterCoordinator` creates and retains the conversation controller, routes interaction intents, and requests placement updates. It does not own message expiration or response display-projection rules.
 
 ## Settings and Attention Panel
 
@@ -279,15 +279,15 @@ The design uses native macOS materials and controls rather than custom approxima
 - The conversation surface is native SwiftUI/AppKit and does not expand the WebKit trust boundary.
 - Display text is plain text; no response-controlled markup or command action is created.
 - Raw tool and request payloads remain in `PetSession` and existing request views.
-- The thought buffer is bounded to three small values and is never persisted.
-- Full drafts and responses are not duplicated into a second store.
+- The thought buffer is bounded and never persisted; it holds the visible verbatim replies without adding a content-truncation layer.
+- Full drafts and responses are not copied into a persistent second store.
 - Window placement is a general screen-geometry policy, not a collection of avatar- or display-specific offsets.
 - Window observers, Combine subscriptions, and scheduled work are cancelled during disposal.
 - Passive windows ignore mouse input and cannot create invisible click-blocking regions.
 - Auto-presented attention does not unexpectedly take focus from another application.
 - Renderer failure and WebView recovery cannot erase the native draft or prevent settings-panel access.
 
-The floating surface can contain assistant text that may itself be sensitive. The bounded excerpt, brief lifetime, and non-persistence reduce exposure, but the design does not claim to provide screen-sharing privacy. A separate privacy mode would require an explicit product decision and is outside this scope.
+The floating surface can contain complete assistant text that may itself be sensitive. Its bounded vertical viewport, brief lifetime, and non-persistence reduce exposure, but verbatim display increases the screen-sharing trade-off compared with an excerpt. The design does not claim to provide screen-sharing privacy; a separate privacy mode would require an explicit product decision and is outside this scope.
 
 ## Rejected Alternatives
 
@@ -360,7 +360,7 @@ Approvals and structured requests need complete context, robust focus handling, 
 - A normal character click produces a focused composer above the character without opening the settings panel.
 - Sending collapses the composer and produces one bounded thinking/response thought.
 - Escape and click-away preserve the draft.
-- Passive thoughts show only assistant excerpts and allowlisted statuses, contain at most three items, become progressively dimmer, and disappear.
+- Passive thoughts show verbatim assistant replies and allowlisted statuses, contain a bounded history, become progressively dimmer, and disappear. Long replies use a 120-point native vertical viewport.
 - User prompts and operational payloads never appear in passive thoughts.
 - Right-click opens the reorganized settings panel.
 - Approvals and structured questions open the complete native attention UI automatically without stealing application focus.

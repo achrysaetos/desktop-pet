@@ -50,13 +50,11 @@ struct ConversationHistoryProjection {
                 responseMessageID = nil
             } else {
                 materializedNonemptyResponse = true
-                let excerpt = ConversationExcerptPolicy.excerpt(from: response)
-                    ?? "Reply ready — open Activity."
                 if
                     let responseMessageID,
                     let index = messages.firstIndex(where: { $0.id == responseMessageID })
                 {
-                    messages[index].text = excerpt
+                    messages[index].text = response
                 } else {
                     if let index = messages.indices.last,
                        messages[index].supersededAt == nil
@@ -65,7 +63,7 @@ struct ConversationHistoryProjection {
                     }
                     let message = ConversationDisplayMessage(
                         id: UUID(),
-                        text: excerpt,
+                        text: response,
                         createdAt: now,
                         finalizedAt: nil,
                         supersededAt: nil,

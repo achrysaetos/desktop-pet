@@ -58,17 +58,30 @@ struct ConversationSurfaceView: View {
 
     private func thought(_ message: ConversationDisplayMessage) -> some View {
         HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-            Text(verbatim: message.text)
-                .font(ConversationBubbleMetrics.swiftUIFont)
-                .foregroundStyle(.primary)
-                .lineSpacing(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            ViewThatFits(in: .vertical) {
+                replyText(message.text)
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    replyText(message.text)
+                }
+                .frame(maxHeight: 120, alignment: .top)
+            }
+            .frame(maxHeight: 120, alignment: .top)
         }
             .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)
             .conversationBubble()
             .opacity(message.opacity)
-            .accessibilityLabel("Desktop Pet says: \(message.text)")
+            .accessibilityLabel("Desktop Pet says")
+            .accessibilityValue(message.text)
+    }
+
+    private func replyText(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(ConversationBubbleMetrics.swiftUIFont)
+            .foregroundStyle(.primary)
+            .lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var thoughtTail: some View {

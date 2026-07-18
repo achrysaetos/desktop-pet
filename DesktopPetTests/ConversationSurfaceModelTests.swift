@@ -1,4 +1,6 @@
+import AppKit
 import Combine
+import SwiftUI
 import XCTest
 @testable import DesktopPet
 
@@ -211,6 +213,72 @@ final class ConversationSurfaceModelTests: XCTestCase {
         withExtendedLifetime(statusObservation) {}
     }
 
+    func testLongReplyUsesACompactBoundedSurfaceHeight() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 9_500)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(health: .working, turnID: "turn", responseRevision: 1),
+            responseText: { String(repeating: "A reply line that must scroll.\n", count: 200) }
+        )
+        let session = PetSession(
+            serviceFactory: { fatalError("The surface test does not connect.") },
+            preferencesStore: ConversationSurfaceTestPreferencesStore()
+        )
+        let hostingView = NSHostingView(
+            rootView: ConversationSurfaceView(
+                session: session,
+                model: model,
+                panelState: ConversationPanelViewState(),
+                onSubmit: { _ in },
+                onStop: {},
+                onCollapse: {},
+                onContentSizeChange: {}
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 420)
+        hostingView.layoutSubtreeIfNeeded()
+
+        let scrollView = firstDescendant(of: NSScrollView.self, in: hostingView)
+
+        XCTAssertLessThanOrEqual(hostingView.fittingSize.height, 180)
+        XCTAssertNotNil(scrollView)
+        XCTAssertEqual(scrollView?.hasVerticalScroller, true)
+        XCTAssertEqual(scrollView?.hasHorizontalScroller, false)
+    }
+
+    func testShortReplyRetainsIntrinsicHeightWithoutScroller() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 9_600)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(health: .working, turnID: "turn", responseRevision: 1),
+            responseText: { "A short reply." }
+        )
+        let session = PetSession(
+            serviceFactory: { fatalError("The surface test does not connect.") },
+            preferencesStore: ConversationSurfaceTestPreferencesStore()
+        )
+        let hostingView = NSHostingView(
+            rootView: ConversationSurfaceView(
+                session: session,
+                model: model,
+                panelState: ConversationPanelViewState(),
+                onSubmit: { _ in },
+                onStop: {},
+                onCollapse: {},
+                onContentSizeChange: {}
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 420)
+        hostingView.layoutSubtreeIfNeeded()
+
+        XCTAssertLessThan(hostingView.fittingSize.height, 100)
+        XCTAssertNil(firstDescendant(of: NSScrollView.self, in: hostingView))
+    }
+
     private func presentation(
         health: PetPresentationHealth,
         turnID: String?,
@@ -228,6 +296,22 @@ final class ConversationSurfaceModelTests: XCTestCase {
             pendingAttentionRequests: []
         )
     }
+}
+
+private final class ConversationSurfaceTestPreferencesStore:
+    PetPreferencesStoring,
+    @unchecked Sendable
+{
+    func load() -> PetPreferences { PetPreferences() }
+    func save(_ preferences: PetPreferences) {}
+}
+
+private func firstDescendant<View: NSView>(of type: View.Type, in root: NSView) -> View? {
+    if let match = root as? View { return match }
+    for subview in root.subviews {
+        if let match = firstDescendant(of: type, in: subview) { return match }
+    }
+    return nil
 }
 
 @MainActor

@@ -349,18 +349,19 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertNil(projection.liveStatus)
     }
 
-    func testTaskReplacementClearsThoughtsAndUnsafeOnlyResponseUsesFallback() {
+    func testTaskReplacementClearsThoughtsAfterShowingVerbatimStructuredReply() {
         var projection = ConversationHistoryProjection()
         let now = Date(timeIntervalSinceReferenceDate: 7_000)
+        let response = "https://example.com/private\n\n`let token = value`\n/path/to/report"
 
         projection.consume(
             state(taskID: "first", turnID: "turn", revision: 1),
-            responseText: { "https://example.com/private" },
+            responseText: { response },
             now: now
         )
         XCTAssertEqual(
             projection.visibleMessages(at: now).map(\.text),
-            ["Reply ready — open Activity."]
+            [response]
         )
 
         projection.consume(
@@ -369,6 +370,24 @@ final class ConversationProjectionTests: XCTestCase {
             now: now.addingTimeInterval(1)
         )
         XCTAssertTrue(projection.visibleMessages(at: now.addingTimeInterval(1)).isEmpty)
+    }
+
+    func testResponseLongerThanExcerptBudgetIsPreservedVerbatim() {
+        var projection = ConversationHistoryProjection()
+        let now = Date(timeIntervalSinceReferenceDate: 7_500)
+        let response = String(repeating: "long reply paragraph ", count: 40)
+            + "\n\nfinal line with \u{1F9D1}\u{1F3FD}\u{200D}\u{1F4BB}"
+
+        projection.consume(
+            state(taskID: "task", turnID: "turn", revision: 1),
+            responseText: { response },
+            now: now
+        )
+
+        let message = projection.visibleMessages(at: now).first
+        XCTAssertEqual(message?.text, response)
+        XCTAssertGreaterThan(response.utf8.count, 512)
+        XCTAssertGreaterThan(response.count, 180)
     }
 
     func testTaskReplacementWithUnchangedRevisionDoesNotRereadResponse() {
