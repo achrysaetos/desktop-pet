@@ -30,11 +30,11 @@
 - Consumes: `ConversationDisplayMessage.text`, the fixed 120-point reply cap, and the existing `onContentSizeChange` callback.
 - Produces: `ConversationSurfaceView.onScrollableContentChange: (Bool) -> Void`; the controller uses this value only while passive.
 
-- [ ] **Step 1: Add failing compact-height regressions**
+- [x] **Step 1: Add failing compact-height regressions**
 
 Add a hosting-view test using four explicit response lines and an initial 80-point frame. Assert that the first layout does not expose a native vertical indicator and that resizing to `fittingSize` does not change whether the response is considered scrollable. Add a controller test asserting that the same passive response is immediately click-through.
 
-- [ ] **Step 2: Run the focused tests and verify RED**
+- [x] **Step 2: Run the focused tests and verify RED**
 
 Run:
 
@@ -44,7 +44,7 @@ xcodebuild test -project DesktopPet.xcodeproj -scheme DesktopPet -destination 'p
 
 Expected: the compact multiline tests fail because `ViewThatFits` temporarily selects a vertical scroller from the 80-point proposal.
 
-- [ ] **Step 3: Replace the conditional branch with intrinsic capped scrolling**
+- [x] **Step 3: Replace the conditional branch with intrinsic capped scrolling**
 
 Use this shape for every displayed reply:
 
@@ -59,15 +59,15 @@ ScrollView(.vertical, showsIndicators: false) {
 
 Aggregate content heights with a preference keyed by message ID. Call `onScrollableContentChange` with `true` only when a currently rendered response exceeds 120 points.
 
-- [ ] **Step 4: Replace native-tree hit testing with the overflow signal**
+- [x] **Step 4: Replace native-tree hit testing with the overflow signal**
 
 Store the latest overflow boolean in `ConversationPanelController`, update `panel.ignoresMouseEvents` when passive, and remove `passiveHitTestingTask`, `schedulePassiveMouseEventHandlingUpdate()`, and `NSView.hasLaidOutScrollView()`.
 
-- [ ] **Step 5: Run focused tests and verify GREEN**
+- [x] **Step 5: Run focused tests and verify GREEN**
 
 Expected: compact multiline replies remain intrinsic and click-through; long replies remain mouse-enabled and scrollable; transition tests pass without a timer.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add DesktopPet/Conversation/ConversationSurfaceView.swift DesktopPet/Conversation/ConversationPanelController.swift DesktopPetTests/ConversationSurfaceModelTests.swift DesktopPetTests/ConversationPanelTests.swift docs/superpowers/plans/2026-07-18-stable-reply-scrolling.md
@@ -84,23 +84,23 @@ git commit -m "fix: stabilize compact reply scrolling"
 - Consumes: `[ConversationDisplayMessage]`.
 - Produces: an equatable animation value containing message IDs and opacity only.
 
-- [ ] **Step 1: Add a failing animation-value test**
+- [x] **Step 1: Add a failing animation-value test**
 
 Create two otherwise identical messages whose text differs and assert their animation values are equal. Change opacity and assert the values differ.
 
-- [ ] **Step 2: Run the focused test and verify RED**
+- [x] **Step 2: Run the focused test and verify RED**
 
 Expected: compilation fails because the text-independent animation value does not exist yet.
 
-- [ ] **Step 3: Implement the minimal animation value**
+- [x] **Step 3: Implement the minimal animation value**
 
 Key the existing 0.25-second message animation to message IDs and opacity. Do not include response text, timestamps, or finalization metadata.
 
-- [ ] **Step 4: Run focused tests and verify GREEN**
+- [x] **Step 4: Run focused tests and verify GREEN**
 
 Expected: streamed text changes no longer restart the animation; insertion, removal, and superseded-response fading remain animated.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add DesktopPet/Conversation/ConversationSurfaceView.swift DesktopPetTests/ConversationSurfaceModelTests.swift
@@ -115,15 +115,15 @@ git commit -m "fix: avoid animating streamed reply text"
 **Interfaces:**
 - Produces: documentation matching branchless intrinsic reply sizing, hidden indicators, and content-driven passive interaction.
 
-- [ ] **Step 1: Update the design documentation**
+- [x] **Step 1: Update the design documentation**
 
 Document the 120-point intrinsic cap, hidden native indicator, wheel/trackpad scrolling, and the rule that only measured overflow enables passive mouse handling.
 
-- [ ] **Step 2: Run complete verification**
+- [x] **Step 2: Run complete verification**
 
 Run the focused conversation suites, complete `xcodebuild test`, `npm run check`, and `git diff --check`.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/superpowers/specs/2026-07-17-character-conversation-ui-design.md

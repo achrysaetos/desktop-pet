@@ -126,7 +126,7 @@ Thoughts never independently project:
 - Commands, tool names or output, file paths, diffs, approval payloads, or diagnostics.
 - HTML or rendered Markdown.
 
-The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, tools, or diagnostics into interactive content. It never separately projects operational payloads, although those diagnostic-like strings may be present if the assistant's own reply includes them. Reply text uses its intrinsic height when short. Longer text remains in a 120-point reply viewport with native vertical scrolling and automatic indicators, with no horizontal scroll or second content truncation. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
+The conversation projection keeps the current assistant reply verbatim and only in memory; it does not parse Markdown or turn URLs, paths, tools, or diagnostics into interactive content. It never separately projects operational payloads, although those diagnostic-like strings may be present if the assistant's own reply includes them. Every reply uses one intrinsically sized vertical scroll container capped at 120 points, so short text has no reserved blank space and overflow begins at one consistent rendered height. The native indicator stays hidden, while trackpad and wheel scrolling remain available; there is no horizontal scroll or second content truncation. Measured overflow, rather than transient AppKit subview presence, controls whether a passive reply accepts mouse events. This avoids an excerpt/fallback path and favors complete replies, but means sensitive content present in an assistant reply can be visible while the floating surface is on screen. The complete selectable response remains available in the settings panel's Activity disclosure.
 
 ### Active composer
 
@@ -361,7 +361,7 @@ Approvals and structured requests need complete context, robust focus handling, 
 - A normal character click produces a focused composer above the character without opening the settings panel.
 - Sending collapses the composer and produces one bounded thinking/response thought.
 - Escape and click-away preserve the draft.
-- Passive thoughts show verbatim assistant replies and allowlisted statuses, contain two replies plus one replaceable status, and fade only superseded previous replies. Long replies use a 120-point native vertical viewport.
+- Passive thoughts show verbatim assistant replies and allowlisted statuses, contain two replies plus one replaceable status, and fade only superseded previous replies. Replies use intrinsic height up to a fixed 120-point vertical viewport; measured overflow enables wheel and trackpad scrolling without a visible indicator.
 - User prompts and independently projected operational payloads never appear in passive thoughts; verbatim replies may contain such strings.
 - Right-click opens the reorganized settings panel.
 - Approvals and structured questions open the complete native attention UI automatically without stealing application focus.
