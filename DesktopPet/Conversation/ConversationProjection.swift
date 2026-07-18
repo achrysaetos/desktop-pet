@@ -27,7 +27,6 @@ struct ConversationHistoryProjection {
     ) {
         if taskID != state.taskID {
             taskID = state.taskID
-            responseRevision = nil
             responseMessageID = nil
             statusMessageID = nil
             trackedTurnID = nil

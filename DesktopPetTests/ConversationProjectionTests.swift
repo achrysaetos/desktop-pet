@@ -191,6 +191,127 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertTrue(projection.visibleMessages(at: now.addingTimeInterval(1)).isEmpty)
     }
 
+    func testTaskReplacementWithUnchangedRevisionDoesNotRereadResponse() {
+        var projection = ConversationHistoryProjection()
+        let now = Date(timeIntervalSinceReferenceDate: 8_000)
+        var reads = 0
+
+        projection.consume(
+            state(taskID: "first", turnID: "turn", revision: 1),
+            responseText: {
+                reads += 1
+                return "First task response."
+            },
+            now: now
+        )
+        projection.consume(
+            state(taskID: "second", turnID: nil, revision: 1, health: .ready),
+            responseText: {
+                reads += 1
+                return "Stale first task response."
+            },
+            now: now.addingTimeInterval(1)
+        )
+
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(projection.visibleMessages(at: now.addingTimeInterval(1)).isEmpty)
+    }
+
+    func testTaskLossAndRestorationWithUnchangedRevisionDoesNotRereadResponse() {
+        var projection = ConversationHistoryProjection()
+        let now = Date(timeIntervalSinceReferenceDate: 8_100)
+        var reads = 0
+
+        projection.consume(
+            state(taskID: "first", turnID: "turn", revision: 1),
+            responseText: {
+                reads += 1
+                return "First task response."
+            },
+            now: now
+        )
+        projection.consume(
+            state(taskID: nil, turnID: nil, revision: 1, health: .ready),
+            responseText: {
+                reads += 1
+                return "Stale first task response."
+            },
+            now: now.addingTimeInterval(1)
+        )
+        projection.consume(
+            state(taskID: "first", turnID: nil, revision: 1, health: .ready),
+            responseText: {
+                reads += 1
+                return "Stale first task response."
+            },
+            now: now.addingTimeInterval(2)
+        )
+        projection.consume(
+            state(taskID: nil, turnID: nil, revision: 1, health: .ready),
+            responseText: {
+                reads += 1
+                return "Stale first task response."
+            },
+            now: now.addingTimeInterval(3)
+        )
+        projection.consume(
+            state(taskID: "second", turnID: nil, revision: 1, health: .ready),
+            responseText: {
+                reads += 1
+                return "Stale first task response."
+            },
+            now: now.addingTimeInterval(4)
+        )
+
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(projection.visibleMessages(at: now.addingTimeInterval(4)).isEmpty)
+    }
+
+    func testChangedRevisionAfterTaskReplacementIsReadExactlyOnce() {
+        var projection = ConversationHistoryProjection()
+        let now = Date(timeIntervalSinceReferenceDate: 8_200)
+        var reads = 0
+
+        projection.consume(
+            state(taskID: "first", turnID: "turn", revision: 1),
+            responseText: {
+                reads += 1
+                return "First task response."
+            },
+            now: now
+        )
+        projection.consume(
+            state(taskID: "second", turnID: nil, revision: 1, health: .ready),
+            responseText: {
+                reads += 1
+                return "Stale first task response."
+            },
+            now: now.addingTimeInterval(1)
+        )
+        projection.consume(
+            state(taskID: "second", turnID: "turn", revision: 2),
+            responseText: {
+                reads += 1
+                return "Second task response."
+            },
+            now: now.addingTimeInterval(2)
+        )
+        projection.consume(
+            state(taskID: "second", turnID: "turn", revision: 2),
+            responseText: {
+                reads += 1
+                return "Second task response."
+            },
+            now: now.addingTimeInterval(3)
+        )
+
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(
+            projection.visibleMessages(at: now.addingTimeInterval(3)).map(\.text),
+            ["Second task response."]
+        )
+    }
+
     private func state(
         taskID: String?,
         turnID: String?,
