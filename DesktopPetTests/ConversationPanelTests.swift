@@ -4,6 +4,11 @@ import XCTest
 
 @MainActor
 final class ConversationPanelTests: XCTestCase {
+    func testConversationUsesSharedFloatingSurfaceMetrics() {
+        XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
+        XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
+    }
+
     func testConversationPanelIsBorderlessFloatingAndCanFocusOnlyWhenNeeded() {
         let panel = ConversationPanel(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),

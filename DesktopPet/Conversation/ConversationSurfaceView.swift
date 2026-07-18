@@ -70,7 +70,7 @@ struct ConversationSurfaceView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .frame(width: 300)
+        .frame(width: PetSurfaceMetrics.width)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.state)
         .animation(
             reduceMotion

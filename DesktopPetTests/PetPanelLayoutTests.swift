@@ -27,19 +27,40 @@ final class PetPanelLayoutTests: XCTestCase {
         XCTAssertEqual(frame, NSRect(x: 12, y: 12, width: 420, height: 576))
     }
 
-    func testViewStateKeepsAttentionConditionalAndActivityCollapsed() {
-        let quiet = PetPanelViewState(hasAttention: false)
-        XCTAssertEqual(
-            quiet.sections,
-            [.header, .task, .character, .activity, .footer]
-        )
-        XCTAssertFalse(quiet.isActivityExpanded)
+    func testDisclosureStateStartsCollapsedAndKeepsOnlyOneSectionOpen() {
+        var state = PetPanelViewState()
 
-        let attention = PetPanelViewState(hasAttention: true)
+        XCTAssertNil(state.expandedSection)
+
+        state.setExpanded(.task, true)
+        XCTAssertEqual(state.expandedSection, .task)
+
+        state.setExpanded(.character, true)
+        XCTAssertEqual(state.expandedSection, .character)
+
+        state.setExpanded(.task, false)
+        XCTAssertEqual(state.expandedSection, .character)
+
+        state.setExpanded(.character, false)
+        XCTAssertNil(state.expandedSection)
+    }
+
+    func testCollapsedSummariesAreCompactAndDerived() {
         XCTAssertEqual(
-            attention.sections,
-            [.header, .attention, .task, .character, .activity, .footer]
+            PetPanelSummary.task(folderPath: "/Users/pet/desktop-pet", model: "gpt-5"),
+            "desktop-pet · gpt-5"
         )
+        XCTAssertEqual(
+            PetPanelSummary.task(folderPath: nil, model: nil),
+            "No workspace · Default"
+        )
+        XCTAssertEqual(
+            PetPanelSummary.character(avatar: .female, scale: .medium),
+            "Female · Medium"
+        )
+        XCTAssertEqual(PetPanelSummary.activity(itemCount: 0, status: "Ready"), "Ready")
+        XCTAssertEqual(PetPanelSummary.activity(itemCount: 1, status: "Ready"), "1 item")
+        XCTAssertEqual(PetPanelSummary.activity(itemCount: 3, status: "Ready"), "3 items")
     }
 
     func testOrdinarySettingsDismissesOnAppDeactivationAndPersistsCollapsed() {

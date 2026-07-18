@@ -80,8 +80,8 @@ struct ConversationPanelSurfaceSnapshot: Equatable {
 
 @MainActor
 final class ConversationPanelController: NSObject, CharacterConversationControlling {
-    static let preferredWidth: CGFloat = 300
-    static let maximumHeight: CGFloat = 420
+    static let preferredWidth = PetSurfaceMetrics.width
+    static let maximumHeight = PetSurfaceMetrics.maximumHeight
 
     private let session: PetSession
     private let model: ConversationSurfaceModel

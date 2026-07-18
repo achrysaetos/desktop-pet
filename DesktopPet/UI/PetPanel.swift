@@ -2,29 +2,53 @@ import AppKit
 import Combine
 import SwiftUI
 
-enum PetPanelSection: Equatable, Sendable {
-    case header
-    case attention
+enum PetPanelDisclosure: Equatable, Sendable {
     case task
     case character
     case activity
-    case footer
 }
 
 struct PetPanelViewState: Equatable, Sendable {
-    let hasAttention: Bool
-    var isActivityExpanded = false
+    private(set) var expandedSection: PetPanelDisclosure? = nil
 
-    var sections: [PetPanelSection] {
-        var result: [PetPanelSection] = [.header]
-        if hasAttention { result.append(.attention) }
-        result.append(contentsOf: [.task, .character, .activity, .footer])
-        return result
+    mutating func setExpanded(_ section: PetPanelDisclosure, _ expanded: Bool) {
+        if expanded {
+            expandedSection = section
+        } else if expandedSection == section {
+            expandedSection = nil
+        }
+    }
+
+    func isExpanded(_ section: PetPanelDisclosure) -> Bool {
+        expandedSection == section
+    }
+}
+
+enum PetPanelSummary {
+    static func task(folderPath: String?, model: String?) -> String {
+        let workspace: String
+        if let folderPath, !folderPath.isEmpty {
+            let component = URL(fileURLWithPath: folderPath).lastPathComponent
+            workspace = component.isEmpty ? folderPath : component
+        } else {
+            workspace = "No workspace"
+        }
+        let modelName = model.flatMap { $0.isEmpty ? nil : $0 } ?? "Default"
+        return "\(workspace) · \(modelName)"
+    }
+
+    static func character(avatar: CharacterAvatar, scale: CharacterScale) -> String {
+        "\(avatar.rawValue.capitalized) · \(scale.rawValue.capitalized)"
+    }
+
+    static func activity(itemCount: Int, status: String) -> String {
+        guard itemCount > 0 else { return status }
+        return itemCount == 1 ? "1 item" : "\(itemCount) items"
     }
 }
 
 enum PetPanelGeometry {
-    static let visibleInset: CGFloat = 12
+    static let visibleInset = PetSurfaceMetrics.visibleInset
 
     static func frame(
         preferredSize: NSSize,
