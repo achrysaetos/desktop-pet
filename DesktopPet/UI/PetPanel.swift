@@ -63,6 +63,44 @@ enum PetPanelGeometry {
     }
 }
 
+struct PetPanelContentMeasurement {
+    private(set) var reportedHeight: CGFloat?
+
+    mutating func report(_ height: CGFloat) -> Bool {
+        guard height.isFinite, height > 0, reportedHeight != height else { return false }
+        reportedHeight = height
+        return true
+    }
+
+    func heightForPresentation(fittingHeight: CGFloat?) -> CGFloat {
+        if let reportedHeight { return reportedHeight }
+        guard let fittingHeight, fittingHeight.isFinite, fittingHeight > 0 else {
+            return PetSurfaceMetrics.minimumHeight
+        }
+        return fittingHeight
+    }
+}
+
+enum PetPanelRefitPolicy {
+    static func frameToApply(
+        contentHeight: CGFloat,
+        currentFrame: NSRect,
+        characterFrame: NSRect,
+        visibleFrame: NSRect
+    ) -> NSRect? {
+        let size = PetPanelGeometry.size(
+            contentHeight: contentHeight,
+            visibleFrame: visibleFrame
+        )
+        let targetFrame = CharacterPlacement.conversationPlacement(
+            surfaceSize: size,
+            characterFrame: characterFrame,
+            visibleFrame: visibleFrame
+        ).frame
+        return targetFrame == currentFrame ? nil : targetFrame
+    }
+}
+
 @MainActor
 final class PetPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -73,7 +111,7 @@ final class PetPanel: NSPanel {
 final class PetPanelController: NSObject {
     private let session: PetSession
     private(set) var panel: PetPanel!
-    private var desiredContentHeight = PetSurfaceMetrics.minimumHeight
+    private var contentMeasurement = PetPanelContentMeasurement()
     private var anchor: (characterFrame: NSRect, visibleFrame: NSRect)?
     private var hostingController: NSHostingController<PetRootView>!
     private var cancellables: Set<AnyCancellable> = []
@@ -127,8 +165,7 @@ final class PetPanelController: NSObject {
             panel.orderOut(nil)
             return
         }
-        measureInitialContentIfNeeded()
-        refitAndPosition()
+        refitAndPosition(contentHeight: contentHeightForPresentation())
         panel.orderFrontRegardless()
     }
 
@@ -136,8 +173,7 @@ final class PetPanelController: NSObject {
         if session.isCollapsed {
             session.setCollapsed(false)
         }
-        measureInitialContentIfNeeded()
-        refitAndPosition()
+        refitAndPosition(contentHeight: contentHeightForPresentation())
         if activate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
@@ -161,7 +197,9 @@ final class PetPanelController: NSObject {
 
     func setAnchor(characterFrame: NSRect, visibleFrame: NSRect) {
         anchor = (characterFrame, visibleFrame)
-        refitAndPosition()
+        refitAndPosition(
+            contentHeight: contentMeasurement.heightForPresentation(fittingHeight: nil)
+        )
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -170,49 +208,49 @@ final class PetPanelController: NSObject {
         if collapsed {
             panel.orderOut(nil)
         } else {
-            measureInitialContentIfNeeded()
-            refitAndPosition()
+            refitAndPosition(contentHeight: contentHeightForPresentation())
             panel.orderFrontRegardless()
         }
     }
 
     private func updateContentHeight(_ height: CGFloat) {
-        guard height.isFinite, height > 0, desiredContentHeight != height else { return }
-        desiredContentHeight = height
-        refitAndPosition()
+        guard contentMeasurement.report(height) else { return }
+        refitAndPosition(contentHeight: height)
     }
 
-    private func measureInitialContentIfNeeded() {
-        guard desiredContentHeight == PetSurfaceMetrics.minimumHeight else { return }
-        hostingController.view.layoutSubtreeIfNeeded()
+    private func contentHeightForPresentation() -> CGFloat {
+        if contentMeasurement.reportedHeight != nil {
+            return contentMeasurement.heightForPresentation(fittingHeight: nil)
+        }
         let fitting = hostingController.sizeThatFits(
             in: NSSize(
                 width: PetSurfaceMetrics.width,
                 height: .greatestFiniteMagnitude
             )
         )
-        guard fitting.height.isFinite, fitting.height > 0 else { return }
-        desiredContentHeight = fitting.height
+        return contentMeasurement.heightForPresentation(fittingHeight: fitting.height)
     }
 
-    private func refitAndPosition() {
+    private func refitAndPosition(contentHeight: CGFloat) {
         let fallbackVisibleFrame = NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 324, height: 444)
         let visibleFrame = anchor?.visibleFrame ?? fallbackVisibleFrame
         let size = PetPanelGeometry.size(
-            contentHeight: desiredContentHeight,
+            contentHeight: contentHeight,
             visibleFrame: visibleFrame
         )
         guard let anchor else {
+            guard panel.contentLayoutRect.size != size else { return }
             panel.setContentSize(size)
             return
         }
-        let placement = CharacterPlacement.conversationPlacement(
-            surfaceSize: size,
+        guard let frame = PetPanelRefitPolicy.frameToApply(
+            contentHeight: contentHeight,
+            currentFrame: panel.frame,
             characterFrame: anchor.characterFrame,
             visibleFrame: anchor.visibleFrame
-        )
-        panel.setFrame(placement.frame, display: panel.isVisible)
+        ) else { return }
+        panel.setFrame(frame, display: panel.isVisible)
     }
 
     private func observeOutsideDismissal() {

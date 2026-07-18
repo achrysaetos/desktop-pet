@@ -48,6 +48,36 @@ final class PetPanelLayoutTests: XCTestCase {
         )
     }
 
+    func testReportedContentHeightRemainsAuthoritativeOverInitialFittingEstimate() {
+        var measurement = PetPanelContentMeasurement()
+
+        XCTAssertEqual(measurement.heightForPresentation(fittingHeight: 188), 188)
+        XCTAssertNil(measurement.reportedHeight)
+
+        XCTAssertTrue(measurement.report(236))
+        XCTAssertEqual(measurement.heightForPresentation(fittingHeight: 188), 236)
+        XCTAssertEqual(measurement.reportedHeight, 236)
+    }
+
+    func testRefitPolicySkipsSameFrameForDifferentHeightsAboveMaximum() {
+        let visible = NSRect(x: 0, y: 0, width: 800, height: 700)
+        let character = NSRect(x: 100, y: 300, width: 220, height: 352)
+        let currentFrame = CharacterPlacement.conversationPlacement(
+            surfaceSize: PetPanelGeometry.size(contentHeight: 421, visibleFrame: visible),
+            characterFrame: character,
+            visibleFrame: visible
+        ).frame
+
+        XCTAssertNil(
+            PetPanelRefitPolicy.frameToApply(
+                contentHeight: 900,
+                currentFrame: currentFrame,
+                characterFrame: character,
+                visibleFrame: visible
+            )
+        )
+    }
+
     func testDisclosureStateStartsCollapsedAndKeepsOnlyOneSectionOpen() {
         var state = PetPanelViewState()
 
