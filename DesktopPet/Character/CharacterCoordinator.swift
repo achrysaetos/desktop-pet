@@ -105,6 +105,7 @@ final class CharacterCoordinator: NSObject {
     private var webViewHost: CharacterWebViewHost?
     private var hostRecreationFailed = false
     private var characterPanel: CharacterPanel!
+    private var conversationController: (any CharacterConversationControlling)?
     private var stateAdapter: CharacterStateAdapter!
     private var statusItem: NSStatusItem?
     private var cancellables: Set<AnyCancellable> = []
@@ -175,6 +176,8 @@ final class CharacterCoordinator: NSObject {
         cancellables.removeAll()
         stateAdapter?.dispose()
         stateAdapter = nil
+        conversationController?.dispose()
+        conversationController = nil
         webViewHost?.dispose()
         webViewHost = nil
         characterPanel?.interactionOverlay.delegate = nil
@@ -199,6 +202,8 @@ final class CharacterCoordinator: NSObject {
         characterPanel = CharacterPanel(frame: frame, rendererView: nativeFallbackView)
         characterPanel.interactionOverlay.delegate = self
         characterPanel.ignoresMouseEvents = preferences.clickThrough
+        conversationController = ConversationPanelController(session: session)
+        positionConversationPanel()
 
         stateAdapter = CharacterStateAdapter(
             celebrationState: preferences.celebrationState,
@@ -240,6 +245,7 @@ final class CharacterCoordinator: NSObject {
                 guard let self, !self.disposed else { return }
                 let hasAttention = !presentation.pendingAttentionRequests.isEmpty
                 if hasAttention {
+                    self.conversationController?.collapse()
                     self.positionPetPanel(publishConfiguration: false)
                 }
                 self.stateAdapter.update(
@@ -436,6 +442,7 @@ final class CharacterCoordinator: NSObject {
         guard !disposed else { return }
         characterPanel.setFrame(resolvedCharacterFrame(), display: true)
         saveCharacterPosition()
+        positionConversationPanel()
         if petPanelController.isVisible {
             positionPetPanel()
         }
@@ -457,6 +464,7 @@ final class CharacterCoordinator: NSObject {
         )
         characterPanel.setFrameOrigin(origin)
         saveCharacterPosition(on: screen)
+        positionConversationPanel(on: screen)
         if petPanelController.isVisible {
             positionPetPanel(on: screen)
         }
@@ -499,7 +507,7 @@ final class CharacterCoordinator: NSObject {
             characterFrame: characterPanel.frame,
             visibleFrame: screen.visibleFrame
         )
-        petPanelController.setFrame(placement.frame)
+        petPanelController.setFrame(placement.frame, visibleFrame: screen.visibleFrame)
         if panelSide != placement.side {
             panelSide = placement.side
             if publishConfiguration {
@@ -508,12 +516,31 @@ final class CharacterCoordinator: NSObject {
         }
     }
 
+    private func positionConversationPanel(
+        on knownScreen: CharacterScreenGeometry? = nil
+    ) {
+        let screens = NSScreen.screens.map(\.characterGeometry)
+        let screen = knownScreen ?? CharacterPlacement.resolveScreen(
+            savedNumber: nil,
+            referenceFrame: characterPanel.frame,
+            screens: screens,
+            mainScreenNumber: NSScreen.main?.characterGeometry.number
+        )
+        guard let screen else { return }
+        conversationController?.setAnchor(
+            characterFrame: characterPanel.frame,
+            visibleFrame: screen.visibleFrame
+        )
+    }
+
     private func presentPetPanelForAttention() {
+        conversationController?.collapse()
         positionPetPanel()
         petPanelController.presentForPendingRequest()
     }
 
     private func openPetPanelFromUser() {
+        conversationController?.collapse()
         positionPetPanel()
         petPanelController.open(activate: true)
     }
@@ -608,6 +635,7 @@ final class CharacterCoordinator: NSObject {
             )
         )
         saveCharacterPosition(on: screen)
+        positionConversationPanel(on: screen)
         if petPanelController.isVisible {
             positionPetPanel(on: screen)
         }
@@ -620,11 +648,7 @@ final class CharacterCoordinator: NSObject {
 
 extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
-        if petPanelController.isVisible {
-            petPanelController.toggleFromUser()
-        } else {
-            openPetPanelFromUser()
-        }
+        conversationController?.activateFromCharacter()
     }
 
     func characterInteractionOverlayDidRequestOpenPanel(

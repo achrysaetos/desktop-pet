@@ -1,0 +1,370 @@
+# Character Conversation and Control Panel Design
+
+**Status:** Approved
+
+**Date:** 2026-07-17
+
+## Summary
+
+Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, noninteractive stack of at most three fading assistant thoughts. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
+
+The design keeps `PetSession` authoritative for drafts, responses, pending requests, and Codex operations. It does not create another chat or networking layer, modify the VRM renderer, or move security-sensitive actions into the floating thought surface.
+
+## Current Baseline
+
+The current application has two coordinated windows:
+
+- `CharacterPanel` contains the transparent VRM renderer and a native interaction overlay.
+- `PetPanel` is a fixed 376-by-640 SwiftUI panel containing status details, task controls, character settings, the current response and tool activity, pending request cards, and the message composer.
+
+A normal character click currently toggles `PetPanel`; a right-click opens it. The panel is placed beside the character and follows character movement. `PetSession.composerText`, `responseText`, `toolActivity`, and `pendingRequests` already provide the required durable UI state.
+
+This coupling makes a casual message require opening the application's densest surface. It also makes configuration, diagnostics, approvals, transcript content, and composition compete for the same narrow vertical layout.
+
+## Goals
+
+- Make clicking the character the direct, intuitive way to start or steer a conversation.
+- Place the composer visually above the character's head.
+- Keep inactive conversation history quiet, short-lived, and visually thought-like.
+- Show only assistant replies and useful high-level statuses in passive thoughts.
+- Preserve full responses, request details, tool activity, and diagnostics when the user needs them.
+- Reorganize the side panel into a clean native macOS control center.
+- Keep approvals and structured input complete, safe, and native.
+- Preserve drafts through dismissal, movement, panel presentation, and renderer recovery.
+- Keep window, timer, message, and event-monitor lifetimes bounded.
+- Honor Reduce Motion, Reduce Transparency, keyboard navigation, and VoiceOver.
+
+## Non-goals
+
+- A full transcript permanently floating above the character.
+- Showing user prompts, raw commands, tool payloads, file paths, or diagnostics as thoughts.
+- Making approvals, permission requests, or arbitrary structured input actionable in thought bubbles.
+- Persisting the ephemeral thought stack across launches.
+- Adding a second Codex session, network client, or message store.
+- Rendering conversation UI inside WebKit or the VRM canvas.
+- Adding global input monitoring, an event tap, or a new accessibility permission.
+- Reproducing a specific Apple application pixel-for-pixel or introducing custom replacements for standard macOS controls.
+
+## Architectural Decision
+
+Use a dedicated native conversation panel coordinated with the existing character and settings panels.
+
+```text
+                         +---------------------------+
+                         | ConversationSurfaceModel  |
+                         +-------------+-------------+
+                                       |
+                                       v
+Codex app-server -> PetSession -> ConversationPanelController
+                         |             |
+                         |             +--> ConversationSurfaceView
+                         |
+                         +--> PetPanelController --> reorganized PetRootView
+                         |
+                         +--> CharacterCoordinator --> CharacterPanel / WebKit
+```
+
+The conversation panel and settings panel have distinct purposes:
+
+- The conversation panel is transient, head-anchored, and limited to conversation entry and passive summaries.
+- The settings panel is durable, adjacent to the character, and owns every detailed or security-sensitive interaction.
+
+The character renderer remains unaware of both surfaces.
+
+## Conversation Surface
+
+### Window behavior
+
+`ConversationPanelController` owns one transparent, borderless native panel for the application lifetime. It hosts a SwiftUI `ConversationSurfaceView` and switches between noninteractive passive presentation and a key composing presentation.
+
+- Passive thoughts ignore mouse events and cannot block desktop interaction.
+- Composing mode accepts keyboard and pointer input and focuses the editor immediately.
+- Resigning key status collapses the composer without clearing its draft.
+- Escape explicitly performs the same collapse.
+- No global click monitor is needed.
+- The panel never becomes the application's main window.
+- Hiding the surface orders it out instead of recreating it.
+
+The conversation surface is approximately 300 points wide and content-sized vertically. Its final width may be tuned during visual verification, but it must remain compact enough to read as part of the character rather than as a separate application window.
+
+### Placement
+
+The surface is centered above the character's head with a small gap and a restrained two-dot thought connection. Placement uses the character frame, selected character size, and the active display's visible frame.
+
+- Horizontal placement is clamped into the visible frame.
+- Character movement, size changes, screen changes, and display removal recompute placement.
+- Above-head placement is preferred consistently.
+- If there is genuinely insufficient usable space above, the general placement policy may place it below the character rather than allowing inaccessible content off-screen.
+- The settings panel and conversation panel use the same screen-geometry inputs but have independent placement results.
+
+### Passive presentation
+
+Passive mode contains no controls and shows at most three display messages:
+
+- The newest item is closest to the character, uses the strongest opacity, and may occupy two lines.
+- Each older item moves upward, collapses to one line, and uses a lower opacity.
+- Overflow removes the oldest item immediately.
+- Finalized items use a hybrid age-and-sequence lifetime. Initial tuning is a short full-opacity hold followed by a gradual fade, with removal by approximately 30 seconds.
+- Arrival of a newer item advances the visual age of existing items, so a busy period never produces a persistent stack.
+- When no useful item remains, the entire panel orders out and leaves only the character visible.
+
+Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the item and begins its expiration period.
+
+Live statuses such as "Thinking..." are replaceable state, not historical messages. They disappear or change when the underlying state changes. Attention remains authoritative in the settings panel, so a fading "Approval needed" thought cannot hide an unresolved request.
+
+### Display content policy
+
+Thoughts may contain:
+
+- Plain-text excerpts of assistant responses.
+- A small allowlist of deterministic application statuses, such as ready, thinking, approval needed, or input needed.
+
+Thoughts never contain:
+
+- The user's prompt.
+- Raw commands, tool names, tool output, file paths, diffs, approval payloads, or diagnostics.
+- Unbounded error descriptions.
+- HTML or rendered Markdown.
+
+Assistant excerpts are derived locally from existing response text, normalized to plain text, and truncated by character and line count. This does not make another model request and does not store another full response. The complete selectable response remains available in the settings panel's Activity disclosure.
+
+### Active composer
+
+A click that ends below the existing drag threshold activates the conversation surface. Dragging continues to move the character and does not activate conversation. Clicking an already active character restores composer focus.
+
+The composer:
+
+- Starts at one line and grows to at most four lines.
+- Uses `PetSession.composerText` directly so dismissal never loses the draft.
+- Uses Return for a newline and Command-Return to submit, matching the current application behavior.
+- Uses a quiet send control with a clear accessibility label and tooltip.
+- Collapses immediately after a successful submit and changes to a live thinking status.
+- Collapses on Escape or click-away while preserving the draft.
+
+When a pet-owned turn can be steered, the same composer submits steering text and exposes a quiet Stop control. When work is externally owned, the app is disconnected, no folder is selected, or another condition prevents submission, clicking the character presents a compact explanatory status instead of a misleading enabled editor. Reconnect, folder selection, and other recovery operations remain in the settings panel.
+
+Click Through intentionally makes all direct character interaction unavailable. The menu-bar status item remains the guaranteed recovery route for opening the settings panel and turning Click Through off.
+
+## Conversation State and Data Flow
+
+`ConversationSurfaceModel` is a main-actor observable presentation model. It owns only:
+
+- `hidden`, `passive`, or `composing` surface state.
+- At most three lightweight display-message values.
+- The identity of the current streaming item.
+- Expiration scheduling metadata.
+
+`PetSession` remains the single source of truth for:
+
+- Composer draft text.
+- Full response text and revisions.
+- Turn ownership and ability to send or steer.
+- Pending requests and responding state.
+- Connection, task, and health state.
+- Tool activity and error detail.
+
+The model observes presentation-neutral session changes and projects only the content allowed by the display policy. It does not issue Codex requests directly; user intents call the existing `PetSession.send`, `steer`, and `stop` operations.
+
+One bounded expiration scheduler wakes for the next required transition instead of creating a timer for every bubble. Scheduled work is cancelled when the controller is disposed. Streaming projection is rate-limited, and disposal removes all observations and window references.
+
+Conceptual state flow:
+
+```text
+hidden -- useful response/status --> passive
+passive -- character click -------> composing
+composing -- send ----------------> passive/thinking
+composing -- Escape/resign key ---> passive or hidden
+any -- approval/input request ----> passive status + settings panel presentation
+passive -- all items expire ------> hidden
+```
+
+## Character Interaction Changes
+
+The native interaction overlay remains responsible for distinguishing clicks from drags and for forwarding hover to the renderer.
+
+- Normal left-click requests conversation activation rather than toggling the settings panel.
+- Right-click opens the settings panel directly.
+- Accessibility press requests conversation activation.
+- Drag behavior, drag threshold, hover throttling, and direct-interaction renderer state remain unchanged.
+
+`CharacterCoordinator` creates and retains the conversation controller, routes interaction intents, and requests placement updates. It does not own message expiration or response excerpt rules.
+
+## Settings and Attention Panel
+
+The side panel becomes a native control center rather than a permanently expanded chat window. It grows modestly from 376 points to approximately 420 points wide and uses a screen-aware height capped around 640 points. The content scrolls as one form when the available display height is smaller.
+
+The panel uses one continuous material surface, system controls, thin separators, secondary section labels, consistent 16-point outer margins, and an 8-point row rhythm. It avoids a sidebar, tabs, nested card stacks, custom switches, and decorative color. Color is reserved for meaningful status.
+
+### Header
+
+The header contains:
+
+- Application identity.
+- One concise health line.
+- Collapse and Quit controls.
+
+Detailed model, sandbox, path, and version fields do not appear in the header.
+
+### Attention
+
+An Attention section appears directly below the header only when there is a pending approval, permission request, structured question, missing setup, or recoverable failure.
+
+Existing detailed request cards and safe response controls remain native and complete. The panel opens automatically for attention without activating the application or stealing keyboard focus. Once the user interacts with it, normal key focus applies.
+
+### Task
+
+The Task section contains:
+
+- Workspace folder selection.
+- Current or recent thread selection.
+- New Thread.
+- Model selection.
+- Approval policy selection and its concise explanatory text.
+
+Controls align to a consistent grid and use standard control sizes.
+
+### Character
+
+The Character section keeps all character settings visible and organized:
+
+- Avatar and size use compact segmented controls.
+- Click Through, Pause Animations, Reduce Motion, and Dancing use standard trailing switches.
+- Reset Position is a quiet secondary action.
+- Retry Character appears only when the renderer can be retried.
+- Dancing remains visibly disabled with a short explanation when effective reduced motion suppresses it.
+
+### Activity
+
+Activity shows one compact current-state summary by default. A disclosure reveals:
+
+- The full latest selectable response.
+- Tool activity.
+- Resumed-thread context.
+- Operational errors and warnings.
+- Technical status and diagnostics currently shown permanently by `statusPanel`.
+
+This preserves existing information and copyability while removing it from the default visual hierarchy. The disclosure state is session-only and defaults to collapsed at launch.
+
+### Footer
+
+The footer shows connection status and Codex version on the left. Reconnect appears on the right and becomes visually prominent only when it is useful.
+
+## Menu and Window Behavior
+
+- Left-clicking the character activates conversation.
+- Right-clicking the character opens the settings panel.
+- The status item continues to offer exactly Open Panel and Quit.
+- Approvals and structured input automatically present the settings panel without focus theft.
+- The settings panel retains its adjacent, display-aware placement and follows character movement while visible.
+- The conversation surface moves with the character independently of settings-panel visibility.
+
+## Visual and Accessibility System
+
+The design uses native macOS materials and controls rather than custom approximations.
+
+- System type and semantic foreground styles.
+- Continuous 14-to-16-point corners for the conversation surface.
+- A subtle hairline border and restrained window shadow.
+- Neutral surfaces during normal operation.
+- Accent color only for focus, send, or meaningful status.
+- Approximately 150-millisecond opacity and small scale transitions.
+- Reduce Motion removes positional and scale movement, retaining only necessary opacity changes.
+- Reduce Transparency replaces material with an appropriate opaque system background.
+- VoiceOver announces finalized replies and attention-state changes, not every streaming delta.
+- Every composer action and status has a meaningful accessibility label.
+- Keyboard focus order follows the visible hierarchy and never enters passive thoughts.
+
+## Reliability, Privacy, and Security
+
+- The conversation surface is native SwiftUI/AppKit and does not expand the WebKit trust boundary.
+- Display text is plain text; no response-controlled markup or command action is created.
+- Raw tool and request payloads remain in `PetSession` and existing request views.
+- The thought buffer is bounded to three small values and is never persisted.
+- Full drafts and responses are not duplicated into a second store.
+- Window placement is a general screen-geometry policy, not a collection of avatar- or display-specific offsets.
+- Window observers, Combine subscriptions, and scheduled work are cancelled during disposal.
+- Passive windows ignore mouse input and cannot create invisible click-blocking regions.
+- Auto-presented attention does not unexpectedly take focus from another application.
+- Renderer failure and WebView recovery cannot erase the native draft or prevent settings-panel access.
+
+The floating surface can contain assistant text that may itself be sensitive. The bounded excerpt, brief lifetime, and non-persistence reduce exposure, but the design does not claim to provide screen-sharing privacy. A separate privacy mode would require an explicit product decision and is outside this scope.
+
+## Rejected Alternatives
+
+### Expand the character window upward
+
+Putting conversation UI inside `CharacterPanel` would couple text layout to the WebKit renderer's viewport, avatar scaling, transparent hit-testing, dragging, and screen clamping. It would also enlarge the invisible character interaction region. The apparent reduction in window count would create tighter and more brittle responsibilities.
+
+### Reuse the settings panel as a morphing conversation window
+
+Moving and collapsing `PetPanel` above the character would make one window alternate between a minimal thought bubble and a dense control form. Settings placement would vary with conversation state, transitions would be visually heavy, and approvals could compete with the composer. It does not give either surface a clear role.
+
+### Put actions in thought bubbles
+
+Approvals and structured requests need complete context, robust focus handling, and existing native validation. Adding actions to the passive surface would increase visual weight and duplicate security-sensitive UI. The thought may announce attention, but the settings panel owns the action.
+
+## Test Plan
+
+### Pure model tests
+
+- User prompts, tools, paths, diagnostics, and unbounded errors are excluded.
+- Streaming revisions coalesce into one stable display item.
+- Finalization starts expiration without duplicating the response.
+- Message count never exceeds three.
+- Sequence and age produce the expected ordering, dimming, and removal.
+- Live statuses replace rather than accumulate.
+- Scheduler cancellation prevents post-disposal changes.
+- Draft content is never owned or cleared by the presentation model.
+
+### Interaction and controller tests
+
+- A click activates the composer; a drag does not.
+- Right-click opens the settings panel.
+- Accessibility press activates conversation.
+- Passive mode ignores mouse events.
+- Active mode can become key and focuses the editor.
+- Escape and resigning key status collapse while preserving the draft.
+- Submit, steer, and Stop call the existing session operations correctly.
+- Pending requests collapse composition and present the settings panel without forcing application activation.
+- Disposal removes observations and scheduled work.
+
+### Placement tests
+
+- Above-head placement is correct for every character size.
+- Horizontal clamping stays inside each display's visible frame.
+- Insufficient top space uses the defined fallback placement.
+- Character movement and display changes update both panels without feedback loops.
+- Removing the current display resolves both windows onto a remaining display.
+
+### Settings-panel tests
+
+- The default hierarchy contains Header, Task, Character, collapsed Activity, and Footer.
+- Attention appears only when actionable and precedes all ordinary sections.
+- Full response and tool information remain available through Activity.
+- Diagnostics default to collapsed and do not persist across launch.
+- Character settings publish existing model intents without duplicating coordinator state.
+- Reconnect visibility and enabled state match session state.
+
+### Accessibility and hosted verification
+
+- Reduce Motion removes movement without preventing state changes.
+- Reduce Transparency produces a readable opaque surface.
+- VoiceOver labels and announcements are bounded and meaningful.
+- Keyboard navigation reaches every active control but never passive thoughts.
+- A hosted test verifies passive transparency, active focus, click-away collapse, and settings-panel attention presentation.
+- Existing character rendering, recovery, click-through, approval, session, and lifecycle suites continue to pass.
+
+## Acceptance Criteria
+
+- With no recent useful message, the idle desktop shows only the character.
+- A normal character click produces a focused composer above the character without opening the settings panel.
+- Sending collapses the composer and produces one bounded thinking/response thought.
+- Escape and click-away preserve the draft.
+- Passive thoughts show only assistant excerpts and allowlisted statuses, contain at most three items, become progressively dimmer, and disappear.
+- User prompts and operational payloads never appear in passive thoughts.
+- Right-click opens the reorganized settings panel.
+- Approvals and structured questions open the complete native attention UI automatically without stealing application focus.
+- Full latest response, tool activity, and diagnostics remain accessible in the panel.
+- Character settings remain complete and easier to scan.
+- Conversation and settings placement remains usable across character sizes, screen edges, and display changes.
+- No new network layer, WebKit surface, persistent message store, global event monitor, or accessibility permission is introduced.

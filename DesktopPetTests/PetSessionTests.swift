@@ -90,6 +90,7 @@ final class PetSessionTests: XCTestCase {
         await session.connect()
 
         XCTAssertEqual(session.connectionState, .connected)
+        XCTAssertEqual(session.presentationState.health, .ready)
         XCTAssertEqual(session.threadInfo?.id, "saved-thread")
         XCTAssertEqual(session.selectedFolderPath, directory.path)
         XCTAssertEqual(session.recentThreads, [exact])

@@ -1,6 +1,50 @@
 import AppKit
 import SwiftUI
 
+enum PetPanelSection: Equatable, Sendable {
+    case header
+    case attention
+    case task
+    case character
+    case activity
+    case footer
+}
+
+struct PetPanelViewState: Equatable, Sendable {
+    let hasAttention: Bool
+    var isActivityExpanded = false
+
+    var sections: [PetPanelSection] {
+        var result: [PetPanelSection] = [.header]
+        if hasAttention { result.append(.attention) }
+        result.append(contentsOf: [.task, .character, .activity, .footer])
+        return result
+    }
+}
+
+enum PetPanelGeometry {
+    static let visibleInset: CGFloat = 12
+
+    static func frame(
+        preferredSize: NSSize,
+        proposedOrigin: NSPoint,
+        visibleFrame: NSRect
+    ) -> NSRect {
+        let usable = visibleFrame.insetBy(dx: visibleInset, dy: visibleInset)
+        let size = NSSize(
+            width: min(max(preferredSize.width, 0), max(usable.width, 0)),
+            height: min(max(preferredSize.height, 0), max(usable.height, 0))
+        )
+        let maximumX = max(usable.minX, usable.maxX - size.width)
+        let maximumY = max(usable.minY, usable.maxY - size.height)
+        let origin = NSPoint(
+            x: min(max(proposedOrigin.x, usable.minX), maximumX),
+            y: min(max(proposedOrigin.y, usable.minY), maximumY)
+        )
+        return NSRect(origin: origin, size: size)
+    }
+}
+
 @MainActor
 final class PetPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -9,7 +53,7 @@ final class PetPanel: NSPanel {
 
 @MainActor
 final class PetPanelController: NSObject {
-    static let panelSize = NSSize(width: 376, height: 640)
+    static let panelSize = NSSize(width: 420, height: 640)
 
     private let session: PetSession
     private var panel: PetPanel!
@@ -79,9 +123,13 @@ final class PetPanelController: NSObject {
         }
     }
 
-    func setFrame(_ frame: NSRect) {
+    func setFrame(_ frame: NSRect, visibleFrame: NSRect) {
         panel.setFrame(
-            NSRect(origin: frame.origin, size: Self.panelSize),
+            PetPanelGeometry.frame(
+                preferredSize: Self.panelSize,
+                proposedOrigin: frame.origin,
+                visibleFrame: visibleFrame
+            ),
             display: panel.isVisible
         )
     }

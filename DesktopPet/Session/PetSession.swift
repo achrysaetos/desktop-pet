@@ -214,6 +214,7 @@ final class PetSession: ObservableObject {
                 resumed: loaded.resumed
             )
             connectionState = .connected
+            publishPresentationState()
             await refreshDiscovery(using: newService, cwd: folder, generation: generation)
         } catch {
             bufferedSelectionEvents = []

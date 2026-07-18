@@ -1,0 +1,37 @@
+import AppKit
+import XCTest
+@testable import DesktopPet
+
+final class ConversationPlacementTests: XCTestCase {
+    func testPrefersCenteredPlacementAboveThenFallsBackBelow() {
+        let visible = NSRect(x: 0, y: 0, width: 1_200, height: 900)
+        let surface = NSSize(width: 300, height: 100)
+
+        let above = CharacterPlacement.conversationPlacement(
+            surfaceSize: surface,
+            characterFrame: NSRect(x: 500, y: 300, width: 220, height: 352),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(above.side, .above)
+        XCTAssertEqual(above.frame, NSRect(x: 460, y: 662, width: 300, height: 100))
+
+        let below = CharacterPlacement.conversationPlacement(
+            surfaceSize: surface,
+            characterFrame: NSRect(x: 500, y: 650, width: 220, height: 240),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(below.side, .below)
+        XCTAssertEqual(below.frame, NSRect(x: 460, y: 540, width: 300, height: 100))
+    }
+
+    func testClampsSurfaceSizeAndOriginOnAnUnusuallySmallScreen() {
+        let placement = CharacterPlacement.conversationPlacement(
+            surfaceSize: NSSize(width: 300, height: 200),
+            characterFrame: NSRect(x: 100, y: 70, width: 50, height: 50),
+            visibleFrame: NSRect(x: 0, y: 0, width: 250, height: 180)
+        )
+
+        XCTAssertEqual(placement.side, .below)
+        XCTAssertEqual(placement.frame, NSRect(x: 12, y: 12, width: 226, height: 156))
+    }
+}

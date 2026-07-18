@@ -81,17 +81,17 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertTrue(fallback.subviews.contains { $0 is NSImageView })
     }
 
-    func testInteractionOverlayExposesOpenAccessibilityAction() {
+    func testInteractionOverlayAccessibilityActionStartsChat() {
         let overlay = CharacterInteractionOverlay(frame: .zero)
         let delegate = InteractionDelegateSpy()
         overlay.delegate = delegate
 
         XCTAssertEqual(overlay.accessibilityRole(), .button)
         XCTAssertEqual(overlay.accessibilityLabel(), "Desktop Pet character")
-        XCTAssertEqual(overlay.accessibilityHelp(), "Open the Desktop Pet panel")
+        XCTAssertEqual(overlay.accessibilityHelp(), "Chat with Desktop Pet")
         XCTAssertTrue(overlay.accessibilityPerformPress())
-        XCTAssertEqual(delegate.requestOpenCount, 1)
-        XCTAssertEqual(delegate.toggleCount, 0)
+        XCTAssertEqual(delegate.requestOpenCount, 0)
+        XCTAssertEqual(delegate.toggleCount, 1)
     }
 
     func testRightClickOpensPanelDirectly() throws {
