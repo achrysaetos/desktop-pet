@@ -4,15 +4,18 @@ struct PetPreferences: Codable, Equatable, Sendable {
     var selectedFolderPath: String?
     var threadID: String?
     var isCollapsed: Bool
+    var keepsLatestReplyVisible: Bool
 
     init(
         selectedFolderPath: String? = nil,
         threadID: String? = nil,
-        isCollapsed: Bool = true
+        isCollapsed: Bool = true,
+        keepsLatestReplyVisible: Bool = true
     ) {
         self.selectedFolderPath = selectedFolderPath
         self.threadID = threadID
         self.isCollapsed = isCollapsed
+        self.keepsLatestReplyVisible = keepsLatestReplyVisible
     }
 }
 
@@ -26,6 +29,7 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
         static let selectedFolderPath = "pet.selectedFolderPath"
         static let threadID = "pet.threadID"
         static let collapsed = "pet.isCollapsed"
+        static let keepsLatestReplyVisible = "pet.keepsLatestReplyVisible"
     }
 
     private let defaults: UserDefaults
@@ -38,7 +42,10 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
         PetPreferences(
             selectedFolderPath: defaults.string(forKey: Key.selectedFolderPath),
             threadID: defaults.string(forKey: Key.threadID),
-            isCollapsed: (defaults.object(forKey: Key.collapsed) as? Bool) ?? true
+            isCollapsed: (defaults.object(forKey: Key.collapsed) as? Bool) ?? true,
+            keepsLatestReplyVisible: (
+                defaults.object(forKey: Key.keepsLatestReplyVisible) as? Bool
+            ) ?? true
         )
     }
 
@@ -46,6 +53,10 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
         set(preferences.selectedFolderPath, forKey: Key.selectedFolderPath)
         set(preferences.threadID, forKey: Key.threadID)
         defaults.set(preferences.isCollapsed, forKey: Key.collapsed)
+        defaults.set(
+            preferences.keepsLatestReplyVisible,
+            forKey: Key.keepsLatestReplyVisible
+        )
     }
 
     private func set(_ value: Any?, forKey key: String) {

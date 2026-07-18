@@ -212,6 +212,13 @@ struct PetRootView: View {
                         }
                     }
                 }
+
+                Divider()
+
+                Toggle("Keep Latest Reply Visible", isOn: latestReplyPersistenceSelection)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("Keep the completed reply visible after leaving the conversation.")
             }
         }
     }
@@ -510,6 +517,13 @@ struct PetRootView: View {
         Binding(
             get: { session.pendingOverrides.approvalsReviewer?.rawValue ?? "" },
             set: { session.selectReviewer(ApprovalsReviewer(rawValue: $0)) }
+        )
+    }
+
+    var latestReplyPersistenceSelection: Binding<Bool> {
+        Binding(
+            get: { session.keepsLatestReplyVisible },
+            set: { session.setKeepsLatestReplyVisible($0) }
         )
     }
 

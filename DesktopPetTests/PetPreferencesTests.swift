@@ -18,4 +18,17 @@ final class PetPreferencesTests: XCTestCase {
 
         XCTAssertEqual(store.load(), expected)
     }
+
+    func testLatestReplyPersistenceDefaultsOnAndRoundTripsOff() throws {
+        let suiteName = "DesktopPetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsPetPreferencesStore(defaults: defaults)
+
+        XCTAssertTrue(store.load().keepsLatestReplyVisible)
+        var preferences = store.load()
+        preferences.keepsLatestReplyVisible = false
+        store.save(preferences)
+        XCTAssertFalse(store.load().keepsLatestReplyVisible)
+    }
 }

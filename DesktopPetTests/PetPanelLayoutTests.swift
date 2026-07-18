@@ -4,6 +4,19 @@ import XCTest
 
 @MainActor
 final class PetPanelLayoutTests: XCTestCase {
+    func testLatestReplyPersistenceBindingReflectsAndUpdatesSession() {
+        let session = makePanelSession()
+        let view = PetRootView(
+            session: session,
+            characterSettings: CharacterSettingsModel(),
+            onCollapseChanged: { _ in }
+        )
+
+        XCTAssertTrue(view.latestReplyPersistenceSelection.wrappedValue)
+        view.latestReplyPersistenceSelection.wrappedValue = false
+        XCTAssertFalse(session.keepsLatestReplyVisible)
+    }
+
     func testGeometryClampsSizeAndOriginInsideVisibleInset() {
         let frame = PetPanelGeometry.frame(
             preferredSize: NSSize(width: 420, height: 640),

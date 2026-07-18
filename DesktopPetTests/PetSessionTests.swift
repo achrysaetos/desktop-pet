@@ -3,6 +3,19 @@ import XCTest
 
 @MainActor
 final class PetSessionTests: XCTestCase {
+    func testLatestReplyPersistencePublishesAndSavesImmediately() {
+        let store = InMemoryPetPreferencesStore()
+        let session = PetSession(
+            serviceFactory: { FakeCodexService() },
+            preferencesStore: store
+        )
+
+        XCTAssertTrue(session.keepsLatestReplyVisible)
+        session.setKeepsLatestReplyVisible(false)
+        XCTAssertFalse(session.keepsLatestReplyVisible)
+        XCTAssertFalse(store.load().keepsLatestReplyVisible)
+    }
+
     func testHealthStatePrecedenceTable() {
         struct HealthCase {
             let name: String

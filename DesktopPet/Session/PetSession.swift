@@ -96,6 +96,7 @@ final class PetSession: ObservableObject {
     @Published private(set) var operationalError: String?
     @Published private(set) var turnStatus: TurnStatus?
     @Published private(set) var isCollapsed: Bool
+    @Published private(set) var keepsLatestReplyVisible: Bool
     @Published private(set) var presentationState = PetPresentationState.offline
 
     private let serviceFactory: ServiceFactory
@@ -128,6 +129,7 @@ final class PetSession: ObservableObject {
         }
         selectedFolderPath = preferences.selectedFolderPath
         isCollapsed = preferences.isCollapsed
+        keepsLatestReplyVisible = preferences.keepsLatestReplyVisible
         publishPresentationState()
     }
 
@@ -948,6 +950,13 @@ final class PetSession: ObservableObject {
     func setCollapsed(_ collapsed: Bool) {
         isCollapsed = collapsed
         preferences.isCollapsed = collapsed
+        preferencesStore.save(preferences)
+    }
+
+    func setKeepsLatestReplyVisible(_ enabled: Bool) {
+        guard keepsLatestReplyVisible != enabled else { return }
+        keepsLatestReplyVisible = enabled
+        preferences.keepsLatestReplyVisible = enabled
         preferencesStore.save(preferences)
     }
 
