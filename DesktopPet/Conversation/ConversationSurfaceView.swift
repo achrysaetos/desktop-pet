@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+enum ConversationSurfaceAnimation {
+    static let messageTransitionDuration = 0.25
+}
+
 @MainActor
 final class ConversationPanelViewState: ObservableObject {
     @Published var side: CharacterConversationSide = .above
@@ -49,7 +53,12 @@ struct ConversationSurfaceView: View {
         .padding(.vertical, 6)
         .frame(width: 300)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.state)
-        .animation(reduceMotion ? nil : .linear(duration: 0.25), value: model.messages)
+        .animation(
+            reduceMotion
+                ? nil
+                : .linear(duration: ConversationSurfaceAnimation.messageTransitionDuration),
+            value: model.messages
+        )
         .onChange(of: composerHeight) { _, _ in onContentSizeChange() }
         .onChange(of: model.messages) { _, _ in onContentSizeChange() }
         .onChange(of: model.liveStatus) { _, _ in onContentSizeChange() }

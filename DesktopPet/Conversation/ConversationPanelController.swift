@@ -95,6 +95,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var cancellables: Set<AnyCancellable> = []
     private var submissionTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
+    private var passiveHitTestingTask: Task<Void, Never>?
     private var waitingTaskID: String?
     private var composerFocusTaskID: String?
     private var submissionResult: Bool?
@@ -184,6 +185,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         submissionTask = nil
         stopTask?.cancel()
         stopTask = nil
+        passiveHitTestingTask?.cancel()
+        passiveHitTestingTask = nil
         waitingTaskID = nil
         composerFocusTaskID = nil
         submittedInterrupt = nil
@@ -529,6 +532,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private func updatePanelPresentation() {
         guard !disposed, panel != nil else { return }
+        passiveHitTestingTask?.cancel()
+        passiveHitTestingTask = nil
         switch model.state {
         case .hidden:
             composerFocusTaskID = nil
@@ -539,8 +544,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
             refitAndPosition()
-            hostingController.view.layoutSubtreeIfNeeded()
-            panel.ignoresMouseEvents = !hostingController.view.hasLaidOutScrollView()
+            updatePassiveMouseEventHandling()
+            schedulePassiveMouseEventHandlingUpdate()
             panel.orderFrontRegardless()
         case .composing:
             panel.ignoresMouseEvents = false
@@ -556,6 +561,32 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             if !panel.isVisible {
                 panel.orderFrontRegardless()
             }
+        }
+    }
+
+    private func updatePassiveMouseEventHandling() {
+        hostingController.view.layoutSubtreeIfNeeded()
+        panel.ignoresMouseEvents = !hostingController.view.hasLaidOutScrollView()
+    }
+
+    private func schedulePassiveMouseEventHandlingUpdate() {
+        passiveHitTestingTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(
+                    for: .seconds(ConversationSurfaceAnimation.messageTransitionDuration)
+                )
+            } catch {
+                return
+            }
+            guard
+                !Task.isCancelled,
+                let self,
+                !self.disposed,
+                self.model.state == .passive
+            else { return }
+            self.refitAndPosition()
+            self.updatePassiveMouseEventHandling()
+            self.passiveHitTestingTask = nil
         }
     }
 
@@ -585,7 +616,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 private extension NSView {
     func hasLaidOutScrollView() -> Bool {
         if let scrollView = self as? NSScrollView {
-            return scrollView.contentView.bounds.height > 0
+            return scrollView.hasVerticalScroller && scrollView.contentView.bounds.height > 0
         }
         return subviews.contains { $0.hasLaidOutScrollView() }
     }

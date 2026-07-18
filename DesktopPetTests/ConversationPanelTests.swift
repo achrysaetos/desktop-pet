@@ -422,6 +422,102 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertFalse(panel.ignoresMouseEvents)
     }
 
+    func testComposingThenCollapsingToShortReplyIgnoresMouseEvents() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        await service.emit(
+            .agentDelta(
+                threadId: "task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "A short reply."
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+
+        controller.activateFromCharacter()
+        controller.collapse()
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+    }
+
+    func testLongReplyBecomesClickThroughAfterStatusReplacementAnimation() async throws {
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["first-task", "second-task"]
+        )
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        await service.emit(
+            .agentDelta(
+                threadId: "first-task",
+                turnId: "turn",
+                itemId: "message",
+                delta: String(repeating: "A reply line that must scroll.\n", count: 200)
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "first-task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        XCTAssertFalse(panel.ignoresMouseEvents)
+
+        await session.newTask()
+        session.receive(
+            .compatibilityError(
+                threadId: "second-task",
+                turnId: nil,
+                message: "Status only"
+            )
+        )
+        await waitForConversationMessageTransitionToSettle()
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+    }
+
     func testGatedSendDoesNotRetainDisposedConversationController() async throws {
         let gate = ConversationPanelTestGate()
         let service = ConversationPanelTestService(
@@ -500,6 +596,17 @@ private func firstDescendant<View: NSView>(
         if let match = firstDescendant(of: type, in: subview) { return match }
     }
     return nil
+}
+
+@MainActor
+private func waitForConversationMessageTransitionToSettle() async {
+    let expectation = XCTestExpectation(description: "conversation message transition settling")
+    DispatchQueue.main.asyncAfter(
+        deadline: .now() + (ConversationSurfaceAnimation.messageTransitionDuration * 2)
+    ) {
+        expectation.fulfill()
+    }
+    await XCTWaiter().fulfillment(of: [expectation], timeout: 1)
 }
 
 private actor ConversationPanelTestGate {

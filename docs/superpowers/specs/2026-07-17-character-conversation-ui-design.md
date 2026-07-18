@@ -6,7 +6,7 @@
 
 ## Summary
 
-Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, click-through display of the latest two assistant replies plus one replaceable status; only a superseded previous reply fades. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
+Desktop Pet will separate conversation from configuration. A new native conversation surface will live directly above the character's head and will be the only place for composing a normal message. When inactive, it becomes a quiet, click-through display of the latest two assistant replies plus one replaceable status, except that an overflowing long reply accepts native scrolling; only a superseded previous reply fades. The existing side panel will become a focused control and attention surface for task selection, approvals, character settings, activity details, diagnostics, and recovery.
 
 The design keeps `PetSession` authoritative for drafts, responses, pending requests, and Codex operations. It does not create another chat or networking layer, modify the VRM renderer, or move security-sensitive actions into the floating thought surface.
 
@@ -37,7 +37,7 @@ This coupling makes a casual message require opening the application's densest s
 ## Non-goals
 
 - A full transcript permanently floating above the character.
-- Showing user prompts, raw commands, tool payloads, file paths, or diagnostics as thoughts.
+- Independently projecting user prompts, raw commands, tool payloads, file paths, or diagnostics as thoughts.
 - Making approvals, permission requests, or arbitrary structured input actionable in thought bubbles.
 - Persisting the ephemeral thought stack across launches.
 - Adding a second Codex session, network client, or message store.
@@ -109,7 +109,7 @@ Passive mode contains no composition or action controls and shows at most two as
 - Arrival of a newer reply supersedes the previous reply, so the display never grows beyond two replies.
 - When a task replacement or status change leaves no useful content, the entire panel orders out and leaves only the character visible.
 
-Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the latest reply; its fade lifetime begins only if a later reply supersedes it.
+Streaming response changes update one stable thought at a bounded cadence. They do not generate one item per response delta and do not continuously resize the window for tiny updates. Turn completion finalizes the latest reply and does not itself begin expiration; a later reply must supersede it before its fade lifetime begins.
 
 Live statuses such as "Thinking..." are replaceable state, not historical messages. They disappear or change when the underlying state changes. Attention remains authoritative in the settings panel, so a fading "Approval needed" thought cannot hide an unresolved request.
 
@@ -310,7 +310,7 @@ Approvals and structured requests need complete context, robust focus handling, 
 
 - User prompts and independently projected operational payloads are excluded; verbatim assistant replies may themselves contain tools, paths, or diagnostic-like strings.
 - Streaming revisions coalesce into one stable display item.
-- Finalization starts expiration without duplicating the response.
+- Finalization does not start expiration or duplicate the response; supersession starts expiration for the previous reply.
 - Reply count never exceeds two, with one replaceable live status.
 - Only superseded previous replies use the existing sequence-and-age dimming and removal.
 - Live statuses replace rather than accumulate.
