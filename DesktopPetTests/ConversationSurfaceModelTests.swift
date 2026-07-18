@@ -226,6 +226,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
             serviceFactory: { fatalError("The surface test does not connect.") },
             preferencesStore: ConversationSurfaceTestPreferencesStore()
         )
+        var hasOverflow = false
         let hostingView = NSHostingView(
             rootView: ConversationSurfaceView(
                 session: session,
@@ -234,7 +235,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
                 onSubmit: { _ in },
                 onStop: {},
                 onCollapse: {},
-                onContentSizeChange: {}
+                onContentSizeChange: {},
+                onScrollableContentChange: { hasOverflow = $0 }
             )
         )
         hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 420)
@@ -245,12 +247,12 @@ final class ConversationSurfaceModelTests: XCTestCase {
         }
 
         XCTAssertLessThanOrEqual(hostingView.fittingSize.height, 180)
-        XCTAssertTrue(scrollView.hasVerticalScroller)
+        XCTAssertFalse(scrollView.hasVerticalScroller)
         XCTAssertFalse(scrollView.hasHorizontalScroller)
-        XCTAssertLessThanOrEqual(scrollView.contentView.bounds.height, 120)
+        XCTAssertTrue(hasOverflow)
     }
 
-    func testShortReplyRetainsIntrinsicHeightWithoutScroller() {
+    func testShortReplyRetainsIntrinsicHeightWithoutIndicator() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_600)
         )
@@ -258,6 +260,43 @@ final class ConversationSurfaceModelTests: XCTestCase {
         model.consume(
             presentation(health: .working, turnID: "turn", responseRevision: 1),
             responseText: { "A short reply." }
+        )
+        let session = PetSession(
+            serviceFactory: { fatalError("The surface test does not connect.") },
+            preferencesStore: ConversationSurfaceTestPreferencesStore()
+        )
+        var hasOverflow = false
+        let hostingView = NSHostingView(
+            rootView: ConversationSurfaceView(
+                session: session,
+                model: model,
+                panelState: ConversationPanelViewState(),
+                onSubmit: { _ in },
+                onStop: {},
+                onCollapse: {},
+                onContentSizeChange: {},
+                onScrollableContentChange: { hasOverflow = $0 }
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 420)
+        hostingView.layoutSubtreeIfNeeded()
+
+        XCTAssertLessThan(hostingView.fittingSize.height, 100)
+        XCTAssertEqual(
+            firstDescendant(of: NSScrollView.self, in: hostingView)?.hasVerticalScroller,
+            false
+        )
+        XCTAssertFalse(hasOverflow)
+    }
+
+    func testCompactMultilineReplyDoesNotExposeTransientVerticalScroller() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 9_650)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(health: .working, turnID: "turn", responseRevision: 1),
+            responseText: { "First\nSecond\nThird\nFourth" }
         )
         let session = PetSession(
             serviceFactory: { fatalError("The surface test does not connect.") },
@@ -271,14 +310,25 @@ final class ConversationSurfaceModelTests: XCTestCase {
                 onSubmit: { _ in },
                 onStop: {},
                 onCollapse: {},
-                onContentSizeChange: {}
+                onContentSizeChange: {},
+                onScrollableContentChange: { _ in }
             )
         )
-        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 420)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 80)
         hostingView.layoutSubtreeIfNeeded()
 
-        XCTAssertLessThan(hostingView.fittingSize.height, 100)
-        XCTAssertNil(firstDescendant(of: NSScrollView.self, in: hostingView))
+        XCTAssertNotEqual(
+            firstDescendant(of: NSScrollView.self, in: hostingView)?.hasVerticalScroller,
+            true,
+            "A reply below the 120-point cap must not briefly expose a scroller."
+        )
+
+        hostingView.frame.size.height = hostingView.fittingSize.height
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertNotEqual(
+            firstDescendant(of: NSScrollView.self, in: hostingView)?.hasVerticalScroller,
+            true
+        )
     }
 
     private func presentation(

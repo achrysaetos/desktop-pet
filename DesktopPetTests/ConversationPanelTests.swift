@@ -349,6 +349,49 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(panel.ignoresMouseEvents)
     }
 
+    func testPassiveCompactMultilineReplyImmediatelyIgnoresMouseEvents() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        let started = await session.send()
+        XCTAssertTrue(started)
+        await service.emit(
+            .agentDelta(
+                threadId: "task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "First\nSecond\nThird\nFourth"
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        let existingPanels = Set(
+            NSApp.windows.compactMap { window in
+                (window as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(
+            panel.ignoresMouseEvents,
+            "A compact multiline reply must never be treated as scrollable."
+        )
+    }
+
     func testPassiveStatusOnlyPanelIgnoresMouseEvents() async throws {
         let service = ConversationPanelTestService(startedThreadIDs: ["task"])
         let session = makeConversationPanelSession(service: service)

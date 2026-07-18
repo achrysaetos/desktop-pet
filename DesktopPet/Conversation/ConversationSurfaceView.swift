@@ -5,6 +5,11 @@ enum ConversationSurfaceAnimation {
     static let messageTransitionDuration = 0.25
 }
 
+enum ConversationSurfaceMetrics {
+    static let maximumReplyHeight: CGFloat = 120
+    static let overflowTolerance: CGFloat = 0.5
+}
+
 @MainActor
 final class ConversationPanelViewState: ObservableObject {
     @Published var side: CharacterConversationSide = .above
@@ -21,6 +26,7 @@ struct ConversationSurfaceView: View {
     let onStop: () -> Void
     let onCollapse: () -> Void
     let onContentSizeChange: () -> Void
+    let onScrollableContentChange: (Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var composerHeight = ConversationBubbleMetrics.appKitLineHeight
@@ -63,19 +69,35 @@ struct ConversationSurfaceView: View {
         .onChange(of: model.messages) { _, _ in onContentSizeChange() }
         .onChange(of: model.liveStatus) { _, _ in onContentSizeChange() }
         .onChange(of: model.state) { _, _ in onContentSizeChange() }
+        .onPreferenceChange(ConversationReplyHeightPreferenceKey.self) { heights in
+            let responseIDs = Set(model.messages.map(\.id))
+            let hasOverflow = heights.contains { id, height in
+                responseIDs.contains(id)
+                    && height > ConversationSurfaceMetrics.maximumReplyHeight
+                        + ConversationSurfaceMetrics.overflowTolerance
+            }
+            onScrollableContentChange(hasOverflow)
+        }
     }
 
     private func thought(_ message: ConversationDisplayMessage) -> some View {
         HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-            ViewThatFits(in: .vertical) {
+            ScrollView(.vertical, showsIndicators: false) {
                 replyText(message.text)
-
-                ScrollView(.vertical, showsIndicators: true) {
-                    replyText(message.text)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: ConversationReplyHeightPreferenceKey.self,
+                                value: [message.id: proxy.size.height]
+                            )
+                        }
+                    }
                 }
-                .frame(maxHeight: 120, alignment: .top)
-            }
-            .frame(maxHeight: 120, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(
+                    maxHeight: ConversationSurfaceMetrics.maximumReplyHeight,
+                    alignment: .top
+                )
         }
             .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -202,6 +224,17 @@ struct ConversationSurfaceView: View {
     private func submit(_ action: ConversationSurfaceAction) {
         guard !trimmedDraft.isEmpty else { return }
         onSubmit(action)
+    }
+}
+
+private struct ConversationReplyHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: [UUID: CGFloat] = [:]
+
+    static func reduce(
+        value: inout [UUID: CGFloat],
+        nextValue: () -> [UUID: CGFloat]
+    ) {
+        value.merge(nextValue(), uniquingKeysWith: max)
     }
 }
 

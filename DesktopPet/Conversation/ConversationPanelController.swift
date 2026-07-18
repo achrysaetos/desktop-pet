@@ -95,13 +95,13 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var cancellables: Set<AnyCancellable> = []
     private var submissionTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
-    private var passiveHitTestingTask: Task<Void, Never>?
     private var waitingTaskID: String?
     private var composerFocusTaskID: String?
     private var submissionResult: Bool?
     private var submissionGeneration = 0
     private var submittedInterrupt: (taskID: String, turnID: String)?
     private var observedTaskID: String?
+    private var hasScrollableReply = false
     private var disposed = false
 
     init(
@@ -185,8 +185,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         submissionTask = nil
         stopTask?.cancel()
         stopTask = nil
-        passiveHitTestingTask?.cancel()
-        passiveHitTestingTask = nil
         waitingTaskID = nil
         composerFocusTaskID = nil
         submittedInterrupt = nil
@@ -225,6 +223,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             onCollapse: { [weak self] in self?.collapse() },
             onContentSizeChange: { [weak self] in
                 DispatchQueue.main.async { self?.refitAndPosition() }
+            },
+            onScrollableContentChange: { [weak self] hasOverflow in
+                self?.setScrollableReply(hasOverflow)
             }
         )
         hostingController = NSHostingController(rootView: rootView)
@@ -532,8 +533,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private func updatePanelPresentation() {
         guard !disposed, panel != nil else { return }
-        passiveHitTestingTask?.cancel()
-        passiveHitTestingTask = nil
         switch model.state {
         case .hidden:
             composerFocusTaskID = nil
@@ -545,7 +544,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             panelState.canFocusComposer = false
             refitAndPosition()
             updatePassiveMouseEventHandling()
-            schedulePassiveMouseEventHandlingUpdate()
             panel.orderFrontRegardless()
         case .composing:
             panel.ignoresMouseEvents = false
@@ -565,28 +563,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func updatePassiveMouseEventHandling() {
-        hostingController.view.layoutSubtreeIfNeeded()
-        panel.ignoresMouseEvents = !hostingController.view.hasLaidOutScrollView()
+        panel.ignoresMouseEvents = !hasScrollableReply
     }
 
-    private func schedulePassiveMouseEventHandlingUpdate() {
-        passiveHitTestingTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(
-                    for: .seconds(ConversationSurfaceAnimation.messageTransitionDuration)
-                )
-            } catch {
-                return
-            }
-            guard
-                !Task.isCancelled,
-                let self,
-                !self.disposed,
-                self.model.state == .passive
-            else { return }
-            self.refitAndPosition()
-            self.updatePassiveMouseEventHandling()
-            self.passiveHitTestingTask = nil
+    private func setScrollableReply(_ hasOverflow: Bool) {
+        guard !disposed, hasScrollableReply != hasOverflow else { return }
+        hasScrollableReply = hasOverflow
+        if model.state == .passive {
+            updatePassiveMouseEventHandling()
         }
     }
 
@@ -610,14 +594,5 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         } else {
             panel.setContentSize(size)
         }
-    }
-}
-
-private extension NSView {
-    func hasLaidOutScrollView() -> Bool {
-        if let scrollView = self as? NSScrollView {
-            return scrollView.hasVerticalScroller && scrollView.contentView.bounds.height > 0
-        }
-        return subviews.contains { $0.hasLaidOutScrollView() }
     }
 }
