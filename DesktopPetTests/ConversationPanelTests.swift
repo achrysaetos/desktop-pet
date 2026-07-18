@@ -305,6 +305,37 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
     }
 
+    func testApplicationDeactivationDismissesCompletedReplyWhenPersistenceIsOff() async throws {
+        let fixture = try await makeReplyFixture(keepsLatestReplyVisible: false)
+        defer { fixture.controller.dispose() }
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testDuplicateWindowAndApplicationFocusLossNotificationsRemainHarmless() async throws {
+        let fixture = try await makeReplyFixture(keepsLatestReplyVisible: false)
+        defer { fixture.controller.dispose() }
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
     func testStreamingReplyDoesNotDismissOnFocusLoss() async throws {
         let fixture = try await makeReplyFixture(
             keepsLatestReplyVisible: false,

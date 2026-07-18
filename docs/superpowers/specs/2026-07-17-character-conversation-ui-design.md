@@ -110,7 +110,7 @@ Streaming response changes update one stable thought at a bounded cadence. They 
 
 Reply retention and dismissal follow [Single Reply Persistence](2026-07-18-single-reply-persistence-design.md). The passive surface retains one assistant reply. Live status temporarily occupies that slot without deleting the reply. The latest reply persists by default; when the persisted setting is disabled, a completed reply begins an immediate linear 30-second fade after genuine conversation focus loss. Reopening cancels the fade.
 
-Live statuses such as "Thinking..." are replaceable state, not historical messages. They disappear or change when the underlying state changes. Attention remains authoritative in the settings panel, so a fading "Approval needed" thought cannot hide an unresolved request.
+Live statuses such as "Thinking..." are replaceable state, not historical messages. They disappear or change when the underlying state changes. Optional completed-reply dismissal never applies to live approval or input status, and attention remains authoritative in the settings panel until the request is resolved.
 
 ### Display content policy
 
