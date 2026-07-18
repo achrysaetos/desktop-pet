@@ -10,7 +10,7 @@ export function computeCameraFrame(
   bounds: Box3,
   verticalFovDegrees: number,
   aspect: number,
-  margin = 1.15,
+  margin = 1,
 ): CameraFrame {
   const size = bounds.getSize(new Vector3());
   if (bounds.isEmpty() || size.lengthSq() <= Number.EPSILON) {

@@ -4,17 +4,17 @@ import { describe, expect, it } from "vitest";
 import { computeCameraFrame, framePerspectiveCamera } from "./cameraFrame";
 
 describe("computeCameraFrame", () => {
-  it("centers and fits a full-height avatar with depth clearance", () => {
+  it("uses exact avatar bounds by default while retaining depth clearance", () => {
     const bounds = new Box3(
       new Vector3(-0.5, 0, -0.5),
       new Vector3(0.5, 2, 0.5),
     );
 
-    const frame = computeCameraFrame(bounds, 30, 1, 1.15);
+    const frame = computeCameraFrame(bounds, 30, 1);
     const expectedFit = 1 / Math.tan(MathUtils.degToRad(15));
 
     expect(frame.target.toArray()).toEqual([0, 1, 0]);
-    expect(frame.distance).toBeCloseTo(expectedFit * 1.15 + 0.5, 10);
+    expect(frame.distance).toBeCloseTo(expectedFit + 0.5, 10);
   });
 
   it("uses horizontal fit when the viewport is narrow", () => {
