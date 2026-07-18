@@ -8,3 +8,4 @@ dist/
 dist-production/
 coverage/
 .worktrees/
+.superpowers/
