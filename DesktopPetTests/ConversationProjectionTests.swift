@@ -35,7 +35,7 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertEqual(reads, 2)
     }
 
-    func testFinalizedMessageHoldsFadesAndExpires() throws {
+    func testLoneLatestResponseRemainsOpaqueWithoutTransitionBeyondThirtySeconds() throws {
         var projection = ConversationHistoryProjection()
         let start = Date(timeIntervalSinceReferenceDate: 2_000)
 
@@ -57,108 +57,178 @@ final class ConversationProjectionTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            projection.nextTransition(after: start.addingTimeInterval(2)),
-            start.addingTimeInterval(9)
-        )
-        XCTAssertEqual(
-            projection.nextTransition(after: start.addingTimeInterval(10)),
-            start.addingTimeInterval(10.25)
-        )
-
-        XCTAssertEqual(
-            try XCTUnwrap(projection.visibleMessages(at: start.addingTimeInterval(9)).first).opacity,
+            try XCTUnwrap(projection.visibleMessages(at: start.addingTimeInterval(31)).first).opacity,
             1,
             accuracy: 0.001
         )
-        XCTAssertLessThan(
-            try XCTUnwrap(projection.visibleMessages(at: start.addingTimeInterval(20)).first).opacity,
-            1
-        )
-        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(31)).isEmpty)
+        XCTAssertNil(projection.nextTransition(after: start.addingTimeInterval(31)))
     }
 
-    func testFirstConsumedTerminalResponseFinalizesAndExpiresAfterThirtySeconds() throws {
+    func testTerminalFirstResponseMaterializesAndRemainsLatest() throws {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_250)
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: nil,
+                revision: 1,
+                health: .ready,
+                turnStatus: .completed
+            ),
+            responseText: { "The completed response arrived all at once." },
+            now: start
+        )
+
+        let message = try XCTUnwrap(projection.visibleMessages(at: start.addingTimeInterval(31)).first)
+        XCTAssertEqual(message.text, "The completed response arrived all at once.")
+        XCTAssertEqual(message.finalizedAt, start)
+        XCTAssertNil(message.supersededAt)
+        XCTAssertNil(projection.nextTransition(after: start.addingTimeInterval(31)))
+    }
+
+    func testFirstNonemptyTextOfResponseBMarksAAsSupersededAndResponseCRemovesA() throws {
         var projection = ConversationHistoryProjection()
         let start = Date(timeIntervalSinceReferenceDate: 2_500)
 
         projection.consume(
-            state(
-                taskID: "task",
-                turnID: nil,
-                revision: 1,
-                health: .ready,
-                turnStatus: .completed
-            ),
-            responseText: { "The completed response arrived all at once." },
+            state(taskID: "task", turnID: "a", revision: 1),
+            responseText: { "Response A." },
             now: start
         )
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 1, health: .ready, turnStatus: .completed),
+            responseText: { "" },
+            now: start.addingTimeInterval(1)
+        )
+        projection.consume(
+            state(taskID: "task", turnID: "b", revision: 2),
+            responseText: { "Response B." },
+            now: start.addingTimeInterval(2)
+        )
+
+        let afterB = projection.visibleMessages(at: start.addingTimeInterval(2))
+        XCTAssertEqual(afterB.map(\.text), ["Response A.", "Response B."])
+        XCTAssertEqual(afterB[0].supersededAt, start.addingTimeInterval(2))
+        XCTAssertNil(afterB[1].supersededAt)
+
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 2, health: .ready, turnStatus: .completed),
+            responseText: { "" },
+            now: start.addingTimeInterval(2.5)
+        )
+        projection.consume(
+            state(taskID: "task", turnID: "c", revision: 3),
+            responseText: { "Response C." },
+            now: start.addingTimeInterval(3)
+        )
 
         XCTAssertEqual(
-            try XCTUnwrap(
-                projection.visibleMessages(at: start.addingTimeInterval(1)).first
-            ).text,
-            "The completed response arrived all at once."
+            projection.visibleMessages(at: start.addingTimeInterval(3)).map(\.text),
+            ["Response B.", "Response C."]
         )
-        XCTAssertEqual(
-            projection.nextTransition(after: start.addingTimeInterval(1)),
-            start.addingTimeInterval(8)
-        )
-        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(30)).isEmpty)
     }
 
-    func testResponseFirstObservedInTerminalUpdateStillExpires() throws {
+    func testSupersededPreviousResponseHoldsFadesAndExpiresWhileLatestRemains() throws {
         var projection = ConversationHistoryProjection()
         let start = Date(timeIntervalSinceReferenceDate: 2_550)
 
         projection.consume(
-            state(taskID: "task", turnID: "turn", revision: 0),
-            responseText: { "" },
+            state(taskID: "task", turnID: "a", revision: 1),
+            responseText: { "Response A." },
             now: start
         )
         projection.consume(
-            state(
-                taskID: "task",
-                turnID: nil,
-                revision: 1,
-                health: .ready,
-                turnStatus: .completed
-            ),
-            responseText: { "The completed response arrived all at once." },
+            state(taskID: "task", turnID: nil, revision: 1, health: .ready, turnStatus: .completed),
+            responseText: { "" },
             now: start.addingTimeInterval(1)
+        )
+        let supersededAt = start.addingTimeInterval(2)
+        projection.consume(
+            state(taskID: "task", turnID: "b", revision: 2),
+            responseText: { "Response B." },
+            now: supersededAt
+        )
+
+        let immediate = projection.visibleMessages(at: supersededAt)
+        XCTAssertEqual(immediate[0].opacity, 0.55, accuracy: 0.001)
+        XCTAssertEqual(immediate[1].opacity, 1, accuracy: 0.001)
+        let held = projection.visibleMessages(at: supersededAt.addingTimeInterval(8))
+        XCTAssertEqual(held[0].opacity, 0.55, accuracy: 0.001)
+        XCTAssertEqual(held[1].opacity, 1, accuracy: 0.001)
+        let fading = projection.visibleMessages(at: supersededAt.addingTimeInterval(19))
+        XCTAssertEqual(fading[0].opacity, 0.275, accuracy: 0.001)
+        XCTAssertEqual(fading[1].opacity, 1, accuracy: 0.001)
+
+        XCTAssertEqual(
+            projection.visibleMessages(at: supersededAt.addingTimeInterval(30)).map(\.text),
+            ["Response B."]
+        )
+    }
+
+    func testStatusDoesNotEvictResponsesOrResetSupersessionTiming() {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_600)
+
+        projection.consume(
+            state(taskID: "task", turnID: "a", revision: 1),
+            responseText: { "Response A." },
+            now: start
+        )
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 1, health: .ready, turnStatus: .completed),
+            responseText: { "" },
+            now: start.addingTimeInterval(1)
+        )
+        let supersededAt = start.addingTimeInterval(2)
+        projection.consume(
+            state(taskID: "task", turnID: "b", revision: 2),
+            responseText: { "Response B." },
+            now: supersededAt
+        )
+        projection.consume(
+            state(taskID: "task", turnID: "b", revision: 2, health: .needsApproval),
+            responseText: { XCTFail("Unchanged revisions must not read response text"); return "" },
+            now: supersededAt.addingTimeInterval(1)
+        )
+
+        XCTAssertEqual(projection.liveStatus?.text, "Approval needed — open Settings.")
+        XCTAssertEqual(
+            projection.visibleMessages(at: supersededAt.addingTimeInterval(1)).map(\.text),
+            ["Response A.", "Response B."]
+        )
+        XCTAssertEqual(
+            projection.visibleMessages(at: supersededAt.addingTimeInterval(1))[0].supersededAt,
+            supersededAt
+        )
+
+        projection.consume(
+            state(taskID: "task", turnID: "b", revision: 2, health: .connecting),
+            responseText: { XCTFail("Unchanged revisions must not read response text"); return "" },
+            now: supersededAt.addingTimeInterval(2)
+        )
+
+        XCTAssertEqual(projection.liveStatus?.text, "Connecting…")
+        XCTAssertEqual(
+            projection.nextTransition(after: supersededAt.addingTimeInterval(2)),
+            supersededAt.addingTimeInterval(8)
+        )
+
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 2, health: .ready, turnStatus: .completed),
+            responseText: { "" },
+            now: supersededAt.addingTimeInterval(2.5)
+        )
+        projection.consume(
+            state(taskID: "task", turnID: "c", revision: 3),
+            responseText: { "Response C." },
+            now: supersededAt.addingTimeInterval(3)
         )
 
         XCTAssertEqual(
-            try XCTUnwrap(
-                projection.visibleMessages(at: start.addingTimeInterval(2)).first
-            ).text,
-            "The completed response arrived all at once."
+            projection.visibleMessages(at: supersededAt.addingTimeInterval(3)).map(\.text),
+            ["Response B.", "Response C."]
         )
-        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(31)).isEmpty)
-    }
-
-    func testDuplicateTerminalSnapshotsDoNotRestartTerminalFirstExpiration() {
-        var projection = ConversationHistoryProjection()
-        let start = Date(timeIntervalSinceReferenceDate: 2_600)
-        let terminal = state(
-            taskID: "task",
-            turnID: nil,
-            revision: 1,
-            health: .ready,
-            turnStatus: .completed
-        )
-
-        projection.consume(
-            terminal,
-            responseText: { "A terminal response." },
-            now: start
-        )
-        projection.consume(
-            terminal,
-            responseText: { XCTFail("Unchanged revisions must not read response text"); return "" },
-            now: start.addingTimeInterval(10)
-        )
-
-        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(30)).isEmpty)
     }
 
     func testEmptyChangedTerminalResponseDoesNotFinalizeAnOlderUntrackedResponse() {
@@ -217,37 +287,7 @@ final class ConversationProjectionTests: XCTestCase {
         )
     }
 
-    func testKeepsThreeThoughtsAndDimsOlderMessages() {
-        var projection = ConversationHistoryProjection()
-        let start = Date(timeIntervalSinceReferenceDate: 3_000)
-
-        for index in 1...4 {
-            let revision = UInt64(index)
-            let instant = start.addingTimeInterval(Double(index))
-            projection.consume(
-                state(taskID: "task", turnID: "turn-\(index)", revision: revision),
-                responseText: { "Reply \(index)." },
-                now: instant
-            )
-            projection.consume(
-                state(
-                    taskID: "task",
-                    turnID: nil,
-                    revision: revision,
-                    health: .ready,
-                    turnStatus: .completed
-                ),
-                responseText: { "" },
-                now: instant
-            )
-        }
-
-        let visible = projection.visibleMessages(at: start.addingTimeInterval(5))
-        XCTAssertEqual(visible.map(\.text), ["Reply 2.", "Reply 3.", "Reply 4."])
-        XCTAssertEqual(visible.map(\.opacity), [0.28, 0.55, 1.0])
-    }
-
-    func testTransientStatusIsReplacedInsteadOfAccumulated() throws {
+    func testLiveStatusIsReplacedWithoutEnteringResponseHistory() throws {
         var projection = ConversationHistoryProjection()
         let now = Date(timeIntervalSinceReferenceDate: 4_000)
 
@@ -256,27 +296,25 @@ final class ConversationProjectionTests: XCTestCase {
             responseText: { "" },
             now: now
         )
-        let connecting = try XCTUnwrap(projection.visibleMessages(at: now).first)
+        let connecting = try XCTUnwrap(projection.liveStatus)
 
         projection.consume(
             state(taskID: "task", turnID: nil, revision: 0, health: .needsApproval),
             responseText: { XCTFail("Unchanged revisions must not read response text"); return "" },
             now: now.addingTimeInterval(1)
         )
-        let attention = try XCTUnwrap(
-            projection.visibleMessages(at: now.addingTimeInterval(1)).first
-        )
+        let attention = try XCTUnwrap(projection.liveStatus)
 
         XCTAssertEqual(attention.id, connecting.id)
         XCTAssertEqual(attention.text, "Approval needed — open Settings.")
-        XCTAssertEqual(projection.visibleMessages(at: now).count, 1)
+        XCTAssertTrue(projection.visibleMessages(at: now).isEmpty)
 
         projection.consume(
             state(taskID: "task", turnID: nil, revision: 0, health: .ready),
             responseText: { "" },
             now: now.addingTimeInterval(2)
         )
-        XCTAssertTrue(projection.visibleMessages(at: now.addingTimeInterval(2)).isEmpty)
+        XCTAssertNil(projection.liveStatus)
     }
 
     func testTaskReplacementClearsThoughtsAndUnsafeOnlyResponseUsesFallback() {

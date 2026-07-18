@@ -31,6 +31,7 @@ protocol ConversationScheduling: AnyObject {
 final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var state: ConversationSurfaceState = .hidden
     @Published private(set) var messages: [ConversationDisplayMessage] = []
+    @Published private(set) var liveStatus: ConversationDisplayMessage?
 
     private let scheduler: any ConversationScheduling
     private var projection = ConversationHistoryProjection()
@@ -57,20 +58,22 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     func collapse() {
-        state = messages.isEmpty ? .hidden : .passive
+        state = hasVisibleContent ? .passive : .hidden
     }
 
     func dispose() {
         scheduledTransition?.cancel()
         scheduledTransition = nil
         messages = []
+        liveStatus = nil
         state = .hidden
     }
 
     private func refresh() {
         messages = projection.visibleMessages(at: scheduler.now)
+        liveStatus = projection.liveStatus
         if state != .composing {
-            state = messages.isEmpty ? .hidden : .passive
+            state = hasVisibleContent ? .passive : .hidden
         }
 
         scheduledTransition?.cancel()
@@ -80,6 +83,10 @@ final class ConversationSurfaceModel: ObservableObject {
                 self?.refresh()
             }
         }
+    }
+
+    private var hasVisibleContent: Bool {
+        !messages.isEmpty || liveStatus != nil
     }
 }
 

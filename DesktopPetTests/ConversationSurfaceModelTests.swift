@@ -28,7 +28,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.state, .passive)
     }
 
-    func testReschedulingAndDisposalLeaveOnlyOneTransitionActive() {
+    func testOnlySupersededPreviousResponseSchedulesAndDisposalCancelsTransition() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 6_000)
         )
@@ -47,17 +47,23 @@ final class ConversationSurfaceModelTests: XCTestCase {
             ),
             responseText: { "" }
         )
+        XCTAssertEqual(scheduler.activeCount, 0)
+
+        model.consume(
+            presentation(health: .working, turnID: "next-turn", responseRevision: 2),
+            responseText: { "A newer thought." }
+        )
         XCTAssertEqual(scheduler.activeCount, 1)
 
         model.consume(
             presentation(
                 health: .needsApproval,
-                turnID: nil,
-                responseRevision: 1,
-                turnStatus: .completed
+                turnID: "next-turn",
+                responseRevision: 2
             ),
             responseText: { "" }
         )
+        XCTAssertEqual(model.liveStatus?.text, "Approval needed — open Settings.")
         XCTAssertEqual(scheduler.activeCount, 1)
         XCTAssertEqual(scheduler.cancelCount, 1)
 
@@ -66,7 +72,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(scheduler.cancelCount, 2)
     }
 
-    func testTerminalFirstResponseSchedulesItsExpiration() {
+    func testTerminalFirstResponseDoesNotScheduleExpiration() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 7_000)
         )
@@ -82,7 +88,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
             responseText: { "A terminal response." }
         )
 
-        XCTAssertEqual(scheduler.activeCount, 1)
+        XCTAssertEqual(scheduler.activeCount, 0)
     }
 
     private func presentation(

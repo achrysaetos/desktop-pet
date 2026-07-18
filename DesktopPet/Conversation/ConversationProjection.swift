@@ -5,6 +5,7 @@ struct ConversationDisplayMessage: Identifiable, Equatable, Sendable {
     var text: String
     let createdAt: Date
     var finalizedAt: Date?
+    var supersededAt: Date? = nil
     var opacity: Double
 }
 
@@ -16,9 +17,9 @@ struct ConversationHistoryProjection {
     private var taskID: String?
     private var responseRevision: UInt64?
     private var responseMessageID: UUID?
-    private var statusMessageID: UUID?
     private var trackedTurnID: String?
     private var messages: [ConversationDisplayMessage] = []
+    private(set) var liveStatus: ConversationDisplayMessage?
 
     mutating func consume(
         _ state: PetPresentationState,
@@ -28,9 +29,9 @@ struct ConversationHistoryProjection {
         if taskID != state.taskID {
             taskID = state.taskID
             responseMessageID = nil
-            statusMessageID = nil
             trackedTurnID = nil
             messages.removeAll()
+            liveStatus = nil
         }
 
         let isTerminal = !state.petOwnsTurn
@@ -57,16 +58,22 @@ struct ConversationHistoryProjection {
                 {
                     messages[index].text = excerpt
                 } else {
+                    if let index = messages.indices.last,
+                       messages[index].supersededAt == nil
+                    {
+                        messages[index].supersededAt = now
+                    }
                     let message = ConversationDisplayMessage(
                         id: UUID(),
                         text: excerpt,
                         createdAt: now,
                         finalizedAt: nil,
+                        supersededAt: nil,
                         opacity: 1
                     )
                     responseMessageID = message.id
                     messages.append(message)
-                    trimToLimit()
+                    trimToResponseLimit()
                 }
             }
         }
@@ -87,39 +94,34 @@ struct ConversationHistoryProjection {
     }
 
     func visibleMessages(at now: Date) -> [ConversationDisplayMessage] {
-        var visible = messages.compactMap { stored -> ConversationDisplayMessage? in
-            guard let finalizedAt = stored.finalizedAt else { return stored }
-            let age = max(0, now.timeIntervalSince(finalizedAt))
+        messages.compactMap { stored -> ConversationDisplayMessage? in
+            guard let supersededAt = stored.supersededAt else { return stored }
+            let age = max(0, now.timeIntervalSince(supersededAt))
             guard age < Self.finalizedLifetime else { return nil }
 
             var visible = stored
+            visible.opacity = 0.55
             if age > Self.finalizedHoldDuration {
-                visible.opacity = max(
+                visible.opacity *= max(
                     0,
                     1 - (age - Self.finalizedHoldDuration) / Self.finalizedFadeDuration
                 )
             }
             return visible
         }
-        let sequenceOpacity = [0.28, 0.55, 1.0]
-        let offset = sequenceOpacity.count - visible.count
-        for index in visible.indices {
-            visible[index].opacity *= sequenceOpacity[offset + index]
-        }
-        return visible
     }
 
     func nextTransition(after now: Date) -> Date? {
         messages.compactMap { message -> Date? in
-            guard let finalizedAt = message.finalizedAt else { return nil }
-            let age = max(0, now.timeIntervalSince(finalizedAt))
+            guard let supersededAt = message.supersededAt else { return nil }
+            let age = max(0, now.timeIntervalSince(supersededAt))
             if age < Self.finalizedHoldDuration {
-                return finalizedAt.addingTimeInterval(Self.finalizedHoldDuration)
+                return supersededAt.addingTimeInterval(Self.finalizedHoldDuration)
             }
             if age < Self.finalizedLifetime {
                 return min(
                     now.addingTimeInterval(0.25),
-                    finalizedAt.addingTimeInterval(Self.finalizedLifetime)
+                    supersededAt.addingTimeInterval(Self.finalizedLifetime)
                 )
             }
             return nil
@@ -144,44 +146,26 @@ struct ConversationHistoryProjection {
         }
 
         guard let text else {
-            removeStatusMessage()
+            liveStatus = nil
             return
         }
-        if
-            let statusMessageID,
-            let index = messages.firstIndex(where: { $0.id == statusMessageID })
-        {
-            messages[index].text = text
+        if liveStatus != nil {
+            liveStatus?.text = text
         } else {
-            let message = ConversationDisplayMessage(
+            liveStatus = ConversationDisplayMessage(
                 id: UUID(),
                 text: text,
                 createdAt: now,
                 finalizedAt: nil,
+                supersededAt: nil,
                 opacity: 1
             )
-            statusMessageID = message.id
-            messages.append(message)
-            trimToLimit()
         }
     }
 
-    private mutating func removeStatusMessage() {
-        guard let statusMessageID else { return }
-        messages.removeAll(where: { $0.id == statusMessageID })
-        self.statusMessageID = nil
-    }
-
-    private mutating func trimToLimit() {
-        if messages.count > 3 {
-            let removed = messages.prefix(messages.count - 3).map(\.id)
-            messages.removeFirst(messages.count - 3)
-            if let responseMessageID, removed.contains(responseMessageID) {
-                self.responseMessageID = nil
-            }
-            if let statusMessageID, removed.contains(statusMessageID) {
-                self.statusMessageID = nil
-            }
+    private mutating func trimToResponseLimit() {
+        if messages.count > 2 {
+            messages.removeFirst(messages.count - 2)
         }
     }
 }
