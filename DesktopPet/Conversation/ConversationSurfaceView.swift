@@ -18,11 +18,11 @@ struct ConversationSurfaceView: View {
     let onContentSizeChange: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var composerHeight: CGFloat = 38
+    @State private var composerHeight: CGFloat = 18
 
     var body: some View {
         VStack(spacing: 7) {
-            if panelState.side == .below, !model.messages.isEmpty {
+            if panelState.side == .below, hasBubbleContent {
                 thoughtTail
             }
 
@@ -30,11 +30,17 @@ struct ConversationSurfaceView: View {
                 thought(message)
             }
 
-            if model.state == .composing {
-                composer
+            if model.state != .waiting, let liveStatus = model.liveStatus {
+                thought(liveStatus)
             }
 
-            if panelState.side == .above, !model.messages.isEmpty {
+            if model.state == .composing {
+                composer
+            } else if model.state == .waiting {
+                waiting
+            }
+
+            if panelState.side == .above, hasBubbleContent {
                 thoughtTail
             }
         }
@@ -45,6 +51,7 @@ struct ConversationSurfaceView: View {
         .animation(reduceMotion ? nil : .linear(duration: 0.25), value: model.messages)
         .onChange(of: composerHeight) { _, _ in onContentSizeChange() }
         .onChange(of: model.messages) { _, _ in onContentSizeChange() }
+        .onChange(of: model.liveStatus) { _, _ in onContentSizeChange() }
         .onChange(of: model.state) { _, _ in onContentSizeChange() }
     }
 
@@ -56,14 +63,7 @@ struct ConversationSurfaceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
-            .background {
-                bubbleBackground(cornerRadius: 14)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(.primary.opacity(0.08), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.07), radius: 8, y: 3)
+            .conversationBubble()
             .opacity(message.opacity)
             .accessibilityLabel("Desktop Pet says: \(message.text)")
     }
@@ -78,20 +78,22 @@ struct ConversationSurfaceView: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        Group {
             switch composerAvailability {
             case let .enabled(action):
-                HStack(alignment: .bottom, spacing: 7) {
-                    ConversationComposerTextView(
-                        text: $session.composerText,
-                        height: $composerHeight,
-                        focusRequest: panelState.focusRequest,
-                        onSubmit: { submit(action) },
-                        onCancel: onCollapse
-                    )
-                    .frame(height: composerHeight)
-                    .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
-
+                ConversationComposerTextView(
+                    text: $session.composerText,
+                    height: $composerHeight,
+                    focusRequest: panelState.focusRequest,
+                    onSubmit: { submit(action) },
+                    onCancel: onCollapse
+                )
+                .frame(height: composerHeight)
+                .padding(.leading, 13)
+                .padding(.trailing, 45)
+                .padding(.vertical, 10)
+                .conversationBubble()
+                .overlay(alignment: .trailing) {
                     Button {
                         submit(action)
                     } label: {
@@ -100,22 +102,8 @@ struct ConversationSurfaceView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(trimmedDraft.isEmpty)
-                    .accessibilityLabel(action == .steer ? "Steer turn" : "Send message")
-                }
-
-                HStack(spacing: 8) {
-                    Text(action == .steer ? "⌘↩ Steer" : "⌘↩ Send")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                    if action == .steer {
-                        Button("Stop", systemImage: "stop.fill", action: onStop)
-                            .labelStyle(.titleAndIcon)
-                            .buttonStyle(.plain)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Stop current turn")
-                    }
+                    .padding(.trailing, 12)
+                    .accessibilityLabel("Send message")
                 }
 
             case let .unavailable(explanation):
@@ -123,28 +111,41 @@ struct ConversationSurfaceView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .conversationBubble()
             }
         }
-        .padding(10)
-        .background {
-            bubbleBackground(cornerRadius: 16)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(.primary.opacity(0.1), lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.09), radius: 12, y: 5)
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder
-    private func bubbleBackground(cornerRadius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-            shape.fill(Color(nsColor: .windowBackgroundColor))
-        } else {
-            shape.fill(.ultraThinMaterial)
-        }
+    private var waiting: some View {
+        Text("Thinking…")
+            .font(.system(size: 13.5, weight: .regular, design: .rounded))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 13)
+            .padding(.trailing, 45)
+            .padding(.vertical, 10)
+            .conversationBubble()
+            .overlay(alignment: .trailing) {
+                Button(action: onStop) {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.system(size: 23))
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.isStopEnabled)
+                .padding(.trailing, 12)
+                .accessibilityLabel("Stop current turn")
+            }
+            .accessibilityElement(children: .contain)
+    }
+
+    private var hasBubbleContent: Bool {
+        !model.messages.isEmpty
+            || (model.liveStatus != nil && model.state != .waiting)
+            || model.state == .composing
+            || model.state == .waiting
     }
 
     private var composerAvailability: ConversationComposerAvailability {
@@ -153,8 +154,7 @@ struct ConversationSurfaceView: View {
             hasTask: session.threadInfo != nil,
             isSwitchingTask: session.isSwitchingThread,
             isSubmitting: session.isSubmittingInput,
-            isTurnActive: session.isTurnActive,
-            petOwnsTurn: session.petOwnedTurnID != nil
+            isTurnActive: session.isTurnActive
         ).availability
     }
 
@@ -165,5 +165,30 @@ struct ConversationSurfaceView: View {
     private func submit(_ action: ConversationSurfaceAction) {
         guard !trimmedDraft.isEmpty else { return }
         onSubmit(action)
+    }
+}
+
+private struct ConversationBubbleModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+                    shape.fill(Color(nsColor: .windowBackgroundColor))
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(.primary.opacity(0.08), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.07), radius: 8, y: 3)
+    }
+}
+
+private extension View {
+    func conversationBubble() -> some View {
+        modifier(ConversationBubbleModifier())
     }
 }

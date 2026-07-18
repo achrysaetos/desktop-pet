@@ -5,11 +5,11 @@ enum ConversationSurfaceState: Equatable, Sendable {
     case hidden
     case passive
     case composing
+    case waiting
 }
 
 enum ConversationSurfaceAction: Equatable, Sendable {
     case send
-    case steer
 }
 
 @MainActor
@@ -32,10 +32,13 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var state: ConversationSurfaceState = .hidden
     @Published private(set) var messages: [ConversationDisplayMessage] = []
     @Published private(set) var liveStatus: ConversationDisplayMessage?
+    @Published private(set) var isStopEnabled = false
 
     private let scheduler: any ConversationScheduling
     private var projection = ConversationHistoryProjection()
     private var scheduledTransition: (any ConversationScheduleCancellation)?
+    private var hasStopOwnership = false
+    private var interruptSubmitted = false
 
     init(scheduler: any ConversationScheduling = MainConversationScheduler()) {
         self.scheduler = scheduler
@@ -57,7 +60,42 @@ final class ConversationSurfaceModel: ObservableObject {
         state = .composing
     }
 
+    func beginWaiting() {
+        guard state == .composing else { return }
+        hasStopOwnership = false
+        interruptSubmitted = false
+        isStopEnabled = false
+        state = .waiting
+    }
+
+    @discardableResult
+    func resumeFromWaiting() -> Bool {
+        guard state == .waiting else { return false }
+        resetStopState()
+        state = .composing
+        return true
+    }
+
+    func setStopAvailable(_ available: Bool) {
+        guard state == .waiting else { return }
+        hasStopOwnership = available
+        isStopEnabled = available && !interruptSubmitted
+    }
+
+    func markStopSubmitted() {
+        guard state == .waiting, isStopEnabled else { return }
+        interruptSubmitted = true
+        isStopEnabled = false
+    }
+
+    func restoreStopAfterFailure() {
+        guard state == .waiting else { return }
+        interruptSubmitted = false
+        isStopEnabled = hasStopOwnership
+    }
+
     func collapse() {
+        resetStopState()
         state = hasVisibleContent ? .passive : .hidden
     }
 
@@ -66,13 +104,21 @@ final class ConversationSurfaceModel: ObservableObject {
         scheduledTransition = nil
         messages = []
         liveStatus = nil
+        resetStopState()
         state = .hidden
     }
 
     private func refresh() {
-        messages = projection.visibleMessages(at: scheduler.now)
-        liveStatus = projection.liveStatus
-        if state != .composing {
+        let visibleMessages = projection.visibleMessages(at: scheduler.now)
+        let refreshedStatus = projection.liveStatus
+        if refreshedStatus != nil {
+            messages = Array(visibleMessages.suffix(1))
+            liveStatus = refreshedStatus
+        } else {
+            liveStatus = nil
+            messages = visibleMessages
+        }
+        if state != .composing, state != .waiting {
             state = hasVisibleContent ? .passive : .hidden
         }
 
@@ -87,6 +133,12 @@ final class ConversationSurfaceModel: ObservableObject {
 
     private var hasVisibleContent: Bool {
         !messages.isEmpty || liveStatus != nil
+    }
+
+    private func resetStopState() {
+        hasStopOwnership = false
+        interruptSubmitted = false
+        isStopEnabled = false
     }
 }
 

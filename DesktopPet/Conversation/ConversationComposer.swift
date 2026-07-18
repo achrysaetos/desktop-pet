@@ -7,12 +7,17 @@ enum ConversationComposerKeyAction: Equatable, Sendable {
 
     static func resolve(
         characters: String?,
-        modifiers: NSEvent.ModifierFlags
+        modifiers: NSEvent.ModifierFlags,
+        hasMarkedText: Bool
     ) -> ConversationComposerKeyAction? {
+        guard !hasMarkedText else { return nil }
         if characters == "\u{1b}" {
             return .cancel
         }
-        if characters == "\r", modifiers.contains(.command) {
+        if
+            (characters == "\r" || characters == "\u{3}"),
+            !modifiers.contains(.shift)
+        {
             return .submit
         }
         return nil
@@ -24,13 +29,18 @@ enum ConversationComposerAvailability: Equatable, Sendable {
     case unavailable(String)
 }
 
+enum ConversationComposerHeight {
+    static func resolve(contentHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
+        min(max(contentHeight, lineHeight), lineHeight * 4)
+    }
+}
+
 struct ConversationComposerInputs: Equatable, Sendable {
     var isConnected: Bool
     var hasTask: Bool
     var isSwitchingTask: Bool
     var isSubmitting: Bool
     var isTurnActive: Bool
-    var petOwnsTurn: Bool
 
     var availability: ConversationComposerAvailability {
         guard isConnected else {
@@ -43,9 +53,7 @@ struct ConversationComposerInputs: Equatable, Sendable {
             return .unavailable("Desktop Pet is getting ready…")
         }
         if isTurnActive {
-            return petOwnsTurn
-                ? .enabled(.steer)
-                : .unavailable("This task is active elsewhere. Open Activity for details.")
+            return .unavailable("This task is active elsewhere. Open Activity for details.")
         }
         return .enabled(.send)
     }
@@ -83,7 +91,8 @@ struct ConversationComposerTextView: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: 8, height: 7)
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(
             width: 0,
@@ -136,8 +145,11 @@ struct ConversationComposerTextView: NSViewRepresentable {
             layoutManager.ensureLayout(for: textView.textContainer!)
             let font = textView.font ?? .preferredFont(forTextStyle: .body)
             let lineHeight = layoutManager.defaultLineHeight(for: font)
-            let contentHeight = layoutManager.usedRect(for: textView.textContainer!).height + 14
-            let resolved = min(max(contentHeight, lineHeight + 14), lineHeight * 4 + 14)
+            let contentHeight = layoutManager.usedRect(for: textView.textContainer!).height
+            let resolved = ConversationComposerHeight.resolve(
+                contentHeight: contentHeight,
+                lineHeight: lineHeight
+            )
             if abs(parent.height - resolved) > 0.5 {
                 parent.height = resolved
             }
@@ -153,7 +165,8 @@ private final class ConversationTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         switch ConversationComposerKeyAction.resolve(
             characters: event.charactersIgnoringModifiers,
-            modifiers: event.modifierFlags
+            modifiers: event.modifierFlags,
+            hasMarkedText: hasMarkedText()
         ) {
         case .submit:
             onSubmit?()

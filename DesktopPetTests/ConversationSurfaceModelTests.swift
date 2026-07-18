@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import DesktopPet
 
@@ -89,6 +90,102 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
 
         XCTAssertEqual(scheduler.activeCount, 0)
+    }
+
+    func testWaitingPersistsAcrossProjectionRefreshAndResumesNarrowly() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 8_000)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.activate()
+        model.beginWaiting()
+        XCTAssertEqual(model.state, .waiting)
+
+        model.consume(
+            presentation(health: .working, turnID: "turn", responseRevision: 0),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.state, .waiting)
+
+        XCTAssertTrue(model.resumeFromWaiting())
+        XCTAssertEqual(model.state, .composing)
+        XCTAssertFalse(model.resumeFromWaiting())
+    }
+
+    func testCollapseWhileWaitingSuppressesLaterResume() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+
+        model.collapse()
+
+        XCTAssertFalse(model.resumeFromWaiting())
+        XCTAssertEqual(model.state, .hidden)
+    }
+
+    func testStopAvailabilityTracksOwnershipSubmissionAndFailureOnlyWhileWaiting() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+
+        model.setStopAvailable(true)
+        XCTAssertTrue(model.isStopEnabled)
+
+        model.markStopSubmitted()
+        XCTAssertFalse(model.isStopEnabled)
+
+        model.restoreStopAfterFailure()
+        XCTAssertTrue(model.isStopEnabled)
+
+        XCTAssertTrue(model.resumeFromWaiting())
+        XCTAssertFalse(model.isStopEnabled)
+    }
+
+    func testLiveStatusTemporarilyShowsOnlyLatestStoredResponse() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 9_000)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(health: .working, turnID: "a", responseRevision: 1),
+            responseText: { "Response A." }
+        )
+        model.consume(
+            presentation(health: .ready, turnID: nil, responseRevision: 1, turnStatus: .completed),
+            responseText: { "" }
+        )
+        model.consume(
+            presentation(health: .working, turnID: "b", responseRevision: 2),
+            responseText: { "Response B." }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Response A.", "Response B."])
+
+        var bubbleCountsWhenStatusPublishes: [Int] = []
+        let statusObservation = model.$liveStatus
+            .dropFirst()
+            .sink { status in
+                bubbleCountsWhenStatusPublishes.append(
+                    model.messages.count + (status == nil ? 0 : 1)
+                )
+            }
+
+        model.consume(
+            presentation(health: .needsApproval, turnID: "b", responseRevision: 2),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Response B."])
+        XCTAssertEqual(model.liveStatus?.text, "Approval needed — open Settings.")
+
+        model.consume(
+            presentation(health: .ready, turnID: nil, responseRevision: 2, turnStatus: .completed),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Response A.", "Response B."])
+        XCTAssertNil(model.liveStatus)
+        XCTAssertTrue(bubbleCountsWhenStatusPublishes.allSatisfy { $0 <= 2 })
+        withExtendedLifetime(statusObservation) {}
     }
 
     private func presentation(

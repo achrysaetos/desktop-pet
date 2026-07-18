@@ -751,7 +751,8 @@ final class PetSessionTests: XCTestCase {
 
         await session.send()
         await session.steer()
-        await session.stop()
+        let stopped = await session.stop()
+        XCTAssertFalse(stopped)
 
         XCTAssertTrue(session.isExternallyActive)
         XCTAssertNil(session.petOwnedTurnID)
@@ -761,6 +762,23 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(turns.isEmpty)
         XCTAssertTrue(steers.isEmpty)
         XCTAssertTrue(interrupts.isEmpty)
+    }
+
+    func testStopReturnsWhetherInterruptSubmissionSucceeded() async {
+        let service = FakeCodexService(failingInterruptRequestNumbers: [2])
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        let firstStop = await session.stop()
+        let secondStop = await session.stop()
+        XCTAssertTrue(firstStop)
+        XCTAssertFalse(secondStop)
+        XCTAssertEqual(session.lastError, "Interrupt failed.")
+
+        let interrupts = await service.interruptRequests
+        XCTAssertEqual(interrupts.count, 2)
     }
 
     func testForeignTurnCompletionCannotClearPetOwnership() async {
@@ -1837,6 +1855,7 @@ private enum FakeCodexServiceError: Error, LocalizedError {
     case unsubscribeFailed
     case turnFailed
     case steerFailed
+    case interruptFailed
 
     var errorDescription: String? {
         switch self {
@@ -1846,6 +1865,7 @@ private enum FakeCodexServiceError: Error, LocalizedError {
         case .unsubscribeFailed: "Unsubscribe failed."
         case .turnFailed: "Turn failed."
         case .steerFailed: "Steer failed."
+        case .interruptFailed: "Interrupt failed."
         }
     }
 }
@@ -1932,6 +1952,7 @@ private actor FakeCodexService: CodexServing {
     private let unsubscribeFails: Bool
     private let failingTurnRequestNumbers: Set<Int>
     private let failingSteerRequestNumbers: Set<Int>
+    private let failingInterruptRequestNumbers: Set<Int>
     private let firstTurnGate: ResponseGate?
     private let secondTurnGate: ResponseGate?
     private let firstSteerGate: ResponseGate?
@@ -1956,6 +1977,7 @@ private actor FakeCodexService: CodexServing {
         unsubscribeFails: Bool = false,
         failingTurnRequestNumbers: Set<Int> = [],
         failingSteerRequestNumbers: Set<Int> = [],
+        failingInterruptRequestNumbers: Set<Int> = [],
         firstTurnGate: ResponseGate? = nil,
         secondTurnGate: ResponseGate? = nil,
         firstSteerGate: ResponseGate? = nil,
@@ -1979,6 +2001,7 @@ private actor FakeCodexService: CodexServing {
         self.unsubscribeFails = unsubscribeFails
         self.failingTurnRequestNumbers = failingTurnRequestNumbers
         self.failingSteerRequestNumbers = failingSteerRequestNumbers
+        self.failingInterruptRequestNumbers = failingInterruptRequestNumbers
         self.firstTurnGate = firstTurnGate
         self.secondTurnGate = secondTurnGate
         self.firstSteerGate = firstSteerGate
@@ -2161,6 +2184,9 @@ private actor FakeCodexService: CodexServing {
 
     func interrupt(threadId: String, turnId: String) async throws {
         interruptRequests.append((threadId, turnId))
+        if failingInterruptRequestNumbers.contains(interruptRequests.count) {
+            throw FakeCodexServiceError.interruptFailed
+        }
     }
 
     func respond(requestId: RPCID, result: JSONValue) async throws {

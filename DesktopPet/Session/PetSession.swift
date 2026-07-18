@@ -398,17 +398,20 @@ final class PetSession: ObservableObject {
         }
     }
 
-    func stop() async {
+    @discardableResult
+    func stop() async -> Bool {
         guard
             let service,
             let threadID = threadInfo?.id,
             let turnID = petOwnedTurnID
-        else { return }
+        else { return false }
 
         do {
             try await service.interrupt(threadId: threadID, turnId: turnID)
+            return true
         } catch {
             lastError = error.localizedDescription
+            return false
         }
     }
 

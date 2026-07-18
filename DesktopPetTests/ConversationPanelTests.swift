@@ -20,4 +20,36 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertFalse(panel.isOpaque)
         XCTAssertEqual(panel.backgroundColor, .clear)
     }
+
+    func testRefocusRequiresSameWaitingTaskAndKeyPanel() {
+        XCTAssertTrue(
+            ConversationPanelRefocusPolicy.shouldRefocus(
+                surfaceState: .waiting,
+                panelIsKey: true,
+                submittedTaskID: "task",
+                currentTaskID: "task",
+                hasAttention: false,
+                isDisposed: false
+            )
+        )
+
+        for inputs in [
+            (ConversationSurfaceState.composing, true, "task", "task", false, false),
+            (.waiting, false, "task", "task", false, false),
+            (.waiting, true, "task", "replacement", false, false),
+            (.waiting, true, "task", "task", true, false),
+            (.waiting, true, "task", "task", false, true),
+        ] {
+            XCTAssertFalse(
+                ConversationPanelRefocusPolicy.shouldRefocus(
+                    surfaceState: inputs.0,
+                    panelIsKey: inputs.1,
+                    submittedTaskID: inputs.2,
+                    currentTaskID: inputs.3,
+                    hasAttention: inputs.4,
+                    isDisposed: inputs.5
+                )
+            )
+        }
+    }
 }
