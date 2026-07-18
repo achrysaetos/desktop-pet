@@ -7,6 +7,7 @@ if [[ $# -ne 1 ]]; then
 fi
 
 SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIRECTORY/generated-character-assets.sh"
 CHARACTER_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd)"
 EMBEDDED_DIRECTORY="$CHARACTER_DIRECTORY/Embedded"
 PUBLIC_DIRECTORY="$CHARACTER_DIRECTORY/public"
@@ -26,16 +27,6 @@ embedded_files=(
   "assets/character.js"
   "assets/production.css"
 )
-catalog_files=(
-  "models/female.vrm"
-  "models/male.vrm"
-  "motions/arms_hip_hop_dance.vrma"
-  "motions/snake_hip_hop_dance.vrma"
-  "motions/standing_idle.vrma"
-  "motions/talking.vrma"
-  "motions/thoughtful_head_nod.vrma"
-  "motions/thoughtful_head_shake.vrma"
-)
 expected_files=("${embedded_files[@]}" "${catalog_files[@]}")
 
 for relative_path in "${embedded_files[@]}"; do
@@ -52,10 +43,10 @@ for relative_path in "${catalog_files[@]}"; do
 done
 
 rm -rf "$RESOURCES_DIRECTORY"
-mkdir -p \
-  "$RESOURCES_DIRECTORY/assets" \
-  "$RESOURCES_DIRECTORY/models" \
-  "$RESOURCES_DIRECTORY/motions"
+expected_directories=("assets" "${catalog_directories[@]}")
+for relative_path in "${expected_directories[@]}"; do
+  mkdir -p "$RESOURCES_DIRECTORY/$relative_path"
+done
 
 for relative_path in "${embedded_files[@]}"; do
   cp "$EMBEDDED_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"
@@ -72,7 +63,6 @@ for relative_path in "${catalog_files[@]}"; do
   fi
 done
 
-expected_directories=("assets" "models" "motions")
 actual_inventory="$(
   cd "$RESOURCES_DIRECTORY"
   find . -mindepth 1 -print | sed 's#^\./##' | LC_ALL=C sort

@@ -8,19 +8,19 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 const fixtureRoots = [];
-const expectedFiles = [
+const embeddedFiles = [
   "assets/character.js",
   "assets/production.css",
-  "models/female.vrm",
-  "models/male.vrm",
-  "motions/arms_hip_hop_dance.vrma",
-  "motions/snake_hip_hop_dance.vrma",
-  "motions/standing_idle.vrma",
-  "motions/talking.vrma",
-  "motions/thoughtful_head_nod.vrma",
-  "motions/thoughtful_head_shake.vrma",
   "production.html",
 ];
+const manifest = JSON.parse(
+  await readFile(new URL("../motion-manifest.json", import.meta.url), "utf8"),
+);
+const catalogFiles = [
+  ...manifest.avatars.map(({ path }) => path),
+  ...manifest.motions.map(({ path }) => path),
+].sort();
+const expectedFiles = [...embeddedFiles, ...catalogFiles].sort();
 
 afterEach(async () => {
   await Promise.all(fixtureRoots.splice(0).map((root) =>
@@ -37,22 +37,7 @@ describe("Xcode character resource staging", () => {
 
     await execFileAsync("/bin/bash", [fixture.builder, fixture.destination]);
 
-    expect(await listEntries(fixture.destination)).toEqual([
-      "assets/",
-      "assets/character.js",
-      "assets/production.css",
-      "models/",
-      "models/female.vrm",
-      "models/male.vrm",
-      "motions/",
-      "motions/arms_hip_hop_dance.vrma",
-      "motions/snake_hip_hop_dance.vrma",
-      "motions/standing_idle.vrma",
-      "motions/talking.vrma",
-      "motions/thoughtful_head_nod.vrma",
-      "motions/thoughtful_head_shake.vrma",
-      "production.html",
-    ]);
+    expect(await listFiles(fixture.destination)).toEqual(expectedFiles);
   });
 
   it("rejects a required source that is a symlink", async () => {
@@ -81,6 +66,10 @@ async function createFixture() {
     builder,
     await readFile(new URL("build-xcode-resources.sh", import.meta.url)),
   );
+  await writeFile(
+    join(dirname(builder), "generated-character-assets.sh"),
+    await readFile(new URL("generated-character-assets.sh", import.meta.url)),
+  );
   for (const relativePath of expectedFiles) {
     const sourceRoot = relativePath.startsWith("assets/") || relativePath === "production.html"
       ? join(character, "Embedded")
@@ -92,13 +81,12 @@ async function createFixture() {
   return { builder, character, destination, root };
 }
 
-async function listEntries(root) {
+async function listFiles(root) {
   const entries = [];
   async function visit(directory, prefix = "") {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const relativePath = `${prefix}${entry.name}`;
       if (entry.isDirectory()) {
-        entries.push(`${relativePath}/`);
         await visit(join(directory, entry.name), `${relativePath}/`);
       } else {
         entries.push(relativePath);
