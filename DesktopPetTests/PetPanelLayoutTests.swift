@@ -9,7 +9,8 @@ final class PetPanelLayoutTests: XCTestCase {
         let view = PetRootView(
             session: session,
             characterSettings: CharacterSettingsModel(),
-            onCollapseChanged: { _ in }
+            onCollapseChanged: { _ in },
+            onContentHeightChange: { _ in }
         )
 
         XCTAssertTrue(view.latestReplyPersistenceSelection.wrappedValue)
@@ -17,14 +18,34 @@ final class PetPanelLayoutTests: XCTestCase {
         XCTAssertFalse(session.keepsLatestReplyVisible)
     }
 
-    func testGeometryClampsSizeAndOriginInsideVisibleInset() {
-        let frame = PetPanelGeometry.frame(
-            preferredSize: NSSize(width: 420, height: 640),
-            proposedOrigin: NSPoint(x: -200, y: 1_000),
-            visibleFrame: NSRect(x: 0, y: 0, width: 800, height: 600)
-        )
+    func testGeometryFitsShortContentAndClampsTallContent() {
+        let visible = NSRect(x: 0, y: 0, width: 800, height: 700)
 
-        XCTAssertEqual(frame, NSRect(x: 12, y: 12, width: 420, height: 576))
+        XCTAssertEqual(
+            PetPanelGeometry.size(contentHeight: 188, visibleFrame: visible),
+            NSSize(width: 300, height: 188)
+        )
+        XCTAssertEqual(
+            PetPanelGeometry.size(contentHeight: 900, visibleFrame: visible),
+            NSSize(width: 300, height: 420)
+        )
+    }
+
+    func testGeometryHonorsMinimumAndSmallScreenVisibleInsets() {
+        XCTAssertEqual(
+            PetPanelGeometry.size(
+                contentHeight: 0,
+                visibleFrame: NSRect(x: 0, y: 0, width: 240, height: 200)
+            ),
+            NSSize(width: 216, height: 44)
+        )
+        XCTAssertEqual(
+            PetPanelGeometry.size(
+                contentHeight: 900,
+                visibleFrame: NSRect(x: 0, y: 0, width: 800, height: 300)
+            ),
+            NSSize(width: 300, height: 276)
+        )
     }
 
     func testDisclosureStateStartsCollapsedAndKeepsOnlyOneSectionOpen() {

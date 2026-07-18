@@ -58,7 +58,6 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertFalse(panel.isMovableByWindowBackground)
         XCTAssertEqual(panel.frame.size, CharacterScale.medium.windowSize)
         XCTAssertTrue(panel.contentView?.subviews.last === panel.interactionOverlay)
-        XCTAssertEqual(PetPanelController.panelSize, CharacterPlacement.panelSize)
     }
 
     func testCharacterPanelCanSwapToAMeaningfulVisibleFallback() {

@@ -1,398 +1,444 @@
 import AppKit
 import SwiftUI
 
+private struct PetPanelContentHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct PetRootView: View {
     @ObservedObject var session: PetSession
     @ObservedObject var characterSettings: CharacterSettingsModel
     let onCollapseChanged: (Bool) -> Void
+    let onContentHeightChange: (CGFloat) -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var activityExpanded = false
+    @State private var panelState = PetPanelViewState()
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider().opacity(0.55)
+        ScrollView(.vertical) {
+            VStack(spacing: 0) {
+                compactHeader
 
-            ScrollView {
-                VStack(spacing: 12) {
-                    if !session.pendingRequests.isEmpty {
-                        attentionSection
-                    }
-                    taskSection
-                    characterSection
-                    activitySection
+                if !session.pendingRequests.isEmpty {
+                    Divider().opacity(0.55)
+                    attentionContent
+                        .padding(12)
                 }
-                .padding(14)
-            }
 
-            Divider().opacity(0.55)
-            footer
+                Divider().opacity(0.55)
+                disclosureSection(
+                    .task,
+                    title: "Task",
+                    systemImage: "bubble.left.and.bubble.right",
+                    summary: PetPanelSummary.task(
+                        folderPath: session.selectedFolderPath,
+                        model: session.effectiveModel
+                    )
+                ) {
+                    taskContent
+                }
+
+                Divider().opacity(0.55)
+                disclosureSection(
+                    .character,
+                    title: "Character",
+                    systemImage: "person.crop.circle",
+                    summary: PetPanelSummary.character(
+                        avatar: characterSettings.state.avatar,
+                        scale: characterSettings.state.scale
+                    )
+                ) {
+                    characterContent
+                }
+
+                Divider().opacity(0.55)
+                disclosureSection(
+                    .activity,
+                    title: "Activity",
+                    systemImage: "waveform.path.ecg",
+                    summary: PetPanelSummary.activity(
+                        itemCount: activityCount,
+                        status: statusText
+                    )
+                ) {
+                    activityContent
+                }
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: PetPanelContentHeightPreferenceKey.self,
+                        value: proxy.size.height
+                    )
+                }
+            }
         }
-        .frame(minWidth: 360, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(
-                    reduceTransparency
-                        ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
-                        : AnyShapeStyle(.ultraThickMaterial)
-                )
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .frame(width: PetSurfaceMetrics.width)
+        .background(panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(.primary.opacity(0.1), lineWidth: 0.5)
+        }
+        .onPreferenceChange(PetPanelContentHeightPreferenceKey.self) { height in
+            guard height.isFinite, height > 0 else { return }
+            onContentHeightChange(height)
         }
         .onChange(of: session.isCollapsed) { _, value in
             onCollapseChanged(value)
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 11) {
-            ZStack(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.indigo, .purple],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 42, height: 42)
-                    .overlay {
-                        Image(systemName: "pawprint.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 11, height: 11)
-                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-            }
+    private var compactHeader: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pawprint.fill")
+                .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("Desktop Pet")
-                    .font(.headline)
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundStyle(statusColor)
-                    .lineLimit(1)
+                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 5) {
+                    Circle().fill(statusColor).frame(width: 6, height: 6)
+                    Text(statusText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 6)
+
+            if shouldShowReconnect {
+                Button {
+                    Task { await session.reconnect() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .disabled(session.isTurnActive || session.isSubmittingInput)
+                .help("Reconnect")
+                .accessibilityLabel("Reconnect")
+            }
 
             Button {
                 session.setCollapsed(true)
             } label: {
-                Image(systemName: "chevron.down")
-                    .frame(width: 24, height: 24)
+                Image(systemName: "xmark")
+                    .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
             .disabled(!session.pendingRequests.isEmpty)
-            .help(session.pendingRequests.isEmpty ? "Collapse" : "Resolve attention first")
-            .accessibilityLabel("Collapse settings")
+            .help(session.pendingRequests.isEmpty ? "Close Settings" : "Resolve attention first")
+            .accessibilityLabel("Close Settings")
 
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {
                 Image(systemName: "power")
-                    .frame(width: 24, height: 24)
+                    .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
             .help("Quit Desktop Pet")
             .accessibilityLabel("Quit Desktop Pet")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
     }
 
-    private var attentionSection: some View {
-        ControlCenterSection(title: "Attention", systemImage: "exclamationmark.bubble.fill") {
-            VStack(spacing: 10) {
-                ForEach(session.pendingRequests) { request in
-                    PendingRequestCard(session: session, request: request)
-                }
+    private var panelBackground: some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(
+                reduceTransparency
+                    ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+                    : AnyShapeStyle(.ultraThickMaterial)
+            )
+    }
+
+    private func expansionBinding(for section: PetPanelDisclosure) -> Binding<Bool> {
+        Binding(
+            get: { panelState.isExpanded(section) },
+            set: { panelState.setExpanded(section, $0) }
+        )
+    }
+
+    private func disclosureSection<Content: View>(
+        _ section: PetPanelDisclosure,
+        title: String,
+        systemImage: String,
+        summary: String,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        DisclosureGroup(isExpanded: expansionBinding(for: section)) {
+            content()
+                .padding(.top, 10)
+        } label: {
+            HStack(spacing: 8) {
+                Label(title, systemImage: systemImage)
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel(summary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private var attentionContent: some View {
+        VStack(spacing: 10) {
+            ForEach(session.pendingRequests) { request in
+                PendingRequestCard(session: session, request: request)
             }
         }
         .accessibilityLabel("Attention required")
     }
 
-    private var taskSection: some View {
-        ControlCenterSection(title: "Task", systemImage: "bubble.left.and.bubble.right") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Button {
-                        chooseFolder()
-                    } label: {
-                        Label("Folder", systemImage: "folder")
-                    }
-                    .disabled(!session.canChangeSelection)
-
-                    Menu("Recent") {
-                        ForEach(session.recentThreads) { thread in
-                            Button(recentThreadTitle(thread)) {
-                                Task { await session.resumeRecentThread(thread) }
-                            }
-                        }
-                    }
-                    .disabled(session.recentThreads.isEmpty || !session.canChangeSelection)
-
-                    Spacer()
-
-                    Button {
-                        Task { await session.newTask() }
-                    } label: {
-                        Label("New", systemImage: "plus")
-                    }
-                    .disabled(session.threadInfo == nil || !session.canChangeSelection)
+    private var taskContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Button {
+                    chooseFolder()
+                } label: {
+                    Label("Folder", systemImage: "folder")
                 }
-                .controlSize(.small)
+                .disabled(!session.canChangeSelection)
 
-                if let folder = session.selectedFolderPath {
-                    Label(folder, systemImage: "folder.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(folder)
-                } else {
-                    Label("Choose a workspace to begin", systemImage: "arrow.up.left")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Divider()
-
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
-                    GridRow {
-                        Text("Model")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Picker("Model", selection: modelSelection) {
-                            Text("Codex Default").tag("")
-                            ForEach(session.modelOptions) { option in
-                                Text(option.displayName).tag(option.model)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                    }
-
-                    GridRow {
-                        Text("Approvals")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Picker("Approvals", selection: reviewerSelection) {
-                            Text("Codex Default").tag("")
-                            Text("Ask me").tag(ApprovalsReviewer.user.rawValue)
-                            Text("Auto-review").tag(ApprovalsReviewer.autoReview.rawValue)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .disabled(!session.canOverrideReviewer)
-                    }
-                }
-                .disabled(session.threadInfo == nil || session.isSubmittingInput)
-
-                Text("Auto-review lets Codex review each request and approve or deny it.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                if let resumed = session.resumedThreadInfo {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Resumed: \(resumeTitle(resumed))")
-                                .font(.caption.weight(.medium))
-                            Text("Previous conversation is retained by Codex.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                Menu("Recent") {
+                    ForEach(session.recentThreads) { thread in
+                        Button(recentThreadTitle(thread)) {
+                            Task { await session.resumeRecentThread(thread) }
                         }
                     }
                 }
+                .disabled(session.recentThreads.isEmpty || !session.canChangeSelection)
 
-                Divider()
+                Spacer()
 
-                Toggle("Keep Latest Reply Visible", isOn: latestReplyPersistenceSelection)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .help("Keep the completed reply visible after leaving the conversation.")
+                Button {
+                    Task { await session.newTask() }
+                } label: {
+                    Label("New", systemImage: "plus")
+                }
+                .disabled(session.threadInfo == nil || !session.canChangeSelection)
             }
-        }
-    }
+            .controlSize(.small)
 
-    private var characterSection: some View {
-        ControlCenterSection(title: "Character", systemImage: "person.crop.circle") {
-            VStack(alignment: .leading, spacing: 12) {
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Avatar")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Picker("Avatar", selection: avatarSelection) {
-                            Text("Female").tag(CharacterAvatar.female)
-                            Text("Male").tag(CharacterAvatar.male)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                    }
+            if let folder = session.selectedFolderPath {
+                Label(folder, systemImage: "folder.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(folder)
+            } else {
+                Label("Choose a workspace to begin", systemImage: "arrow.up.left")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
-                    GridRow {
-                        Text("Size")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Picker("Size", selection: scaleSelection) {
-                            Text("Small").tag(CharacterScale.small)
-                            Text("Medium").tag(CharacterScale.medium)
-                            Text("Large").tag(CharacterScale.large)
+            Divider()
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("Model")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Model", selection: modelSelection) {
+                        Text("Codex Default").tag("")
+                        ForEach(session.modelOptions) { option in
+                            Text(option.displayName).tag(option.model)
                         }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
                 }
 
-                Divider()
-
-                Grid(horizontalSpacing: 18, verticalSpacing: 9) {
-                    GridRow {
-                        Toggle("Click Through", isOn: clickThroughSelection)
-                        Toggle("Pause Animations", isOn: pausedAnimationsSelection)
+                GridRow {
+                    Text("Approvals")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Approvals", selection: reviewerSelection) {
+                        Text("Codex Default").tag("")
+                        Text("Ask me").tag(ApprovalsReviewer.user.rawValue)
+                        Text("Auto-review").tag(ApprovalsReviewer.autoReview.rawValue)
                     }
-                    GridRow {
-                        Toggle("Reduce Motion", isOn: reducedMotionSelection)
-                        Toggle("Dancing", isOn: dancingSelection)
-                            .disabled(characterSettings.state.effectiveReducedMotion)
-                            .help(
-                                characterSettings.state.isDancingSuppressed
-                                    ? "Dancing resumes when Reduce Motion is off."
-                                    : "Alternate the arms and snake dances."
-                            )
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .disabled(!session.canOverrideReviewer)
+                }
+            }
+            .disabled(session.threadInfo == nil || session.isSubmittingInput)
+
+            Text("Auto-review lets Codex review each request and approve or deny it.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            if let resumed = session.resumedThreadInfo {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Resumed: \(resumeTitle(resumed))")
+                            .font(.caption.weight(.medium))
+                        Text("Previous conversation is retained by Codex.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
+            }
+
+            Divider()
+
+            Toggle("Keep Latest Reply Visible", isOn: latestReplyPersistenceSelection)
                 .toggleStyle(.switch)
                 .controlSize(.small)
-
-                HStack(spacing: 8) {
-                    Button {
-                        characterSettings.resetPosition()
-                    } label: {
-                        Label("Reset Position", systemImage: "scope")
-                    }
-                    if characterSettings.state.canRetry {
-                        Button {
-                            characterSettings.retryCharacter()
-                        } label: {
-                            Label("Retry Character", systemImage: "arrow.clockwise")
-                        }
-                    }
-                }
-                .controlSize(.small)
-            }
+                .help("Keep the completed reply visible after leaving the conversation.")
         }
     }
 
-    private var activitySection: some View {
-        DisclosureGroup(isExpanded: $activityExpanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                if let resumed = session.resumedThreadInfo {
-                    activityRow(
-                        icon: "clock",
-                        title: "Last active",
-                        detail: resumed.recencyDate.formatted(.relative(presentation: .named))
-                    )
+    private var characterContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Avatar")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Avatar", selection: avatarSelection) {
+                    Text("Female").tag(CharacterAvatar.female)
+                    Text("Male").tag(CharacterAvatar.male)
                 }
-
-                if !session.responseText.isEmpty {
-                    Text(session.responseText)
-                        .font(.callout)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
-                }
-
-                ForEach(session.toolActivity) { activity in
-                    activityRow(
-                        icon: activity.isComplete ? "checkmark.circle.fill" : "gearshape.2.fill",
-                        title: activity.title,
-                        detail: activity.detail
-                    )
-                }
-
-                diagnostics
-
-                if session.responseText.isEmpty,
-                   session.toolActivity.isEmpty,
-                   session.lastError == nil,
-                   session.discoveryWarning == nil
-                {
-                    Text("Task details and responses appear here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.top, 10)
-        } label: {
-            HStack(spacing: 7) {
-                Label("Activity", systemImage: "waveform.path.ecg")
-                    .font(.subheadline.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Size")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Size", selection: scaleSelection) {
+                    Text("Small").tag(CharacterScale.small)
+                    Text("Medium").tag(CharacterScale.medium)
+                    Text("Large").tag(CharacterScale.large)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: .infinity)
+            }
+
+            Divider()
+
+            HStack {
+                Text("Click Through")
                 Spacer()
-                if activityCount > 0 {
-                    Text("\(activityCount)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                Toggle("Click Through", isOn: clickThroughSelection)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            HStack {
+                Text("Pause Animations")
+                Spacer()
+                Toggle("Pause Animations", isOn: pausedAnimationsSelection)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            HStack {
+                Text("Reduce Motion")
+                Spacer()
+                Toggle("Reduce Motion", isOn: reducedMotionSelection)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            HStack {
+                Text("Dancing")
+                Spacer()
+                Toggle("Dancing", isOn: dancingSelection)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(characterSettings.state.effectiveReducedMotion)
+                    .help(
+                        characterSettings.state.isDancingSuppressed
+                            ? "Dancing resumes when Reduce Motion is off."
+                            : "Alternate the arms and snake dances."
+                    )
+            }
+            HStack(spacing: 8) {
+                Button {
+                    characterSettings.resetPosition()
+                } label: {
+                    Label("Reset Position", systemImage: "scope")
+                }
+                if characterSettings.state.canRetry {
+                    Button {
+                        characterSettings.retryCharacter()
+                    } label: {
+                        Label("Retry Character", systemImage: "arrow.clockwise")
+                    }
                 }
             }
+            .controlSize(.small)
         }
-        .padding(12)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(.primary.opacity(0.08), lineWidth: 0.5)
+    }
+
+    private var activityContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let resumed = session.resumedThreadInfo {
+                activityRow(
+                    icon: "clock",
+                    title: "Last active",
+                    detail: resumed.recencyDate.formatted(.relative(presentation: .named))
+                )
+            }
+
+            if !session.responseText.isEmpty {
+                Text(session.responseText)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            ForEach(session.toolActivity) { activity in
+                activityRow(
+                    icon: activity.isComplete ? "checkmark.circle.fill" : "gearshape.2.fill",
+                    title: activity.title,
+                    detail: activity.detail
+                )
+            }
+
+            diagnostics
+
+            if session.responseText.isEmpty,
+               session.toolActivity.isEmpty,
+               session.lastError == nil,
+               session.discoveryWarning == nil
+            {
+                Text("Task details and responses appear here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .accessibilityLabel("Activity")
         .accessibilityHint("Shows full responses, tool activity, and diagnostics")
     }
 
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-            Text(connectionLabel)
-                .font(.caption)
-                .foregroundStyle(statusColor)
-
-            Divider().frame(height: 14)
-
-            Text(session.connectionInfo.map { "Codex v\($0.codexVersion)" } ?? "Codex")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Button {
-                Task { await session.reconnect() }
-            } label: {
-                Label("Reconnect", systemImage: "arrow.clockwise")
-            }
-            .controlSize(.small)
-            .disabled(
-                session.connectionState == .connecting
-                    || session.isTurnActive
-                    || session.isSubmittingInput
-            )
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-    }
-
     @ViewBuilder
     private var diagnostics: some View {
         VStack(alignment: .leading, spacing: 5) {
+            diagnosticRow("Codex", "v\(session.connectionInfo?.codexVersion ?? "—")")
             diagnosticRow("Model", session.effectiveModel ?? "Codex Default")
             diagnosticRow("Sandbox", session.threadInfo?.sandbox ?? "—")
             diagnosticRow("Approval", session.threadInfo?.approvalPolicy ?? "—")
@@ -551,15 +597,6 @@ struct PetRootView: View {
         return info.preview.isEmpty ? info.id : info.preview
     }
 
-    private var connectionLabel: String {
-        switch session.connectionState {
-        case .connected: "Connected"
-        case .connecting: "Connecting"
-        case .disconnected: "Offline"
-        case .failed: "Disconnected"
-        }
-    }
-
     private var statusColor: Color {
         switch session.healthState {
         case .offline, .unknown: .secondary
@@ -569,6 +606,13 @@ struct PetRootView: View {
         case .working: .blue
         case .needsInput: .purple
         case .needsAttention, .error: .red
+        }
+    }
+
+    private var shouldShowReconnect: Bool {
+        switch session.connectionState {
+        case .disconnected, .failed: true
+        case .connecting, .connected: false
         }
     }
 
@@ -583,27 +627,6 @@ struct PetRootView: View {
         case .needsInput: "Needs input"
         case .needsAttention, .error: "Needs attention"
         case .unknown: "Unknown"
-        }
-    }
-}
-
-private struct ControlCenterSection<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Label(title, systemImage: systemImage)
-                .font(.subheadline.weight(.semibold))
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(.primary.opacity(0.08), lineWidth: 0.5)
         }
     }
 }

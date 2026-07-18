@@ -48,25 +48,18 @@ enum PetPanelSummary {
 }
 
 enum PetPanelGeometry {
-    static let visibleInset = PetSurfaceMetrics.visibleInset
-
-    static func frame(
-        preferredSize: NSSize,
-        proposedOrigin: NSPoint,
-        visibleFrame: NSRect
-    ) -> NSRect {
-        let usable = visibleFrame.insetBy(dx: visibleInset, dy: visibleInset)
-        let size = NSSize(
-            width: min(max(preferredSize.width, 0), max(usable.width, 0)),
-            height: min(max(preferredSize.height, 0), max(usable.height, 0))
+    static func size(contentHeight: CGFloat, visibleFrame: NSRect) -> NSSize {
+        let usable = visibleFrame.insetBy(
+            dx: PetSurfaceMetrics.visibleInset,
+            dy: PetSurfaceMetrics.visibleInset
         )
-        let maximumX = max(usable.minX, usable.maxX - size.width)
-        let maximumY = max(usable.minY, usable.maxY - size.height)
-        let origin = NSPoint(
-            x: min(max(proposedOrigin.x, usable.minX), maximumX),
-            y: min(max(proposedOrigin.y, usable.minY), maximumY)
+        return NSSize(
+            width: min(PetSurfaceMetrics.width, max(usable.width, 0)),
+            height: min(
+                max(contentHeight, PetSurfaceMetrics.minimumHeight),
+                min(PetSurfaceMetrics.maximumHeight, max(usable.height, 0))
+            )
         )
-        return NSRect(origin: origin, size: size)
     }
 }
 
@@ -78,10 +71,11 @@ final class PetPanel: NSPanel {
 
 @MainActor
 final class PetPanelController: NSObject {
-    static let panelSize = NSSize(width: 420, height: 640)
-
     private let session: PetSession
     private(set) var panel: PetPanel!
+    private var desiredContentHeight = PetSurfaceMetrics.minimumHeight
+    private var anchor: (characterFrame: NSRect, visibleFrame: NSRect)?
+    private var hostingController: NSHostingController<PetRootView>!
     private var cancellables: Set<AnyCancellable> = []
 
     init(
@@ -92,7 +86,13 @@ final class PetPanelController: NSObject {
         super.init()
 
         panel = PetPanel(
-            contentRect: NSRect(origin: .zero, size: Self.panelSize),
+            contentRect: NSRect(
+                origin: .zero,
+                size: NSSize(
+                    width: PetSurfaceMetrics.width,
+                    height: PetSurfaceMetrics.minimumHeight
+                )
+            ),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -106,14 +106,19 @@ final class PetPanelController: NSObject {
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .utilityWindow
-        panel.contentViewController = NSHostingController(
+        hostingController = NSHostingController(
             rootView: PetRootView(
                 session: session,
-                characterSettings: characterSettings
-            ) { [weak self] collapsed in
-                self?.setVisibility(collapsed: collapsed)
-            }
+                characterSettings: characterSettings,
+                onCollapseChanged: { [weak self] collapsed in
+                    self?.setVisibility(collapsed: collapsed)
+                },
+                onContentHeightChange: { [weak self] height in
+                    self?.updateContentHeight(height)
+                }
+            )
         )
+        panel.contentViewController = hostingController
         observeOutsideDismissal()
     }
 
@@ -122,6 +127,8 @@ final class PetPanelController: NSObject {
             panel.orderOut(nil)
             return
         }
+        measureInitialContentIfNeeded()
+        refitAndPosition()
         panel.orderFrontRegardless()
     }
 
@@ -129,6 +136,8 @@ final class PetPanelController: NSObject {
         if session.isCollapsed {
             session.setCollapsed(false)
         }
+        measureInitialContentIfNeeded()
+        refitAndPosition()
         if activate {
             NSApplication.shared.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
@@ -150,15 +159,9 @@ final class PetPanelController: NSObject {
         }
     }
 
-    func setFrame(_ frame: NSRect, visibleFrame: NSRect) {
-        panel.setFrame(
-            PetPanelGeometry.frame(
-                preferredSize: Self.panelSize,
-                proposedOrigin: frame.origin,
-                visibleFrame: visibleFrame
-            ),
-            display: panel.isVisible
-        )
+    func setAnchor(characterFrame: NSRect, visibleFrame: NSRect) {
+        anchor = (characterFrame, visibleFrame)
+        refitAndPosition()
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -167,8 +170,49 @@ final class PetPanelController: NSObject {
         if collapsed {
             panel.orderOut(nil)
         } else {
+            measureInitialContentIfNeeded()
+            refitAndPosition()
             panel.orderFrontRegardless()
         }
+    }
+
+    private func updateContentHeight(_ height: CGFloat) {
+        guard height.isFinite, height > 0, desiredContentHeight != height else { return }
+        desiredContentHeight = height
+        refitAndPosition()
+    }
+
+    private func measureInitialContentIfNeeded() {
+        guard desiredContentHeight == PetSurfaceMetrics.minimumHeight else { return }
+        hostingController.view.layoutSubtreeIfNeeded()
+        let fitting = hostingController.sizeThatFits(
+            in: NSSize(
+                width: PetSurfaceMetrics.width,
+                height: .greatestFiniteMagnitude
+            )
+        )
+        guard fitting.height.isFinite, fitting.height > 0 else { return }
+        desiredContentHeight = fitting.height
+    }
+
+    private func refitAndPosition() {
+        let fallbackVisibleFrame = NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 324, height: 444)
+        let visibleFrame = anchor?.visibleFrame ?? fallbackVisibleFrame
+        let size = PetPanelGeometry.size(
+            contentHeight: desiredContentHeight,
+            visibleFrame: visibleFrame
+        )
+        guard let anchor else {
+            panel.setContentSize(size)
+            return
+        }
+        let placement = CharacterPlacement.conversationPlacement(
+            surfaceSize: size,
+            characterFrame: anchor.characterFrame,
+            visibleFrame: anchor.visibleFrame
+        )
+        panel.setFrame(placement.frame, display: panel.isVisible)
     }
 
     private func observeOutsideDismissal() {

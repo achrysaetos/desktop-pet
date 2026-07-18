@@ -503,13 +503,12 @@ final class CharacterCoordinator: NSObject {
             mainScreenNumber: NSScreen.main?.characterGeometry.number
         )
         guard let screen else { return }
-        let placement = CharacterPlacement.panelPlacement(
+        petPanelController.setAnchor(
             characterFrame: characterPanel.frame,
             visibleFrame: screen.visibleFrame
         )
-        petPanelController.setFrame(placement.frame, visibleFrame: screen.visibleFrame)
-        if panelSide != placement.side {
-            panelSide = placement.side
+        if panelSide != nil {
+            panelSide = nil
             if publishConfiguration {
                 publishCurrentConfiguration()
             }

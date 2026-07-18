@@ -144,7 +144,7 @@ final class CharacterPreferencesTests: XCTestCase {
         )
     }
 
-    func testResetAndPanelPlacementUseExactOffsetsSizeGapAndSide() throws {
+    func testResetAndCompactSettingsPlacementUseSharedConversationAnchor() {
         let visible = NSRect(x: 0, y: 0, width: 1600, height: 1000)
         XCTAssertEqual(
             CharacterPlacement.resetOrigin(
@@ -154,21 +154,16 @@ final class CharacterPreferencesTests: XCTestCase {
             NSPoint(x: 1356, y: 600)
         )
 
-        let rightCharacter = NSRect(x: 1200, y: 500, width: 220, height: 352)
-        let rightPlacement = CharacterPlacement.panelPlacement(
-            characterFrame: rightCharacter,
+        let character = NSRect(x: 100, y: 500, width: 220, height: 352)
+        let placement = CharacterPlacement.conversationPlacement(
+            surfaceSize: NSSize(width: 300, height: 188),
+            characterFrame: character,
             visibleFrame: visible
         )
-        XCTAssertEqual(rightPlacement.side, .left)
-        XCTAssertEqual(rightPlacement.frame, NSRect(x: 768, y: 212, width: 420, height: 640))
 
-        let leftCharacter = NSRect(x: 100, y: 700, width: 220, height: 352)
-        let leftPlacement = CharacterPlacement.panelPlacement(
-            characterFrame: leftCharacter,
-            visibleFrame: visible
-        )
-        XCTAssertEqual(leftPlacement.side, .right)
-        XCTAssertEqual(leftPlacement.frame, NSRect(x: 332, y: 360, width: 420, height: 640))
+        XCTAssertEqual(placement.side, .above)
+        XCTAssertEqual(placement.frame.size, NSSize(width: 300, height: 188))
+        XCTAssertEqual(placement.frame.midX, character.midX)
     }
 
     func testLegacyPositionClearsOnlyAfterNormalizedSaveSucceeds() throws {

@@ -6,11 +6,6 @@ struct CharacterScreenGeometry: Equatable, Sendable {
     let visibleFrame: NSRect
 }
 
-struct CharacterPanelPlacement: Equatable, Sendable {
-    let frame: NSRect
-    let side: CharacterPanelSide
-}
-
 enum CharacterConversationSide: Equatable, Sendable {
     case above
     case below
@@ -24,8 +19,6 @@ struct CharacterConversationPlacement: Equatable, Sendable {
 enum CharacterPlacement {
     static let resetRightInset: CGFloat = 24
     static let resetTopInset: CGFloat = 48
-    static let panelSize = NSSize(width: 420, height: 640)
-    static let panelGap: CGFloat = 12
     static let conversationGap: CGFloat = 10
     static let conversationOverlapRatio: CGFloat = 0.18
     static let conversationVisibleInset: CGFloat = 12
@@ -136,28 +129,6 @@ enum CharacterPlacement {
             self.origin(for: $0, size: size, in: screen.visibleFrame)
         } ?? resetOrigin(size: size, in: screen.visibleFrame)
         return (NSRect(origin: origin, size: size), screen)
-    }
-
-    static func panelPlacement(
-        characterFrame: NSRect,
-        visibleFrame: NSRect
-    ) -> CharacterPanelPlacement {
-        let leftRoom = characterFrame.minX - visibleFrame.minX
-        let rightRoom = visibleFrame.maxX - characterFrame.maxX
-        let side: CharacterPanelSide = rightRoom >= leftRoom ? .right : .left
-        let proposedX = side == .right
-            ? characterFrame.maxX + panelGap
-            : characterFrame.minX - panelGap - panelSize.width
-        let proposedY = characterFrame.maxY - panelSize.height
-        let origin = clampedOrigin(
-            NSPoint(x: proposedX, y: proposedY),
-            size: panelSize,
-            in: visibleFrame
-        )
-        return CharacterPanelPlacement(
-            frame: NSRect(origin: origin, size: panelSize),
-            side: side
-        )
     }
 
     static func conversationPlacement(
