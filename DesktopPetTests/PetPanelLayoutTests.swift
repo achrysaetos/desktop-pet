@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import DesktopPet
 
@@ -57,6 +58,43 @@ final class PetPanelLayoutTests: XCTestCase {
         XCTAssertTrue(measurement.report(236))
         XCTAssertEqual(measurement.heightForPresentation(fittingHeight: 188), 236)
         XCTAssertEqual(measurement.reportedHeight, 236)
+    }
+
+    func testShowThenSetAnchorPreservesInitialFitBeforePreferenceReport() throws {
+        let session = makePanelSession()
+        let characterSettings = CharacterSettingsModel()
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: characterSettings
+        )
+        let hostingController = try XCTUnwrap(
+            controller.panel.contentViewController as? NSHostingController<PetRootView>
+        )
+        // Reproduce startup before the preference callback reaches the controller.
+        hostingController.rootView = PetRootView(
+            session: session,
+            characterSettings: characterSettings,
+            onCollapseChanged: { _ in },
+            onContentHeightChange: { _ in }
+        )
+        controller.show()
+        let fittedHeight = controller.panel.frame.height
+        XCTAssertGreaterThan(fittedHeight, PetSurfaceMetrics.minimumHeight)
+
+        let characterFrame = NSRect(x: 100, y: 300, width: 220, height: 352)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 800, height: 700)
+        controller.setAnchor(
+            characterFrame: characterFrame,
+            visibleFrame: visibleFrame
+        )
+
+        XCTAssertEqual(controller.panel.frame.height, fittedHeight, accuracy: 0.5)
+        let anchoredFrame = controller.panel.frame
+        controller.setAnchor(
+            characterFrame: characterFrame,
+            visibleFrame: visibleFrame
+        )
+        XCTAssertEqual(controller.panel.frame, anchoredFrame)
     }
 
     func testRefitPolicySkipsSameFrameForDifferentHeightsAboveMaximum() {

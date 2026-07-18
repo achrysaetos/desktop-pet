@@ -615,7 +615,10 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         let fitting = hostingController.view.fittingSize
         let size = NSSize(
             width: Self.preferredWidth,
-            height: min(max(fitting.height, 44), Self.maximumHeight)
+            height: min(
+                max(fitting.height, PetSurfaceMetrics.minimumHeight),
+                Self.maximumHeight
+            )
         )
 
         if let anchor {

@@ -206,9 +206,7 @@ final class PetPanelController: NSObject {
 
     func setAnchor(characterFrame: NSRect, visibleFrame: NSRect) {
         anchor = (characterFrame, visibleFrame)
-        refitAndPosition(
-            contentHeight: contentMeasurement.heightForPresentation(fittingHeight: nil)
-        )
+        refitAndPosition(contentHeight: contentHeightForPresentation())
     }
 
     var isVisible: Bool { panel.isVisible }
