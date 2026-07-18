@@ -39,6 +39,7 @@ final class ConversationSurfaceModel: ObservableObject {
     private var scheduledTransition: (any ConversationScheduleCancellation)?
     private var hasStopOwnership = false
     private var interruptSubmitted = false
+    private var isDisposed = false
 
     init(scheduler: any ConversationScheduling = MainConversationScheduler()) {
         self.scheduler = scheduler
@@ -48,6 +49,7 @@ final class ConversationSurfaceModel: ObservableObject {
         _ presentation: PetPresentationState,
         responseText: () -> String
     ) {
+        guard !isDisposed else { return }
         projection.consume(
             presentation,
             responseText: responseText,
@@ -68,7 +70,8 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     func restoreLatestReply() {
-        guard projection.cancelLatestDismissal() else { return }
+        _ = projection.visibleMessages(at: scheduler.now)
+        _ = projection.cancelLatestDismissal()
         refresh()
     }
 
@@ -112,8 +115,10 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     func dispose() {
+        isDisposed = true
         scheduledTransition?.cancel()
         scheduledTransition = nil
+        projection = ConversationHistoryProjection()
         messages = []
         liveStatus = nil
         resetStopState()

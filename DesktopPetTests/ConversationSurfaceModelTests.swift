@@ -57,6 +57,69 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.messages.first?.opacity, 1)
     }
 
+    func testLateRestoreAfterDismissalExpiryPurgesReplyAndCancelsTransition() {
+        let start = Date(timeIntervalSinceReferenceDate: 9_200)
+        let scheduler = TestConversationScheduler(now: start)
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "Done." }
+        )
+
+        model.dismissLatestReply()
+        XCTAssertEqual(scheduler.activeCount, 1)
+
+        scheduler.now = start.addingTimeInterval(30)
+        model.restoreLatestReply()
+
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertNil(model.liveStatus)
+        XCTAssertEqual(scheduler.activeCount, 0)
+        XCTAssertEqual(scheduler.cancelCount, 1)
+    }
+
+    func testDisposePreventsLaterConsumptionFromRepublishingContent() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 9_300)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "Before disposal." }
+        )
+
+        model.dispose()
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 2,
+                turnStatus: .completed
+            ),
+            responseText: { "After disposal." }
+        )
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertNil(model.liveStatus)
+
+        model.consume(
+            presentation(health: .needsApproval, turnID: nil, responseRevision: 2),
+            responseText: { "" }
+        )
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertNil(model.liveStatus)
+        XCTAssertEqual(model.state, .hidden)
+    }
+
     func testTerminalFirstResponseDoesNotScheduleExpiration() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 7_000)
