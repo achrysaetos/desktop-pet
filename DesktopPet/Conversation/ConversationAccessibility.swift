@@ -11,7 +11,8 @@ struct ConversationAccessibilityAnnouncementTracker {
     mutating func newAnnouncements(
         in messages: [ConversationDisplayMessage]
     ) -> [String] {
-        messages.compactMap { message in
+        announcedMessageIDs.formIntersection(messages.map(\.id))
+        return messages.compactMap { message in
             guard
                 message.finalizedAt != nil,
                 announcedMessageIDs.insert(message.id).inserted

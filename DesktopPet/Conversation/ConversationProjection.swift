@@ -25,6 +25,8 @@ struct ConversationHistoryProjection {
         responseText: () -> String,
         now: Date
     ) {
+        purgeExpired(at: now)
+
         if taskID != state.taskID {
             taskID = state.taskID
             responseMessageID = nil
@@ -84,6 +86,26 @@ struct ConversationHistoryProjection {
         }
 
         updateStatus(for: state, now: now)
+    }
+
+    @discardableResult
+    mutating func purgeExpired(at now: Date) -> Int {
+        let removedIDs = Set(messages.compactMap { message -> UUID? in
+            guard let finalizedAt = message.finalizedAt else { return nil }
+            return now.timeIntervalSince(finalizedAt) >= Self.finalizedLifetime
+                ? message.id
+                : nil
+        })
+        guard !removedIDs.isEmpty else { return 0 }
+
+        messages.removeAll(where: { removedIDs.contains($0.id) })
+        if let responseMessageID, removedIDs.contains(responseMessageID) {
+            self.responseMessageID = nil
+        }
+        if let statusMessageID, removedIDs.contains(statusMessageID) {
+            self.statusMessageID = nil
+        }
+        return removedIDs.count
     }
 
     func visibleMessages(at now: Date) -> [ConversationDisplayMessage] {

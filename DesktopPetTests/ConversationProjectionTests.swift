@@ -77,6 +77,34 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(31)).isEmpty)
     }
 
+    func testPurgeRemovesExpiredBackingMessages() {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_200)
+
+        projection.consume(
+            state(taskID: "task", turnID: "turn", revision: 1),
+            responseText: { "A completed response." },
+            now: start
+        )
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: nil,
+                revision: 1,
+                health: .ready,
+                turnStatus: .completed
+            ),
+            responseText: { "" },
+            now: start
+        )
+
+        XCTAssertEqual(projection.purgeExpired(at: start.addingTimeInterval(29.999)), 0)
+        XCTAssertEqual(projection.purgeExpired(at: start.addingTimeInterval(30)), 1)
+        XCTAssertEqual(projection.purgeExpired(at: start.addingTimeInterval(31)), 0)
+        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(31)).isEmpty)
+        XCTAssertNil(projection.nextTransition(after: start.addingTimeInterval(31)))
+    }
+
     func testFirstConsumedTerminalResponseFinalizesAndExpiresAfterThirtySeconds() throws {
         var projection = ConversationHistoryProjection()
         let start = Date(timeIntervalSinceReferenceDate: 2_500)

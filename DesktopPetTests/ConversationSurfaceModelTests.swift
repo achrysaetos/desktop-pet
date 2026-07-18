@@ -85,6 +85,65 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(scheduler.activeCount, 1)
     }
 
+    func testScheduledRefreshPurgesExpiredMessagesAndHidesSurface() {
+        let start = Date(timeIntervalSinceReferenceDate: 7_500)
+        let scheduler = TestConversationScheduler(now: start)
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "A terminal response." }
+        )
+
+        XCTAssertEqual(model.state, .passive)
+        XCTAssertEqual(model.messages.count, 1)
+
+        scheduler.advance(to: start.addingTimeInterval(30))
+
+        XCTAssertEqual(model.state, .hidden)
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(scheduler.activeCount, 0)
+        XCTAssertEqual(scheduler.nowReadCount, 1)
+    }
+
+    func testTaskChangeClearsPresentedMessagesAndScheduledTransition() {
+        let start = Date(timeIntervalSinceReferenceDate: 7_600)
+        let scheduler = TestConversationScheduler(now: start)
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "A terminal response." }
+        )
+        model.consume(
+            PetPresentationState(
+                health: .ready,
+                taskID: "another-task",
+                turnID: nil,
+                petOwnsTurn: false,
+                turnStatus: nil,
+                responseRevision: 1,
+                activeToolCount: 0,
+                pendingAttentionRequests: []
+            ),
+            responseText: { XCTFail("Unchanged revisions must not read response text"); return "" }
+        )
+
+        XCTAssertEqual(model.state, .hidden)
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(scheduler.activeCount, 0)
+    }
+
     private func presentation(
         health: PetPresentationHealth,
         turnID: String?,
@@ -106,23 +165,44 @@ final class ConversationSurfaceModelTests: XCTestCase {
 
 @MainActor
 private final class TestConversationScheduler: ConversationScheduling {
-    var now: Date
-    private(set) var activeCount = 0
+    private var currentNow: Date
+    private(set) var nowReadCount = 0
     private(set) var cancelCount = 0
+    private var scheduled: [UUID: (date: Date, action: @MainActor () -> Void)] = [:]
+
+    var now: Date {
+        nowReadCount += 1
+        return currentNow
+    }
+
+    var activeCount: Int { scheduled.count }
 
     init(now: Date) {
-        self.now = now
+        currentNow = now
     }
 
     func schedule(
         at date: Date,
         action: @escaping @MainActor () -> Void
     ) -> any ConversationScheduleCancellation {
-        activeCount += 1
+        let id = UUID()
+        scheduled[id] = (date, action)
         return TestConversationCancellation { [weak self] in
             guard let self else { return }
-            activeCount -= 1
-            cancelCount += 1
+            if scheduled.removeValue(forKey: id) != nil {
+                cancelCount += 1
+            }
+        }
+    }
+
+    func advance(to date: Date) {
+        currentNow = date
+        nowReadCount = 0
+        while let due = scheduled.min(by: { $0.value.date < $1.value.date }),
+              due.value.date <= date
+        {
+            scheduled.removeValue(forKey: due.key)
+            due.value.action()
         }
     }
 }

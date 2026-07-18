@@ -68,14 +68,16 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     private func refresh() {
-        messages = projection.visibleMessages(at: scheduler.now)
+        let now = scheduler.now
+        projection.purgeExpired(at: now)
+        messages = projection.visibleMessages(at: now)
         if state != .composing {
             state = messages.isEmpty ? .hidden : .passive
         }
 
         scheduledTransition?.cancel()
         scheduledTransition = nil
-        if let date = projection.nextTransition(after: scheduler.now) {
+        if let date = projection.nextTransition(after: now) {
             scheduledTransition = scheduler.schedule(at: date) { [weak self] in
                 self?.refresh()
             }
