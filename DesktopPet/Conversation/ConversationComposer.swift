@@ -1,6 +1,33 @@
 import AppKit
 import SwiftUI
 
+enum ConversationBubbleMetrics {
+    static let fontSize: CGFloat = 13.5
+    static let horizontalInset: CGFloat = 13
+    static let verticalInset: CGFloat = 10
+    static let controlSpacing: CGFloat = 8
+    static let iconSize: CGFloat = 16
+
+    static var swiftUIFont: Font {
+        .system(size: fontSize, weight: .regular, design: .rounded)
+    }
+
+    static var appKitFont: NSFont {
+        let base = NSFont.systemFont(ofSize: fontSize)
+        guard
+            let descriptor = base.fontDescriptor.withDesign(.rounded),
+            let rounded = NSFont(descriptor: descriptor, size: fontSize)
+        else {
+            return base
+        }
+        return rounded
+    }
+
+    static var appKitLineHeight: CGFloat {
+        NSLayoutManager().defaultLineHeight(for: appKitFont)
+    }
+}
+
 enum ConversationComposerKeyAction: Equatable, Sendable {
     case submit
     case cancel
@@ -29,9 +56,62 @@ enum ConversationComposerAvailability: Equatable, Sendable {
     case unavailable(String)
 }
 
+enum ConversationComposerFocusPolicy {
+    static func isEligible(
+        surfaceState: ConversationSurfaceState,
+        panelIsKey: Bool,
+        requestedTaskID: String?,
+        currentTaskID: String?,
+        hasAttention: Bool,
+        isDisposed: Bool
+    ) -> Bool {
+        surfaceState == .composing
+            && panelIsKey
+            && requestedTaskID != nil
+            && requestedTaskID == currentTaskID
+            && !hasAttention
+            && !isDisposed
+    }
+
+    static func shouldFocus(
+        focusRequest: Int,
+        handledFocusRequest: Int,
+        canFocus: Bool,
+        windowIsKey: Bool
+    ) -> Bool {
+        focusRequest != handledFocusRequest && canFocus && windowIsKey
+    }
+}
+
 enum ConversationComposerHeight {
-    static func resolve(contentHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
-        min(max(contentHeight, lineHeight), lineHeight * 4)
+    static func resolve(text: String, lineHeight: CGFloat) -> CGFloat {
+        CGFloat(min(hardLineCount(in: text), 4)) * lineHeight
+    }
+
+    private static func hardLineCount(in text: String) -> Int {
+        var count = 1
+        var previousWasCarriageReturn = false
+
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0A:
+                if !previousWasCarriageReturn {
+                    count += 1
+                }
+                previousWasCarriageReturn = false
+            case 0x0D, 0x85, 0x2028, 0x2029:
+                count += 1
+                previousWasCarriageReturn = scalar.value == 0x0D
+            default:
+                previousWasCarriageReturn = false
+            }
+
+            if count == 4 {
+                return count
+            }
+        }
+
+        return count
     }
 }
 
@@ -63,6 +143,7 @@ struct ConversationComposerTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
     let focusRequest: Int
+    let canFocus: Bool
     let onSubmit: () -> Void
     let onCancel: () -> Void
 
@@ -81,7 +162,7 @@ struct ConversationComposerTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.onSubmit = onSubmit
         textView.onCancel = onCancel
-        textView.font = .preferredFont(forTextStyle: .body)
+        textView.font = ConversationBubbleMetrics.appKitFont
         textView.textColor = .labelColor
         textView.insertionPointColor = .controlAccentColor
         textView.drawsBackground = false
@@ -113,14 +194,21 @@ struct ConversationComposerTextView: NSViewRepresentable {
         }
         context.coordinator.updateHeight(for: textView)
 
-        if context.coordinator.focusRequest != focusRequest {
-            context.coordinator.focusRequest = focusRequest
-            DispatchQueue.main.async { [weak textView] in
-                guard let textView, let window = textView.window else { return }
-                window.makeFirstResponder(textView)
-                textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
-            }
-        }
+        let handledFocusRequest = context.coordinator.focusRequest
+        context.coordinator.focusRequest = focusRequest
+        guard let window = textView.window else { return }
+        guard
+            ConversationComposerFocusPolicy.shouldFocus(
+                focusRequest: focusRequest,
+                handledFocusRequest: handledFocusRequest,
+                canFocus: canFocus,
+                windowIsKey: window.isKeyWindow
+            ),
+            window.makeFirstResponder(textView)
+        else { return }
+        textView.setSelectedRange(
+            NSRange(location: textView.string.utf16.count, length: 0)
+        )
     }
 
     @MainActor
@@ -142,12 +230,10 @@ struct ConversationComposerTextView: NSViewRepresentable {
 
         func updateHeight(for textView: NSTextView) {
             guard let layoutManager = textView.layoutManager else { return }
-            layoutManager.ensureLayout(for: textView.textContainer!)
-            let font = textView.font ?? .preferredFont(forTextStyle: .body)
+            let font = textView.font ?? ConversationBubbleMetrics.appKitFont
             let lineHeight = layoutManager.defaultLineHeight(for: font)
-            let contentHeight = layoutManager.usedRect(for: textView.textContainer!).height
             let resolved = ConversationComposerHeight.resolve(
-                contentHeight: contentHeight,
+                text: textView.string,
                 lineHeight: lineHeight
             )
             if abs(parent.height - resolved) > 0.5 {

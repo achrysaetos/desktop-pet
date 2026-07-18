@@ -52,4 +52,36 @@ final class ConversationPanelTests: XCTestCase {
             )
         }
     }
+
+    func testComposerFocusEligibilityRequiresCurrentTaskAndLiveKeyPanel() {
+        XCTAssertTrue(
+            ConversationComposerFocusPolicy.isEligible(
+                surfaceState: .composing,
+                panelIsKey: true,
+                requestedTaskID: "task",
+                currentTaskID: "task",
+                hasAttention: false,
+                isDisposed: false
+            )
+        )
+
+        for inputs in [
+            (ConversationSurfaceState.waiting, true, "task", "task", false, false),
+            (.composing, false, "task", "task", false, false),
+            (.composing, true, "task", "replacement", false, false),
+            (.composing, true, "task", "task", true, false),
+            (.composing, true, "task", "task", false, true),
+        ] {
+            XCTAssertFalse(
+                ConversationComposerFocusPolicy.isEligible(
+                    surfaceState: inputs.0,
+                    panelIsKey: inputs.1,
+                    requestedTaskID: inputs.2,
+                    currentTaskID: inputs.3,
+                    hasAttention: inputs.4,
+                    isDisposed: inputs.5
+                )
+            )
+        }
+    }
 }

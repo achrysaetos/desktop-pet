@@ -70,6 +70,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var submissionTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
     private var waitingTaskID: String?
+    private var composerFocusTaskID: String?
     private var submissionCallReturned = false
     private var submissionGeneration = 0
     private var disposed = false
@@ -96,18 +97,26 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard !disposed, session.presentationState.pendingAttentionRequests.isEmpty else {
             return
         }
+        let requestedTaskID = session.threadInfo?.id
+        panelState.canFocusComposer = false
         model.activate()
-        panelState.focusRequest &+= 1
         updatePanelPresentation()
         NSApplication.shared.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        requestComposerFocus(requestedTaskID: requestedTaskID)
         refitAndPosition()
 
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.disposed, self.model.state == .composing else { return }
-            self.panelState.focusRequest &+= 1
-            self.refitAndPosition()
+            guard
+                let self,
+                !self.disposed,
+                self.model.state == .composing,
+                requestedTaskID == self.session.threadInfo?.id,
+                self.session.presentationState.pendingAttentionRequests.isEmpty
+            else { return }
             self.panel.makeKeyAndOrderFront(nil)
+            self.requestComposerFocus(requestedTaskID: requestedTaskID)
+            self.refitAndPosition()
         }
     }
 
@@ -115,6 +124,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard !disposed else { return }
         waitingTaskID = nil
         submissionCallReturned = false
+        composerFocusTaskID = nil
+        panelState.canFocusComposer = false
         panel.makeFirstResponder(nil)
         if panel.isKeyWindow {
             panel.resignKey()
@@ -137,6 +148,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         stopTask?.cancel()
         stopTask = nil
         waitingTaskID = nil
+        composerFocusTaskID = nil
+        panelState.canFocusComposer = false
         cancellables.removeAll()
         model.dispose()
         panel.makeFirstResponder(nil)
@@ -212,6 +225,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         Publishers.MergeMany(authoritativeWaitingChanges)
             .sink { [weak self] in
                 self?.reconcileWaitingState()
+                self?.invalidateComposerFocusIfNeeded()
             }
             .store(in: &cancellables)
 
@@ -358,8 +372,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             return
         }
 
-        panelState.focusRequest &+= 1
         updatePanelPresentation()
+        requestComposerFocus(requestedTaskID: completedTaskID)
         refitAndPosition()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -370,18 +384,55 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 completedTaskID == self.session.threadInfo?.id,
                 self.session.presentationState.pendingAttentionRequests.isEmpty
             else { return }
-            self.panelState.focusRequest &+= 1
-            self.refitAndPosition()
+            self.requestComposerFocus(requestedTaskID: completedTaskID)
         }
+    }
+
+    private func requestComposerFocus(requestedTaskID: String?) {
+        let canFocus = ConversationComposerFocusPolicy.isEligible(
+            surfaceState: model.state,
+            panelIsKey: panel.isKeyWindow,
+            requestedTaskID: requestedTaskID,
+            currentTaskID: session.threadInfo?.id,
+            hasAttention: !session.presentationState.pendingAttentionRequests.isEmpty,
+            isDisposed: disposed
+        )
+        panelState.canFocusComposer = canFocus
+        guard canFocus else {
+            composerFocusTaskID = nil
+            return
+        }
+        composerFocusTaskID = requestedTaskID
+        panelState.focusRequest &+= 1
+        refitAndPosition()
+    }
+
+    private func invalidateComposerFocusIfNeeded() {
+        guard panelState.canFocusComposer else { return }
+        let remainsEligible = ConversationComposerFocusPolicy.isEligible(
+            surfaceState: model.state,
+            panelIsKey: panel.isKeyWindow,
+            requestedTaskID: composerFocusTaskID,
+            currentTaskID: session.threadInfo?.id,
+            hasAttention: !session.presentationState.pendingAttentionRequests.isEmpty,
+            isDisposed: disposed
+        )
+        guard !remainsEligible else { return }
+        composerFocusTaskID = nil
+        panelState.canFocusComposer = false
     }
 
     private func updatePanelPresentation() {
         guard !disposed, panel != nil else { return }
         switch model.state {
         case .hidden:
+            composerFocusTaskID = nil
+            panelState.canFocusComposer = false
             panel.makeFirstResponder(nil)
             panel.orderOut(nil)
         case .passive:
+            composerFocusTaskID = nil
+            panelState.canFocusComposer = false
             panel.ignoresMouseEvents = true
             refitAndPosition()
             panel.orderFrontRegardless()
@@ -392,6 +443,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 panel.orderFrontRegardless()
             }
         case .waiting:
+            composerFocusTaskID = nil
+            panelState.canFocusComposer = false
             panel.ignoresMouseEvents = false
             refitAndPosition()
             if !panel.isVisible {

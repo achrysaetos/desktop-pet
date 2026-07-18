@@ -58,19 +58,74 @@ final class ConversationComposerTests: XCTestCase {
         )
     }
 
-    func testEditorHeightStartsAtOneLineAndCapsAtFour() {
+    func testLongTextWithoutHardNewlineStaysOneLine() {
         XCTAssertEqual(
-            ConversationComposerHeight.resolve(contentHeight: 0, lineHeight: 18),
+            ConversationComposerHeight.resolve(
+                text: String(repeating: "ordinary wrapped text ", count: 30),
+                lineHeight: 18
+            ),
             18
         )
+    }
+
+    func testHardNewlinesGrowEditor() {
         XCTAssertEqual(
-            ConversationComposerHeight.resolve(contentHeight: 54, lineHeight: 18),
+            ConversationComposerHeight.resolve(text: "one\ntwo\nthree", lineHeight: 18),
             54
         )
+    }
+
+    func testHardLineHeightCapsAtFourLines() {
         XCTAssertEqual(
-            ConversationComposerHeight.resolve(contentHeight: 90, lineHeight: 18),
+            ConversationComposerHeight.resolve(
+                text: "one\ntwo\nthree\nfour\nfive",
+                lineHeight: 18
+            ),
             72
         )
+    }
+
+    func testBubbleMetricsShareExactTypographyAndInsets() {
+        XCTAssertEqual(ConversationBubbleMetrics.fontSize, 13.5)
+        XCTAssertEqual(ConversationBubbleMetrics.horizontalInset, 13)
+        XCTAssertEqual(ConversationBubbleMetrics.verticalInset, 10)
+        XCTAssertEqual(ConversationBubbleMetrics.appKitFont.pointSize, 13.5)
+        XCTAssertTrue(
+            ConversationBubbleMetrics.appKitFont.familyName?.contains("Rounded") == true
+        )
+    }
+
+    func testTrailingIconDoesNotIncreaseOneLineContentHeight() {
+        XCTAssertLessThanOrEqual(
+            ConversationBubbleMetrics.iconSize,
+            ConversationBubbleMetrics.appKitLineHeight
+        )
+    }
+
+    func testFocusExecutionRequiresFreshRequestAndCurrentEligibility() {
+        XCTAssertTrue(
+            ConversationComposerFocusPolicy.shouldFocus(
+                focusRequest: 2,
+                handledFocusRequest: 1,
+                canFocus: true,
+                windowIsKey: true
+            )
+        )
+
+        for inputs in [
+            (2, 2, true, true),
+            (2, 1, false, true),
+            (2, 1, true, false),
+        ] {
+            XCTAssertFalse(
+                ConversationComposerFocusPolicy.shouldFocus(
+                    focusRequest: inputs.0,
+                    handledFocusRequest: inputs.1,
+                    canFocus: inputs.2,
+                    windowIsKey: inputs.3
+                )
+            )
+        }
     }
 
     func testAvailabilityAllowsOnlyIdleSend() {

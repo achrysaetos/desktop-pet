@@ -5,6 +5,7 @@ import SwiftUI
 final class ConversationPanelViewState: ObservableObject {
     @Published var side: CharacterConversationSide = .above
     @Published var focusRequest = 0
+    @Published var canFocusComposer = false
 }
 
 struct ConversationSurfaceView: View {
@@ -18,7 +19,7 @@ struct ConversationSurfaceView: View {
     let onContentSizeChange: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var composerHeight: CGFloat = 18
+    @State private var composerHeight = ConversationBubbleMetrics.appKitLineHeight
 
     var body: some View {
         VStack(spacing: 7) {
@@ -56,13 +57,15 @@ struct ConversationSurfaceView: View {
     }
 
     private func thought(_ message: ConversationDisplayMessage) -> some View {
-        Text(verbatim: message.text)
-            .font(.system(size: 13.5, weight: .regular, design: .rounded))
-            .foregroundStyle(.primary)
-            .lineSpacing(2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 10)
+        HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+            Text(verbatim: message.text)
+                .font(ConversationBubbleMetrics.swiftUIFont)
+                .foregroundStyle(.primary)
+                .lineSpacing(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+            .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+            .padding(.vertical, ConversationBubbleMetrics.verticalInset)
             .conversationBubble()
             .opacity(message.opacity)
             .accessibilityLabel("Desktop Pet says: \(message.text)")
@@ -81,63 +84,75 @@ struct ConversationSurfaceView: View {
         Group {
             switch composerAvailability {
             case let .enabled(action):
-                ConversationComposerTextView(
-                    text: $session.composerText,
-                    height: $composerHeight,
-                    focusRequest: panelState.focusRequest,
-                    onSubmit: { submit(action) },
-                    onCancel: onCollapse
-                )
-                .frame(height: composerHeight)
-                .padding(.leading, 13)
-                .padding(.trailing, 45)
-                .padding(.vertical, 10)
-                .conversationBubble()
-                .overlay(alignment: .trailing) {
+                HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                    ConversationComposerTextView(
+                        text: $session.composerText,
+                        height: $composerHeight,
+                        focusRequest: panelState.focusRequest,
+                        canFocus: panelState.canFocusComposer,
+                        onSubmit: { submit(action) },
+                        onCancel: onCollapse
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: composerHeight)
+
                     Button {
                         submit(action)
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 23))
+                            .resizable()
+                            .scaledToFit()
+                            .frame(
+                                width: ConversationBubbleMetrics.iconSize,
+                                height: ConversationBubbleMetrics.iconSize
+                            )
                     }
                     .buttonStyle(.plain)
                     .disabled(trimmedDraft.isEmpty)
-                    .padding(.trailing, 12)
                     .accessibilityLabel("Send message")
                 }
+                .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+                .padding(.vertical, ConversationBubbleMetrics.verticalInset)
+                .conversationBubble()
 
             case let .unavailable(explanation):
-                Label(explanation, systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 10)
-                    .conversationBubble()
+                HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                    Label(explanation, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+                .padding(.vertical, ConversationBubbleMetrics.verticalInset)
+                .conversationBubble()
             }
         }
         .accessibilityElement(children: .contain)
     }
 
     private var waiting: some View {
-        Text("Thinking…")
-            .font(.system(size: 13.5, weight: .regular, design: .rounded))
-            .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 13)
-            .padding(.trailing, 45)
-            .padding(.vertical, 10)
-            .conversationBubble()
-            .overlay(alignment: .trailing) {
-                Button(action: onStop) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 23))
-                }
-                .buttonStyle(.plain)
-                .disabled(!model.isStopEnabled)
-                .padding(.trailing, 12)
-                .accessibilityLabel("Stop current turn")
+        HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+            Text("Thinking…")
+                .font(ConversationBubbleMetrics.swiftUIFont)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onStop) {
+                Image(systemName: "stop.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(
+                        width: ConversationBubbleMetrics.iconSize,
+                        height: ConversationBubbleMetrics.iconSize
+                    )
             }
+            .buttonStyle(.plain)
+            .disabled(!model.isStopEnabled)
+            .accessibilityLabel("Stop current turn")
+        }
+            .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+            .padding(.vertical, ConversationBubbleMetrics.verticalInset)
+            .conversationBubble()
             .accessibilityElement(children: .contain)
     }
 
