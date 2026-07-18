@@ -33,9 +33,10 @@ struct ConversationHistoryProjection {
             messages.removeAll()
         }
 
-        let isTrackedTurnTerminal = !state.petOwnsTurn
+        let isTerminal = !state.petOwnsTurn
             && state.turnStatus != nil
-            && trackedTurnID != nil
+        let isTrackedTurnTerminal = isTerminal && trackedTurnID != nil
+        var materializedNonemptyResponse = false
 
         if state.petOwnsTurn, let turnID = state.turnID {
             trackedTurnID = turnID
@@ -47,6 +48,7 @@ struct ConversationHistoryProjection {
             if response.isEmpty {
                 responseMessageID = nil
             } else {
+                materializedNonemptyResponse = true
                 let excerpt = ConversationExcerptPolicy.excerpt(from: response)
                     ?? "Reply ready — open Activity."
                 if
@@ -69,7 +71,7 @@ struct ConversationHistoryProjection {
             }
         }
 
-        if isTrackedTurnTerminal {
+        if isTrackedTurnTerminal || (isTerminal && materializedNonemptyResponse) {
             if
                 let responseMessageID,
                 let index = messages.firstIndex(where: { $0.id == responseMessageID }),

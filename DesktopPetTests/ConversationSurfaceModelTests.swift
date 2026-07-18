@@ -66,6 +66,25 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(scheduler.cancelCount, 2)
     }
 
+    func testTerminalFirstResponseSchedulesItsExpiration() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 7_000)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "A terminal response." }
+        )
+
+        XCTAssertEqual(scheduler.activeCount, 1)
+    }
+
     private func presentation(
         health: PetPresentationHealth,
         turnID: String?,

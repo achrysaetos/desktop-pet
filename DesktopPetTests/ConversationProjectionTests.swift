@@ -77,9 +77,38 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(31)).isEmpty)
     }
 
-    func testResponseFirstObservedInTerminalUpdateStillExpires() throws {
+    func testFirstConsumedTerminalResponseFinalizesAndExpiresAfterThirtySeconds() throws {
         var projection = ConversationHistoryProjection()
         let start = Date(timeIntervalSinceReferenceDate: 2_500)
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: nil,
+                revision: 1,
+                health: .ready,
+                turnStatus: .completed
+            ),
+            responseText: { "The completed response arrived all at once." },
+            now: start
+        )
+
+        XCTAssertEqual(
+            try XCTUnwrap(
+                projection.visibleMessages(at: start.addingTimeInterval(1)).first
+            ).text,
+            "The completed response arrived all at once."
+        )
+        XCTAssertEqual(
+            projection.nextTransition(after: start.addingTimeInterval(1)),
+            start.addingTimeInterval(8)
+        )
+        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(30)).isEmpty)
+    }
+
+    func testResponseFirstObservedInTerminalUpdateStillExpires() throws {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_550)
 
         projection.consume(
             state(taskID: "task", turnID: "turn", revision: 0),
@@ -105,6 +134,87 @@ final class ConversationProjectionTests: XCTestCase {
             "The completed response arrived all at once."
         )
         XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(31)).isEmpty)
+    }
+
+    func testDuplicateTerminalSnapshotsDoNotRestartTerminalFirstExpiration() {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_600)
+        let terminal = state(
+            taskID: "task",
+            turnID: nil,
+            revision: 1,
+            health: .ready,
+            turnStatus: .completed
+        )
+
+        projection.consume(
+            terminal,
+            responseText: { "A terminal response." },
+            now: start
+        )
+        projection.consume(
+            terminal,
+            responseText: { XCTFail("Unchanged revisions must not read response text"); return "" },
+            now: start.addingTimeInterval(10)
+        )
+
+        XCTAssertTrue(projection.visibleMessages(at: start.addingTimeInterval(30)).isEmpty)
+    }
+
+    func testEmptyChangedTerminalResponseDoesNotFinalizeAnOlderUntrackedResponse() {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_700)
+
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 1),
+            responseText: { "An older untracked response." },
+            now: start
+        )
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: nil,
+                revision: 2,
+                health: .ready,
+                turnStatus: .completed
+            ),
+            responseText: { "" },
+            now: start.addingTimeInterval(1)
+        )
+
+        XCTAssertEqual(projection.nextTransition(after: start.addingTimeInterval(2)), nil)
+        XCTAssertEqual(
+            projection.visibleMessages(at: start.addingTimeInterval(31)).map(\.text),
+            ["An older untracked response."]
+        )
+    }
+
+    func testUnchangedTerminalSnapshotDoesNotFinalizeAnOlderUntrackedResponse() {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 2_800)
+
+        projection.consume(
+            state(taskID: "task", turnID: nil, revision: 1),
+            responseText: { "An older untracked response." },
+            now: start
+        )
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: nil,
+                revision: 1,
+                health: .ready,
+                turnStatus: .completed
+            ),
+            responseText: { XCTFail("Unchanged revisions must not read response text"); return "" },
+            now: start.addingTimeInterval(1)
+        )
+
+        XCTAssertEqual(projection.nextTransition(after: start.addingTimeInterval(2)), nil)
+        XCTAssertEqual(
+            projection.visibleMessages(at: start.addingTimeInterval(31)).map(\.text),
+            ["An older untracked response."]
+        )
     }
 
     func testKeepsThreeThoughtsAndDimsOlderMessages() {
