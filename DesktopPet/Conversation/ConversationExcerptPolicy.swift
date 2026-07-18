@@ -27,40 +27,50 @@ enum ConversationExcerptPolicy {
     private static func isSafeProse(raw: String, normalized paragraph: String) -> Bool {
         guard !paragraph.isEmpty else { return false }
 
-        if raw.split(separator: "\n", omittingEmptySubsequences: false).contains(where: {
-            $0.hasPrefix("    ") || $0.hasPrefix("\t")
-        }) {
-            return false
+        return !raw.split(separator: "\n", omittingEmptySubsequences: false).contains(where: isUnsafeRawLine)
+    }
+
+    private static func isUnsafeRawLine(_ rawLine: Substring) -> Bool {
+        let line = String(rawLine)
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+
+        if line.hasPrefix("    ") || line.hasPrefix("\t") || line.contains("`") {
+            return true
         }
 
-        let lowercased = paragraph.lowercased()
+        let lowercased = line.lowercased()
         let unsafeFragments = [
-            "http://", "https://", "www.", "file://", "](", "![", "```", "~~~",
+            "://", "www.", "](", "![", "```", "~~~",
         ]
-        guard !unsafeFragments.contains(where: lowercased.contains) else { return false }
+        if unsafeFragments.contains(where: lowercased.contains) {
+            return true
+        }
 
         let patterns = [
-            #"<[A-Za-z/][^>]*>"#,
-            #"(?:^|\s)(?:~?/|\.{1,2}/|[A-Za-z]:\\)\S+"#,
+            #"<[A-Za-z/]"#,
+            #"(?:^|\s)(?:~?/|\.{1,2}/|[A-Za-z]:\\|\\\\)\S+"#,
+            #"(?:^|\s)[A-Za-z0-9_.-]+\\\S+"#,
             #"(?:^|\s)\S+/\S+"#,
+            #"(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/\S*)?"#,
+            #"(?m)^\s*#{1,6}\s+"#,
             #"(?i)^\s*(?:func|class|struct|enum|protocol|extension|import|let|var|return|if|for|while|switch|guard|await|try|select|insert|update|delete|create|alter|drop)\b"#,
             #"(?m)^\s*[$>%]\s+"#,
             #"\b[A-Za-z_]\w*\s*=\s*[^=\s]"#,
             #"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\([^)]*\)\s*;?\s*$"#,
+            #"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\([^)]*$"#,
+            #"(?i)\b(?:api(?:[-_ ]?key)|authorization|cookie|credential|password|secret|session(?:[_-]?id)?|token)\b\s*(?:=|:)\s*\S+"#,
+            #"(?i)^\s*(?:error|exception|fatal|traceback|uncaught)\b"#,
         ]
         guard !patterns.contains(where: { pattern in
-            paragraph.range(of: pattern, options: .regularExpression) != nil
-        }) else { return false }
+            line.range(of: pattern, options: .regularExpression) != nil
+        }) else { return true }
 
-        let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
-        if
-            (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
-                || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))
-        {
-            return false
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            return true
         }
 
-        return true
+        return false
     }
 
     private static func bound(_ prose: String) -> String {
