@@ -2,6 +2,7 @@ import AppKit
 import XCTest
 @testable import DesktopPet
 
+@MainActor
 final class PetPanelLayoutTests: XCTestCase {
     func testGeometryClampsSizeAndOriginInsideVisibleInset() {
         let frame = PetPanelGeometry.frame(
@@ -26,5 +27,177 @@ final class PetPanelLayoutTests: XCTestCase {
             attention.sections,
             [.header, .attention, .task, .character, .activity, .footer]
         )
+    }
+
+    func testOrdinarySettingsDismissesOnAppDeactivationAndPersistsCollapsed() {
+        let session = makePanelSession()
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: CharacterSettingsModel()
+        )
+        controller.open(activate: false)
+
+        XCTAssertTrue(controller.isVisible)
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+
+        XCTAssertTrue(session.isCollapsed)
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    func testOrdinarySettingsDismissesOnPanelKeyLoss() throws {
+        let session = makePanelSession()
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: CharacterSettingsModel()
+        )
+        controller.open(activate: false)
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: try XCTUnwrap(controller.panel)
+        )
+
+        XCTAssertTrue(session.isCollapsed)
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    func testRepeatedOutsideDismissalNotificationsAreIdempotent() {
+        let session = makePanelSession()
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: CharacterSettingsModel()
+        )
+        controller.open(activate: false)
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+
+        XCTAssertTrue(session.isCollapsed)
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    func testOutsideDismissalObserversDoNotRetainController() {
+        let session = makePanelSession()
+        weak var controller: PetPanelController?
+
+        do {
+            let retainedController = PetPanelController(
+                session: session,
+                characterSettings: CharacterSettingsModel()
+            )
+            controller = retainedController
+        }
+
+        XCTAssertNil(controller)
+    }
+
+    func testRequiredAttentionPreventsOutsideDismissal() async {
+        let session = makePanelSession()
+        await session.connect()
+        session.receive(
+            .pendingRequest(
+                PendingServerRequest(
+                    id: .integer(1),
+                    method: "item/commandExecution/requestApproval",
+                    params: .object([
+                        "threadId": .string("panel-test-thread"),
+                        "turnId": .string("attention-turn"),
+                        "command": .string("pwd"),
+                    ])
+                )
+            )
+        )
+        let controller = PetPanelController(
+            session: session,
+            characterSettings: CharacterSettingsModel()
+        )
+        controller.presentForPendingRequest()
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+
+        XCTAssertFalse(session.isCollapsed)
+        XCTAssertTrue(controller.isVisible)
+    }
+}
+
+@MainActor
+private func makePanelSession() -> PetSession {
+    PetSession(
+        serviceFactory: { PanelTestService() },
+        preferencesStore: PanelTestPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp", isCollapsed: false)
+        )
+    )
+}
+
+private actor PanelTestService: CodexServing {
+    func connect(
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void
+    ) async throws -> ConnectionInfo {
+        ConnectionInfo(codexVersion: "test", codexHome: nil, userAgent: nil, warning: nil)
+    }
+
+    func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { [] }
+
+    func listModels() async throws -> [ModelOption] { [] }
+
+    func startThread(cwd: String) async throws -> ThreadInfo {
+        ThreadInfo(
+            id: "panel-test-thread",
+            cwd: cwd,
+            runtimeStatus: .idle,
+            model: nil,
+            sandbox: nil,
+            approvalPolicy: nil
+        )
+    }
+
+    func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo {
+        try await startThread(cwd: cwd)
+    }
+
+    func unsubscribeThread(threadId: String) async throws {}
+
+    func startTurn(
+        threadId: String,
+        text: String,
+        overrides: TurnOverrides
+    ) async throws -> TurnInfo {
+        TurnInfo(id: "turn")
+    }
+
+    func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {}
+
+    func interrupt(threadId: String, turnId: String) async throws {}
+
+    func respond(requestId: RPCID, result: JSONValue) async throws {}
+
+    func disconnect() async {}
+}
+
+private final class PanelTestPreferencesStore: PetPreferencesStoring, @unchecked Sendable {
+    private var preferences: PetPreferences
+
+    init(preferences: PetPreferences) {
+        self.preferences = preferences
+    }
+
+    func load() -> PetPreferences { preferences }
+
+    func save(_ preferences: PetPreferences) {
+        self.preferences = preferences
     }
 }

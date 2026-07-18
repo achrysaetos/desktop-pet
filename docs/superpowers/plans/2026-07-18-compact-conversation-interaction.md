@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development. Every production behavior change follows test-driven development: add the test, run it to observe the expected failure, implement the smallest change, rerun the focused tests, then commit.
 
-**Goal:** Make character clicks true toggles, replace the active composer with a compact Thinking/Stop state, and retain exactly two responses with replacement-based fading.
+**Goal:** Replace the active composer with a compact Thinking/Stop state, retain exactly two responses with replacement-based fading, and make ordinary Settings dismiss when focus moves outside it.
 
 **Architecture:** Extend the existing conversation surface model with an explicit waiting state. Keep response history and transient status separate, while leaving AppKit window ownership in `ConversationPanelController` and `PetPanelController`.
 
@@ -79,32 +79,26 @@
 - When passive live status is visible, temporarily render only the latest stored response beside it so there are never more than two message/status bubbles; do not delete the hidden previous response.
 - Run focused composer/model/panel/session tests and commit.
 
-### Task 3: True conversation and settings toggles plus documentation
+### Task 3: Outside-click Settings dismissal plus documentation
 
 **Files:**
-- Modify: `DesktopPet/Character/CharacterInteraction.swift`
-- Modify: `DesktopPet/Character/CharacterCoordinator.swift`
-- Modify: `DesktopPet/Conversation/ConversationPanelController.swift`
 - Modify: `DesktopPet/UI/PetPanel.swift`
 - Modify: `docs/superpowers/specs/2026-07-17-tight-character-framing-conversation-overlap-design.md`
-- Test: `DesktopPetTests/CharacterInteractionTests.swift`
-- Test: `DesktopPetTests/ConversationPanelTests.swift`
 - Test: `DesktopPetTests/PetPanelLayoutTests.swift`
 
 **Interfaces:**
-- Replace coordinator-facing unconditional conversation activation with `toggleFromCharacter()`.
-- Rename overlay delegate intents to explicit conversation-toggle and settings-toggle names.
-- Keep status-menu and attention entry points as unconditional Settings opens.
+- Keep character left/right click routing unchanged: left opens chat and right opens Settings.
+- Add a narrow Settings dismissal policy owned by `PetPanelController`; do not add a global event monitor.
+- Keep status-menu and attention entry points as unconditional Settings opens, and preserve `session.isCollapsed` persistence.
 
 **Required behavior:**
 
-- Add failing tests for hidden/passive to active and composing/waiting to collapsed conversation transitions.
-- Reopening during a pet-owned turn enters waiting; closing preserves draft and response history.
-- Right-click opens Settings after collapsing active chat; a second ordinary right-click closes Settings without altering chat.
-- Pending attention prevents Settings dismissal and continues forcing the attention flow open.
-- Preserve drag suppression, hover/direct-interaction forwarding, accessibility press behavior, and delayed-focus guards.
-- Update the existing design document to replace its Command+Return, four-line default, collapse-on-send, steering, click-to-refocus, and three-expiring-message rules with the implemented behavior.
-- Run focused interaction/panel tests and commit.
+- Add failing tests proving an ordinary visible Settings panel dismisses and persists `isCollapsed = true` when it resigns key or the app deactivates.
+- Required attention prevents outside dismissal and continues forcing Settings open.
+- Programmatic hiding and repeated resign/deactivation notifications remain idempotent; observers do not retain the controller.
+- Do not change same-character click behavior: repeated left/right clicks may continue to reopen/refocus their assigned panel.
+- Update the existing design document to replace its Command+Return, four-line default, collapse-on-send, steering, click-to-refocus, and three-expiring-message rules with the implemented behavior; document ordinary Settings outside dismissal and the required-attention exception.
+- Run focused pet-panel tests and the complete macOS suite, then commit.
 
 ### Task 4: Full verification and whole-branch review
 

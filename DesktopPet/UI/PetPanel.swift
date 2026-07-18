@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum PetPanelSection: Equatable, Sendable {
@@ -56,7 +57,8 @@ final class PetPanelController: NSObject {
     static let panelSize = NSSize(width: 420, height: 640)
 
     private let session: PetSession
-    private var panel: PetPanel!
+    private(set) var panel: PetPanel!
+    private var cancellables: Set<AnyCancellable> = []
 
     init(
         session: PetSession,
@@ -88,6 +90,7 @@ final class PetPanelController: NSObject {
                 self?.setVisibility(collapsed: collapsed)
             }
         )
+        observeOutsideDismissal()
     }
 
     func show() {
@@ -142,5 +145,32 @@ final class PetPanelController: NSObject {
         } else {
             panel.orderFrontRegardless()
         }
+    }
+
+    private func observeOutsideDismissal() {
+        NotificationCenter.default.publisher(
+            for: NSWindow.didResignKeyNotification,
+            object: panel
+        )
+        .sink { [weak self] _ in
+            self?.dismissForOutsideInteraction()
+        }
+        .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .sink { [weak self] _ in
+                self?.dismissForOutsideInteraction()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func dismissForOutsideInteraction() {
+        guard panel.isVisible else { return }
+        guard session.presentationState.pendingAttentionRequests.isEmpty else {
+            open(activate: false)
+            return
+        }
+        session.setCollapsed(true)
+        panel.orderOut(nil)
     }
 }

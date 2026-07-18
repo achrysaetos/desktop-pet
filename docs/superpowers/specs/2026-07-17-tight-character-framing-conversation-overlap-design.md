@@ -31,11 +31,29 @@ The placement policy still:
 
 This makes the default/reset character position compatible with an above conversation surface while allowing the bubble tail to visually enter the character area.
 
+## Conversation interaction
+
+The conversation surface is a compact, one-line composer by default. Return and keypad Enter submit the non-empty draft; Shift+Return adds an explicit hard newline. The composer grows only for those hard newlines, up to four lines. Command+Return also submits, Escape collapses the surface, and marked-text IME composition always takes precedence over shortcut handling.
+
+Submitting immediately replaces the composer with a `Thinking…` row and a Stop icon. Stop becomes available only once the pet owns the turn, is disabled while a successful interrupt awaits completion, and is restored if that interrupt fails. The active-turn surface offers no steering control; steering remains a session capability rather than chat UI.
+
+The panel does not collapse merely because a send starts. It stays interactive during waiting. Composer focus is restored after completion only while the same task is still selected, the panel remains key, no attention is pending, and the controller has not been disposed. Outside interaction, app deactivation, Settings presentation, required attention, task replacement, and disposal all suppress delayed refocus.
+
+Conversation history stores at most two response entries. The newest response remains visible. A response that is superseded holds for eight seconds, then fades for 22 seconds and is removed 30 seconds after supersession. Live status is separate transient content: it never consumes, expires, or evicts response history.
+
+Character clicks keep their assigned entry points: left opens chat and right opens Settings. Repeated clicks may reopen or refocus the appropriate surface; they are not character-click toggles.
+
+## Settings dismissal
+
+Settings dismissal is owned narrowly by `PetPanelController`. An ordinary visible Settings panel persists `isCollapsed = true` and hides when its panel resigns key or the application deactivates. Programmatic hiding and repeated notifications are harmless no-ops after the panel is hidden. No global event monitor is used.
+
+Required attention is the exception: outside dismissal is blocked and Settings remains presented until the request is resolved. Status-menu and attention entry points continue to open Settings unconditionally.
+
 ## Boundaries
 
 No renderer-to-native geometry protocol is added. The conversation anchor remains based on the fixed character panel frame rather than dynamically measured projected head bounds. This keeps the change local, deterministic, and lightweight.
 
-No changes are made to message ordering, bubble sizing, hit testing, character panel dimensions, persisted normalized positions, or the settings panel.
+No changes are made to character panel dimensions, persisted normalized positions, or the active-turn steering API.
 
 ## Verification
 
@@ -43,5 +61,6 @@ Tests will establish the behavior before implementation:
 
 1. Camera framing with default parameters uses a margin of exactly `1.0`.
 2. Conversation placement at the default/reset medium character position selects `above` and uses an 18% overlap.
-3. Existing narrow-screen clamping and below-fallback tests continue to pass, with expected coordinates updated only where the new above overlap intentionally applies.
-4. Character TypeScript tests and the relevant Swift placement tests pass, followed by the repository's full verification commands.
+3. Composer shortcut, height, waiting/Stop, conditional-refocus, and two-response supersession tests cover the interaction lifecycle.
+4. An ordinary Settings panel collapses and persists state on key loss or application deactivation; required attention keeps it open, without retaining the controller through notification observers.
+5. Character TypeScript tests and the relevant Swift placement and panel tests pass, followed by the repository's full verification commands.
