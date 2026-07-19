@@ -247,7 +247,7 @@ export const BEHAVIOR_DEFINITIONS: readonly BehaviorDefinition[] = Object.freeze
   defineBehavior({
     id: "recover",
     family: "recover",
-    causes: ["event", "recovery"],
+    causes: ["drive", "recovery"],
     motions: motions(
       "head_shake",
       "v2_shaking_head_no",

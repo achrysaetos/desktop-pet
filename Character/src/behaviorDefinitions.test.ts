@@ -198,6 +198,12 @@ describe("behavior definitions", () => {
     expect(quiet.motions.every((id) => motionDefinition(id).loop === "repeat")).toBe(true);
   });
 
+  it("restricts recovery to negative-valence drive or failure/interruption recovery", () => {
+    const recover = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "recover")!;
+    expect(recover.causes).toEqual(["drive", "recovery"]);
+    expect(recover.causes).not.toContain("event");
+  });
+
   it("provides valid reduced-motion handling and finite bounded tuning", () => {
     for (const definition of BEHAVIOR_DEFINITIONS) {
       expect(["allow", "substitute", "procedural"]).toContain(definition.reducedMotion.kind);
