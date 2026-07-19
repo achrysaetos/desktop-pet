@@ -3,6 +3,45 @@ import XCTest
 @testable import DesktopPet
 
 final class CharacterPreferencesTests: XCTestCase {
+    func testFreshStoreGeneratesAndPersistsTemperamentOnce() throws {
+        let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+        let store = UserDefaultsCharacterPreferencesStore(
+            defaults: defaults,
+            temperamentGenerator: generator
+        )
+
+        let first = store.load()
+        let second = store.load()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.temperament, deterministicTemperament)
+        XCTAssertEqual(generator.callCount, 1)
+        let stored = try XCTUnwrap(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+        XCTAssertEqual(try JSONDecoder().decode(CharacterPreferences.self, from: stored), first)
+    }
+
+    func testFailedFreshRecoverySaveReusesOneBoundedInMemoryValue() throws {
+        let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(RejectingCharacterUserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+        let store = UserDefaultsCharacterPreferencesStore(
+            defaults: defaults,
+            temperamentGenerator: generator
+        )
+
+        let first = store.load()
+        let second = store.load()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.temperament, deterministicTemperament)
+        XCTAssertEqual(generator.callCount, 1)
+        XCTAssertNil(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+    }
+
     func testDefaultsAndAllValuesPersistInOneVersionedJSONPreference() throws {
         let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -148,9 +187,20 @@ final class CharacterPreferencesTests: XCTestCase {
             )
 
             let loaded = store.load()
+            let repeated = store.load()
 
             XCTAssertEqual(loaded.temperament, deterministicTemperament, "trait=\(trait)")
+            XCTAssertEqual(repeated, loaded, "trait=\(trait)")
             XCTAssertEqual(generator.callCount, 1, "trait=\(trait)")
+            let stored = try XCTUnwrap(
+                defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key),
+                "trait=\(trait)"
+            )
+            XCTAssertEqual(
+                try JSONDecoder().decode(CharacterPreferences.self, from: stored),
+                loaded,
+                "trait=\(trait)"
+            )
         }
     }
 
@@ -308,6 +358,26 @@ final class CharacterPreferencesTests: XCTestCase {
         XCTAssertNil(store.saved)
         XCTAssertTrue(legacy.wasCleared)
     }
+
+    func testMigrationOfAlreadyLoadedPreferencesDoesNotReadStoreAgain() {
+        let store = FakeCharacterPreferencesStore(
+            loaded: CharacterPreferences(temperament: deterministicTemperament),
+            saveSucceeds: true
+        )
+        let loaded = store.load()
+
+        let migrated = CharacterPreferencesMigration.migrateLoaded(
+            loaded,
+            store: store,
+            legacy: FakeLegacyCharacterPosition(origin: nil),
+            characterSize: CharacterScale.medium.windowSize,
+            screens: [],
+            mainScreenNumber: nil
+        )
+
+        XCTAssertEqual(migrated, loaded)
+        XCTAssertEqual(store.loadCount, 1)
+    }
 }
 
 private let deterministicTemperament = CharacterTemperament(
@@ -347,10 +417,18 @@ private final class FakeCharacterTemperamentGenerator: CharacterTemperamentGener
     }
 }
 
+private final class RejectingCharacterUserDefaults: UserDefaults, @unchecked Sendable {
+    override func set(_ value: Any?, forKey defaultName: String) {
+        guard defaultName != UserDefaultsCharacterPreferencesStore.key else { return }
+        super.set(value, forKey: defaultName)
+    }
+}
+
 private final class FakeCharacterPreferencesStore: CharacterPreferencesStoring {
     private let loaded: CharacterPreferences
     private let saveSucceeds: Bool
     private(set) var saved: CharacterPreferences?
+    private(set) var loadCount = 0
 
     init(
         loaded: CharacterPreferences = CharacterPreferences(),
@@ -360,7 +438,10 @@ private final class FakeCharacterPreferencesStore: CharacterPreferencesStoring {
         self.saveSucceeds = saveSucceeds
     }
 
-    func load() -> CharacterPreferences { loaded }
+    func load() -> CharacterPreferences {
+        loadCount += 1
+        return loaded
+    }
 
     func save(_ preferences: CharacterPreferences) -> Bool {
         saved = preferences

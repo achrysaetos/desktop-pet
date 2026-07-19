@@ -253,6 +253,7 @@ final class UserDefaultsCharacterPreferencesStore: CharacterPreferencesStoring {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let temperamentGenerator: any CharacterTemperamentGenerating
+    private var volatileRecovery: CharacterPreferences?
 
     init(
         defaults: UserDefaults = .standard,
@@ -265,20 +266,23 @@ final class UserDefaultsCharacterPreferencesStore: CharacterPreferencesStoring {
     }
 
     func load() -> CharacterPreferences {
+        if let volatileRecovery {
+            return volatileRecovery
+        }
         guard let data = defaults.data(forKey: Self.key) else {
-            return makeDefaultPreferences()
+            return makeAndPersistDefaultPreferences()
         }
         guard let version = try? decoder.decode(VersionedPreferences.self, from: data).version else {
-            return makeDefaultPreferences()
+            return makeAndPersistDefaultPreferences()
         }
         switch version {
         case CharacterPreferences.version:
             return (try? decoder.decode(CharacterPreferences.self, from: data))
-                ?? makeDefaultPreferences()
+                ?? makeAndPersistDefaultPreferences()
         case 1:
-            return migrateV1(data) ?? makeDefaultPreferences()
+            return migrateV1(data) ?? makeAndPersistDefaultPreferences()
         default:
-            return makeDefaultPreferences()
+            return makeAndPersistDefaultPreferences()
         }
     }
 
@@ -288,15 +292,17 @@ final class UserDefaultsCharacterPreferencesStore: CharacterPreferencesStoring {
             return false
         }
         defaults.set(data, forKey: Self.key)
-        return defaults.data(forKey: Self.key) == data
+        let didSave = defaults.data(forKey: Self.key) == data
+        if didSave {
+            volatileRecovery = nil
+        }
+        return didSave
     }
 
     private func migrateV1(_ data: Data) -> CharacterPreferences? {
         guard let v1 = try? decoder.decode(CharacterPreferencesV1.self, from: data) else {
             return nil
         }
-        let temperament = temperamentGenerator.makeTemperament()
-        guard temperament.isValid else { return nil }
         let preferences = CharacterPreferences(
             position: v1.position,
             screenNumber: v1.screenNumber,
@@ -307,17 +313,25 @@ final class UserDefaultsCharacterPreferencesStore: CharacterPreferencesStoring {
             forceReducedMotion: v1.forceReducedMotion,
             lastCelebrationTime: v1.lastCelebrationTime,
             nextDance: v1.nextDance,
-            temperament: temperament
+            temperament: makeValidTemperament()
         )
-        _ = save(preferences)
-        return preferences
+        return persistRecovered(preferences)
     }
 
-    private func makeDefaultPreferences() -> CharacterPreferences {
+    private func makeAndPersistDefaultPreferences() -> CharacterPreferences {
+        persistRecovered(CharacterPreferences(temperament: makeValidTemperament()))
+    }
+
+    private func makeValidTemperament() -> CharacterTemperament {
         let temperament = temperamentGenerator.makeTemperament()
-        return CharacterPreferences(
-            temperament: temperament.isValid ? temperament : CharacterTemperament.makeGenerated()
-        )
+        return temperament.isValid ? temperament : CharacterTemperament.makeGenerated()
+    }
+
+    private func persistRecovered(_ preferences: CharacterPreferences) -> CharacterPreferences {
+        if !save(preferences) {
+            volatileRecovery = preferences
+        }
+        return preferences
     }
 }
 

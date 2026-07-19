@@ -137,7 +137,8 @@ final class CharacterCoordinator: NSObject {
 
         let screens = NSScreen.screens.map(\.characterGeometry)
         let loaded = preferencesStore.load()
-        preferences = CharacterPreferencesMigration.loadAndMigrate(
+        preferences = CharacterPreferencesMigration.migrateLoaded(
+            loaded,
             store: preferencesStore,
             legacy: legacyPositionStore,
             characterSize: loaded.scale.windowSize,
