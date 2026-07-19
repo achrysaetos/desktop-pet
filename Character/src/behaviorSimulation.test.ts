@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { AttentionController } from "./attentionController";
-import { BEHAVIOR_DEFINITIONS, type BehaviorId } from "./behaviorDefinitions";
+import {
+  BEHAVIOR_DEFINITIONS,
+  type BehaviorCauseKind,
+  type BehaviorDefinition,
+  type BehaviorId,
+} from "./behaviorDefinitions";
 import {
   BehaviorDirector,
   type BehaviorClock,
@@ -38,16 +43,13 @@ describe("deterministic behavior simulations", () => {
     }
   }, 15_000);
 
-  it("keeps compressed semantic, interaction, dance, and replacement sessions causal", () => {
+  it("keeps compressed semantic and dance sessions causal", () => {
     const scenarios = [
       ["repeated success", repeatedSuccessScenario()],
       ["long success", longSuccessScenario()],
       ["repeated failure", repeatedFailureScenario()],
       ["persistent attention", persistentAttentionScenario()],
-      ["pointer pressure", pointerPressureScenario()],
       ["explicit dance", explicitDanceScenario()],
-      ["avatar replacement", avatarReplacementScenario()],
-      ["optional asset failure", optionalAssetFailureScenario()],
     ] as const;
 
     for (const [name, simulation] of scenarios) {
@@ -60,20 +62,86 @@ describe("deterministic behavior simulations", () => {
     expect(scenarios.every(([, { selectedMotions }]) => selectedMotions.length > 0)).toBe(true);
   });
 
+  it("turns personal-region pointer pressure into an observed interaction act", () => {
+    const simulation = pointerPressureScenario();
+    const interactionStarts = simulation.bodyStarts.filter(({ cause }) =>
+      cause === "interaction");
+
+    expect(interactionStarts.length).toBeGreaterThan(0);
+    expect(simulation.observedDecisions.some(({ entry }) =>
+      entry.cause === "interaction" &&
+      entry.outcome === "selected" &&
+      entry.selected !== "quietPresence"
+    )).toBe(true);
+    const metrics = simulation.finish();
+    expect(metrics.autonomousHighIntensityActs).toBe(0);
+    expect(metrics.expiredBodyActs).toBe(0);
+    expect(metrics.cooldownViolations).toBe(0);
+  });
+
+  it("ignores an in-flight body completion after avatar replacement", () => {
+    const scenario = avatarReplacementScenario();
+
+    expect(scenario.inFlight.generation).toBeGreaterThan(0);
+    expect(scenario.inFlight.result).toBe("finished");
+    expect(scenario.simulation.completedSequences).toEqual([]);
+    expect(scenario.afterStale).toEqual(scenario.beforeStale);
+    expect(scenario.decisionsAfterStale).toBe(scenario.decisionsBeforeStale);
+    expect(scenario.simulation.finish().expiredBodyActs).toBe(0);
+  });
+
+  it("marks an optional motion unavailable once and never retries it", () => {
+    const simulation = optionalAssetFailureScenario();
+    const nodAttempts = simulation.bodyStarts.filter(({ motion }) => motion === "nod");
+
+    expect(nodAttempts).toHaveLength(1);
+    expect(nodAttempts[0]!.result).toBe("unavailable");
+    const fallbackAttempts = simulation.bodyStarts.filter(({ generation }) =>
+      generation === nodAttempts[0]!.generation);
+    expect(fallbackAttempts.map(({ motion, result }) => ({ motion, result }))).toEqual([
+      { motion: "nod", result: "unavailable" },
+      { motion: "v2_acknowledging", result: "finished" },
+    ]);
+    expect(fallbackAttempts[1]!.eventSequence).toBe(nodAttempts[0]!.eventSequence);
+    expect(fallbackAttempts[1]!.causeReceivedAt).toBe(nodAttempts[0]!.causeReceivedAt);
+    expect(simulation.observedDecisions.filter(({ entry }) =>
+      entry.motion === "nod" && entry.outcome === "unavailable"
+    )).toHaveLength(1);
+    expect(simulation.completedSequences).toEqual(
+      Array.from({ length: 9 }, (_, index) => BigInt(index + 1)),
+    );
+    expect(simulation.finish().expiredBodyActs).toBe(0);
+  });
+
   it("drops expired work and never creates or performs an act while suspended", () => {
     const simulation = new Simulation({ seed: 71n, holdPlayback: true });
     simulation.dispatch("explicitCelebration", "normal", { dance: "arms" });
     simulation.advance(500);
     expect(simulation.pendingPlayCount).toBe(1);
 
+    const queuedAt = simulation.clock.now;
+    const activeBeforeQueue = simulation.director.readDebugState().activeBehavior;
+    const decisionsBeforeQueue = simulation.observedDecisions.length;
+    const startsBeforeQueue = simulation.bodyStarts.length;
+    expect(activeBeforeQueue).not.toBeNull();
+    expect(behaviorDefinition(activeBeforeQueue!).interruption).toBe("finishPerform");
     simulation.dispatch("turnCompleted", "normal", { completion: "celebrationSnake" });
+    expect(simulation.observedDecisions).toHaveLength(decisionsBeforeQueue);
+    expect(simulation.bodyStarts).toHaveLength(startsBeforeQueue);
     simulation.advance(20_000);
-    const playsBeforeExpiredRelease = simulation.metrics.selectedMotions.length;
+    expect(simulation.clock.now - queuedAt).toBeGreaterThan(Math.max(
+      behaviorDefinition("acknowledge").maximumAgeMilliseconds,
+      behaviorDefinition("celebrate").maximumAgeMilliseconds,
+      behaviorDefinition("quietPresence").maximumAgeMilliseconds,
+    ));
     simulation.finishOldestPlayback();
     simulation.advance(4_000);
-    simulation.metrics.expiredBodyActs +=
-      simulation.metrics.selectedMotions.length - playsBeforeExpiredRelease;
-    expect(simulation.metrics.expiredBodyActs).toBe(0);
+    const expiredCauseStarts = simulation.bodyStarts.filter((start) =>
+      start.causeReceivedAt === queuedAt &&
+      start.startedAt - start.causeReceivedAt > start.maximumAgeMilliseconds
+    );
+    expect(expiredCauseStarts).toEqual([]);
+    expect(simulation.finish().expiredBodyActs).toBe(0);
 
     simulation.dispatch("turnCompleted", "attention", { completion: "celebrationArms" });
     simulation.advance(500);
@@ -115,6 +183,112 @@ describe("deterministic behavior simulations", () => {
     expect(reduced.stateSamples.every(isBoundedLifeState)).toBe(true);
   });
 
+  it("retains early body-policy evidence beyond the bounded trace horizon", () => {
+    const observations: BodyStartObservation[] = [
+      {
+        startedAt: 0,
+        motion: "arms_dance",
+        generation: 1,
+        behavior: "greet",
+        family: "social",
+        cause: "mode",
+        causeReceivedAt: null,
+        eventSequence: null,
+        maximumAgeMilliseconds: 15_000,
+        cooldownMilliseconds: 600_000,
+        intensity: motionDefinition("arms_dance").intensity,
+        previousFamilyCompletionAt: null,
+        result: "finished",
+        completedAt: 750,
+      },
+      {
+        startedAt: 9_000,
+        motion: "nod",
+        generation: 2,
+        behavior: "acknowledge",
+        family: "acknowledge",
+        cause: "event",
+        causeReceivedAt: 0,
+        eventSequence: 1n,
+        maximumAgeMilliseconds: 8_000,
+        cooldownMilliseconds: 5_000,
+        intensity: motionDefinition("nod").intensity,
+        previousFamilyCompletionAt: null,
+        result: "finished",
+        completedAt: 9_750,
+      },
+      {
+        startedAt: 20_000,
+        motion: "nod",
+        generation: 3,
+        behavior: "acknowledge",
+        family: "acknowledge",
+        cause: "event",
+        causeReceivedAt: 20_000,
+        eventSequence: 2n,
+        maximumAgeMilliseconds: 8_000,
+        cooldownMilliseconds: 5_000,
+        intensity: motionDefinition("nod").intensity,
+        previousFamilyCompletionAt: 9_750,
+        result: "finished",
+        completedAt: 20_750,
+      },
+      {
+        startedAt: 21_000,
+        motion: "nod",
+        generation: 4,
+        behavior: "acknowledge",
+        family: "acknowledge",
+        cause: "event",
+        causeReceivedAt: 21_000,
+        eventSequence: 3n,
+        maximumAgeMilliseconds: 8_000,
+        cooldownMilliseconds: 5_000,
+        intensity: motionDefinition("nod").intensity,
+        previousFamilyCompletionAt: 20_750,
+        result: "finished",
+        completedAt: 21_750,
+      },
+      ...Array.from({ length: 300 }, (_, index): BodyStartObservation => ({
+        startedAt: 100_000 + index * 10_000,
+        motion: "nod",
+        generation: 5 + index,
+        behavior: "acknowledge",
+        family: "acknowledge",
+        cause: "explicit",
+        causeReceivedAt: 100_000 + index * 10_000,
+        eventSequence: BigInt(4 + index),
+        maximumAgeMilliseconds: 8_000,
+        cooldownMilliseconds: 5_000,
+        intensity: motionDefinition("nod").intensity,
+        previousFamilyCompletionAt: index === 0
+          ? 21_750
+          : 100_750 + (index - 1) * 10_000,
+        result: "finished",
+        completedAt: 100_750 + index * 10_000,
+      })),
+    ];
+
+    const metrics = summarizeBodyStarts(observations);
+
+    expect(observations.length).toBeGreaterThan(256);
+    expect(metrics.autonomousHighIntensityActs).toBe(1);
+    expect(metrics.expiredBodyActs).toBe(1);
+    expect(metrics.cooldownViolations).toBe(1);
+
+    const fullHorizon = new Simulation({ seed: 131n });
+    for (let index = 0; index < 300; index += 1) {
+      fullHorizon.dispatch("turnFailed", "critical");
+      fullHorizon.advance(4_000);
+    }
+    const fullHorizonMetrics = fullHorizon.finish();
+    expect(fullHorizon.bodyStarts.length).toBeGreaterThan(256);
+    expect(fullHorizon.trace.entries()).toHaveLength(256);
+    expect(fullHorizonMetrics.autonomousHighIntensityActs).toBe(0);
+    expect(fullHorizonMetrics.expiredBodyActs).toBe(0);
+    expect(fullHorizonMetrics.cooldownViolations).toBe(0);
+  });
+
   it("returns bounded, detached, read-only development diagnostics", () => {
     const simulation = new Simulation({ seed: 101n });
     simulation.dispatch("turnCompleted", "normal", { completion: "standard" });
@@ -149,27 +323,77 @@ interface PendingPlayback {
   completion(result: "finished" | "unavailable"): void;
 }
 
+interface CauseOrigin {
+  cause: BehaviorCauseKind;
+  receivedAt: number;
+  sequence: bigint;
+  strength: number;
+}
+
+interface ObservedDecision {
+  entry: DecisionTraceEntry;
+  origin: CauseOrigin | null;
+}
+
+interface BodyStartObservation {
+  startedAt: number;
+  motion: MotionId;
+  generation: number;
+  behavior: BehaviorId;
+  family: string;
+  cause: BehaviorCauseKind;
+  causeReceivedAt: number | null;
+  eventSequence: bigint | null;
+  maximumAgeMilliseconds: number;
+  cooldownMilliseconds: number;
+  intensity: number;
+  previousFamilyCompletionAt: number | null;
+  result: "finished" | "unavailable" | null;
+  completedAt: number | null;
+}
+
+class ObservingDecisionTrace extends DecisionTrace {
+  public constructor(
+    capacity: number,
+    private readonly observe: (entry: DecisionTraceEntry) => void,
+  ) {
+    super(capacity);
+  }
+
+  public override push(entry: DecisionTraceEntry): void {
+    super.push(entry);
+    this.observe(this.entries().at(-1)!);
+  }
+}
+
 class Simulation {
   public readonly clock: BehaviorClock & { now: number } = {
     now: 0,
     nowMilliseconds() { return this.now; },
   };
-  public readonly trace = new DecisionTrace(256);
+  public readonly trace: DecisionTrace;
   public readonly director: BehaviorDirector;
-  public readonly metrics: SimulationMetrics = {
-    quietRatio: 1,
-    autonomousHighIntensityActs: 0,
-    expiredBodyActs: 0,
+  public readonly bodyStarts: BodyStartObservation[] = [];
+  public readonly completedSequences: bigint[] = [];
+  public readonly observedDecisions: ObservedDecision[] = [];
+  public readonly metrics: Pick<
+    SimulationMetrics,
+    "stateSamples" | "selectedMotions" | "maximumMotionDebt"
+  > = {
     stateSamples: [],
     selectedMotions: [],
     maximumMotionDebt: 0,
-    cooldownViolations: 0,
   };
   private readonly pendingPlaybacks: PendingPlayback[] = [];
   private readonly canceledPlaybacks: PendingPlayback[] = [];
   private readonly unavailableMotions: ReadonlySet<MotionId>;
   private readonly knownUnavailableMotions = new Set<MotionId>();
   private readonly holdPlayback: boolean;
+  private readonly definitionById: ReadonlyMap<BehaviorId, BehaviorDefinition>;
+  private readonly lastCompletedByFamily = new Map<string, number>();
+  private currentOrigin: CauseOrigin | null = null;
+  private latestSelected: ObservedDecision | null = null;
+  private pendingOrigin: CauseOrigin | null = null;
   private revision = 1n;
   private sequence = 0n;
   private snapshot: CharacterSnapshot;
@@ -181,9 +405,16 @@ class Simulation {
     snapshot?: Partial<CharacterSnapshot>;
     unavailableMotions?: ReadonlySet<MotionId>;
     holdPlayback?: boolean;
+    definitions?: readonly BehaviorDefinition[];
   }) {
+    const definitions = options.definitions ?? BEHAVIOR_DEFINITIONS;
     this.unavailableMotions = options.unavailableMotions ?? new Set();
     this.holdPlayback = options.holdPlayback ?? false;
+    this.definitionById = new Map(definitions.map((definition) => [
+      definition.id,
+      definition,
+    ]));
+    this.trace = new ObservingDecisionTrace(256, (entry) => this.observeDecision(entry));
     this.snapshot = snapshot(this.revision, options.seed, options.snapshot);
     const sink: BehaviorSink = {
       applyPresentation: () => undefined,
@@ -192,11 +423,53 @@ class Simulation {
         this.canceledPlaybacks.push(...this.pendingPlaybacks.splice(0));
       },
       playFullBody: (request, completion) => {
+        const debug = this.director.readDebugState();
+        const behavior = debug.activeBehavior;
+        const decision = this.latestSelected;
+        if (
+          behavior === null ||
+          decision === null ||
+          decision.entry.selected !== behavior ||
+          decision.entry.motion !== request.motion
+        ) {
+          throw new Error("Body start must match the active selected decision");
+        }
+        const definition = this.definitionById.get(behavior);
+        if (definition === undefined) {
+          throw new Error(`Missing behavior definition for ${behavior}`);
+        }
+        const priorGenerationStart = [...this.bodyStarts]
+          .reverse()
+          .find(({ generation }) => generation === request.generation);
+        const observation: BodyStartObservation = {
+          startedAt: this.clock.now,
+          motion: request.motion,
+          generation: request.generation,
+          behavior,
+          family: definition.family,
+          cause: decision.entry.cause,
+          causeReceivedAt: decision.origin?.receivedAt ??
+            priorGenerationStart?.causeReceivedAt ?? null,
+          eventSequence: decision.origin?.sequence ??
+            priorGenerationStart?.eventSequence ?? null,
+          maximumAgeMilliseconds: definition.maximumAgeMilliseconds,
+          cooldownMilliseconds: definition.cooldownMilliseconds,
+          intensity: motionDefinition(request.motion).intensity,
+          previousFamilyCompletionAt:
+            this.lastCompletedByFamily.get(definition.family) ?? null,
+          result: null,
+          completedAt: null,
+        };
+        this.bodyStarts.push(observation);
         this.metrics.selectedMotions.push(request.motion);
         this.pendingPlaybacks.push({
           requestedAt: this.clock.now,
           motion: request.motion,
-          completion,
+          completion: (result) => {
+            observation.result = result;
+            observation.completedAt = this.clock.now;
+            completion(result);
+          },
         });
       },
     };
@@ -206,10 +479,11 @@ class Simulation {
       {
         clock: this.clock,
         random: new SeededBehaviorRandom(options.seed),
-        definitions: BEHAVIOR_DEFINITIONS,
+        definitions,
         isMotionAvailable: (id) => !this.knownUnavailableMotions.has(id),
         trace: this.trace,
       },
+      (sequence) => this.completedSequences.push(sequence),
     );
     this.director.setSnapshot(this.snapshot);
     this.sample();
@@ -220,6 +494,8 @@ class Simulation {
   }
 
   public setSnapshot(overrides: Partial<CharacterSnapshot>): void {
+    const avatarChanged = overrides.avatar !== undefined &&
+      overrides.avatar !== this.snapshot.avatar;
     this.revision += 1n;
     this.snapshot = snapshot(this.revision, this.snapshot.temperament.seed, {
       ...this.snapshot,
@@ -227,6 +503,9 @@ class Simulation {
       revision: this.revision,
     });
     this.director.setSnapshot(this.snapshot);
+    if (avatarChanged) {
+      this.pendingOrigin = null;
+    }
   }
 
   public dispatch(
@@ -235,6 +514,14 @@ class Simulation {
     details: Record<string, unknown> = {},
   ): void {
     this.sequence += 1n;
+    const observedBefore = this.observedDecisions.length;
+    const origin: CauseOrigin = {
+      cause: causeForEventKind(kind),
+      receivedAt: this.clock.now,
+      sequence: this.sequence,
+      strength: causeStrength(kind, importance),
+    };
+    this.currentOrigin = origin;
     this.director.dispatchEvent({
       protocolVersion: 3,
       sequence: this.sequence,
@@ -242,6 +529,17 @@ class Simulation {
       kind,
       ...details,
     } as CharacterEvent);
+    this.currentOrigin = null;
+    const selectedImmediately = this.observedDecisions
+      .slice(observedBefore)
+      .some(({ entry }) => entry.outcome === "selected");
+    if (
+      !selectedImmediately &&
+      this.director.hasActiveBehavior &&
+      (this.pendingOrigin === null || origin.strength >= this.pendingOrigin.strength)
+    ) {
+      this.pendingOrigin = origin;
+    }
   }
 
   public pointer(x: number, y: number): void {
@@ -255,6 +553,9 @@ class Simulation {
       this.clock.now += elapsed;
       this.completeReadyPlayback();
       this.director.tick(elapsed / 1_000, ZERO_PHYSIOLOGY);
+      if (!this.director.hasActiveBehavior) {
+        this.pendingOrigin = null;
+      }
       this.sample();
     }
   }
@@ -265,16 +566,39 @@ class Simulation {
   }
 
   public finish(): SimulationMetrics {
-    const selected = selectedTraceEntries(this.trace.entries());
-    this.metrics.quietRatio = this.totalSamples === 0
+    const quietRatio = this.totalSamples === 0
       ? 1
       : this.quietSamples / this.totalSamples;
-    this.metrics.autonomousHighIntensityActs = selected.filter((entry) =>
-      (entry.cause === "drive" || entry.cause === "mode") &&
-      entry.motion !== null && motionDefinition(entry.motion).intensity >= 0.75
-    ).length;
-    this.metrics.cooldownViolations = cooldownViolationCount(this.trace.entries());
-    return this.metrics;
+    const bodyMetrics = summarizeBodyStarts(this.bodyStarts);
+    return {
+      quietRatio,
+      ...bodyMetrics,
+      stateSamples: this.metrics.stateSamples,
+      selectedMotions: this.metrics.selectedMotions,
+      maximumMotionDebt: this.metrics.maximumMotionDebt,
+    };
+  }
+
+  private observeDecision(entry: DecisionTraceEntry): void {
+    let origin: CauseOrigin | null = null;
+    if (entry.outcome === "selected") {
+      if (this.currentOrigin?.cause === entry.cause) {
+        origin = this.currentOrigin;
+      } else if (this.pendingOrigin?.cause === entry.cause) {
+        origin = this.pendingOrigin;
+        this.pendingOrigin = null;
+      }
+    }
+    const observation = { entry, origin };
+    this.observedDecisions.push(observation);
+    if (entry.outcome === "selected") {
+      this.latestSelected = observation;
+    } else if (entry.outcome === "completed" && entry.selected !== "quietPresence") {
+      const definition = this.definitionById.get(entry.selected);
+      if (definition !== undefined) {
+        this.lastCompletedByFamily.set(definition.family, entry.at);
+      }
+    }
   }
 
   private completeReadyPlayback(): void {
@@ -305,6 +629,74 @@ class Simulation {
       debug.motionDebt,
     );
   }
+}
+
+function causeForEventKind(kind: CharacterEvent["kind"]): BehaviorCauseKind {
+  switch (kind) {
+    case "turnInterrupted":
+    case "turnFailed":
+      return "recovery";
+    case "explicitCelebration":
+      return "explicit";
+    case "requestArrived":
+    case "turnCompleted":
+      return "event";
+  }
+}
+
+function causeStrength(
+  kind: CharacterEvent["kind"],
+  importance: EventImportance,
+): number {
+  const base = importance === "critical"
+    ? 4
+    : importance === "attention"
+      ? 3
+      : importance === "normal"
+        ? 2.5
+        : 1.5;
+  if (kind === "turnInterrupted" || kind === "turnFailed") {
+    return importance === "critical" || importance === "attention" ? base : 1.5;
+  }
+  return kind === "explicitCelebration" ? Math.max(2.5, base) : base;
+}
+
+function summarizeBodyStarts(
+  starts: readonly BodyStartObservation[],
+): Pick<
+  SimulationMetrics,
+  "autonomousHighIntensityActs" | "expiredBodyActs" | "cooldownViolations"
+> {
+  let autonomousHighIntensityActs = 0;
+  let expiredBodyActs = 0;
+  let cooldownViolations = 0;
+  for (const start of starts) {
+    if (
+      (start.cause === "drive" || start.cause === "mode") &&
+      start.intensity >= 0.75
+    ) {
+      autonomousHighIntensityActs += 1;
+    }
+    if (
+      start.causeReceivedAt !== null &&
+      start.startedAt - start.causeReceivedAt > start.maximumAgeMilliseconds
+    ) {
+      expiredBodyActs += 1;
+    }
+
+    const previousCompletion = start.previousFamilyCompletionAt;
+    if (
+      previousCompletion !== null &&
+      start.startedAt >= previousCompletion &&
+      start.startedAt - previousCompletion < start.cooldownMilliseconds &&
+      start.cause !== "recovery" &&
+      start.cause !== "explicit"
+    ) {
+      cooldownViolations += 1;
+    }
+  }
+
+  return { autonomousHighIntensityActs, expiredBodyActs, cooldownViolations };
 }
 
 function simulateQuietSession(options: {
@@ -359,14 +751,15 @@ function persistentAttentionScenario(): SimulationMetrics {
   return simulation.finish();
 }
 
-function pointerPressureScenario(): SimulationMetrics {
+function pointerPressureScenario(): Simulation {
   const simulation = new Simulation({ seed: 41n });
-  for (let index = 0; index < 1_200; index += 1) {
-    const left = index % 2 === 0;
-    simulation.pointer(left ? 0.1 : 0.9, left ? 0.2 : 0.6);
+  for (let index = 0; index < 240; index += 1) {
+    simulation.pointer(0.05, 0.9);
     simulation.advance(1_000);
+    simulation.pointer(0.5, 0.35);
+    simulation.advance(4_000);
   }
-  return simulation.finish();
+  return simulation;
 }
 
 function explicitDanceScenario(): SimulationMetrics {
@@ -379,30 +772,58 @@ function explicitDanceScenario(): SimulationMetrics {
   return simulation.finish();
 }
 
-function avatarReplacementScenario(): SimulationMetrics {
+function avatarReplacementScenario(): {
+  simulation: Simulation;
+  inFlight: BodyStartObservation;
+  beforeStale: ReturnType<BehaviorDirector["readDebugState"]>;
+  afterStale: ReturnType<BehaviorDirector["readDebugState"]>;
+  decisionsBeforeStale: number;
+  decisionsAfterStale: number;
+} {
   const simulation = new Simulation({ seed: 47n, holdPlayback: true });
   simulation.dispatch("turnCompleted", "attention", { completion: "celebrationArms" });
   simulation.advance(500);
+  const inFlight = simulation.bodyStarts.at(-1);
+  if (inFlight === undefined) {
+    throw new Error("Avatar replacement scenario requires an in-flight body act");
+  }
   simulation.setSnapshot({ avatar: "male" });
+  const beforeStale = simulation.director.readDebugState();
+  const decisionsBeforeStale = simulation.observedDecisions.length;
   simulation.finishOldestPlayback();
-  simulation.dispatch("turnFailed", "normal");
-  simulation.advance(1_000);
-  simulation.finishOldestPlayback();
-  simulation.advance(4_000);
-  return simulation.finish();
+  const afterStale = simulation.director.readDebugState();
+  return {
+    simulation,
+    inFlight,
+    beforeStale,
+    afterStale,
+    decisionsBeforeStale,
+    decisionsAfterStale: simulation.observedDecisions.length,
+  };
 }
 
-function optionalAssetFailureScenario(): SimulationMetrics {
+function optionalAssetFailureScenario(): Simulation {
   const unavailable = new Set<MotionId>(["nod"]);
+  const quiet = behaviorDefinition("quietPresence");
+  const acknowledge = behaviorDefinition("acknowledge");
   const simulation = new Simulation({
     seed: 53n,
     unavailableMotions: unavailable,
+    definitions: [
+      quiet,
+      Object.freeze({
+        ...acknowledge,
+        motions: Object.freeze(["nod", "v2_acknowledging"]),
+      }),
+    ],
   });
-  for (let index = 0; index < 30; index += 1) {
+  simulation.dispatch("turnCompleted", "critical", { completion: "standard" });
+  simulation.advance(5_000);
+  for (let index = 0; index < 8; index += 1) {
     simulation.dispatch("turnCompleted", "normal", { completion: "standard" });
     simulation.advance(20_000);
   }
-  return simulation.finish();
+  return simulation;
 }
 
 function reducedMotionScenario(): SimulationMetrics {
@@ -423,41 +844,16 @@ function reducedMotionScenario(): SimulationMetrics {
   return simulation.finish();
 }
 
-function selectedTraceEntries(
-  entries: readonly DecisionTraceEntry[],
-): readonly DecisionTraceEntry[] {
-  return entries.filter(({ outcome, selected }) =>
-    outcome === "selected" && selected !== "quietPresence");
-}
-
-function cooldownViolationCount(entries: readonly DecisionTraceEntry[]): number {
-  const lastSelected = new Map<BehaviorId, number>();
-  let violations = 0;
-  for (const entry of entries) {
-    if (entry.outcome !== "completed" || entry.selected === "quietPresence") {
-      continue;
-    }
-    const definition = BEHAVIOR_DEFINITIONS.find(({ id }) => id === entry.selected);
-    if (definition === undefined || definition.cooldownMilliseconds === 0) {
-      continue;
-    }
-    const previous = lastSelected.get(entry.selected);
-    if (
-      previous !== undefined &&
-      entry.at > previous &&
-      entry.at - previous < definition.cooldownMilliseconds &&
-      entry.cause !== "recovery" &&
-      entry.cause !== "explicit"
-    ) {
-      violations += 1;
-    }
-    lastSelected.set(entry.selected, entry.at);
-  }
-  return violations;
-}
-
 function isReducedMotionSafe(id: MotionId): boolean {
   return motionDefinition(id).reducedMotionSafe;
+}
+
+function behaviorDefinition(id: BehaviorId): BehaviorDefinition {
+  const definition = BEHAVIOR_DEFINITIONS.find((candidate) => candidate.id === id);
+  if (definition === undefined) {
+    throw new Error(`Missing behavior definition for ${id}`);
+  }
+  return definition;
 }
 
 function isBoundedLifeState(state: LifeState): boolean {
