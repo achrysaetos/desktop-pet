@@ -189,6 +189,36 @@ function parseManifest(value) {
   ) {
     throw new Error("Motion manifest must define 52 unique motions and paths");
   }
+  const inventoryCounts = {
+    legacy: motions.filter(({ path }) => path.startsWith("motions/")).length,
+    motionsV2: motions.filter(({ path }) => path.startsWith("motions-v2/")).length,
+    dances: motions.filter(({ path }) => path.startsWith("dances/")).length,
+  };
+  if (
+    inventoryCounts.legacy !== 6 ||
+    inventoryCounts.motionsV2 !== 41 ||
+    inventoryCounts.dances !== 5
+  ) {
+    throw new Error("Motion manifest must preserve the 6/41/5 inventory distribution");
+  }
+  const idleTransition = motions.find(({ id }) => id === "v2_idle_transition");
+  const texting = motions.find(({ id }) => id === "v2_texting");
+  const listeningToMusic = motions.find(({ id }) => id === "v2_listening_to_music");
+  if (
+    idleTransition?.availability !== "quarantined" ||
+    texting?.availability !== "explicitOnly" || texting.premise !== "phone" ||
+    listeningToMusic?.availability !== "explicitOnly" ||
+    listeningToMusic.premise !== "music"
+  ) {
+    throw new Error("Motion manifest does not preserve the required curation");
+  }
+  const dances = motions.filter(({ role }) => role === "dance");
+  if (
+    dances.length !== 7 ||
+    dances.some(({ loop, reducedMotionSafe }) => loop !== "once" || reducedMotionSafe)
+  ) {
+    throw new Error("Motion manifest must preserve seven one-shot, non-hard-loop dances");
+  }
   if (!motions.some(({ preload, role }) => preload === "bootstrap" && role === "idle")) {
     throw new Error("Motion manifest must define a bootstrap idle motion");
   }
@@ -240,10 +270,12 @@ function parseMotion(value) {
   ) {
     throw new Error("Invalid motion definition");
   }
+  if (value.role === "dance" && (value.loop !== "once" || value.reducedMotionSafe)) {
+    throw new Error("Invalid dance curation: dances must be one-shot and never hard-loop");
+  }
   if (
     (value.role === "idle" && value.loop !== "repeat") ||
     (value.role !== "idle" && value.loop !== "once") ||
-    (value.role === "dance" && value.reducedMotionSafe) ||
     (value.preload === "bootstrap" &&
       (value.availability !== "enabled" || value.premise !== "none"))
   ) {

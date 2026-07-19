@@ -66,7 +66,7 @@ describe("manifest-driven character assets", () => {
     })).rejects.toThrow("unsafe asset path");
   });
 
-  it("rejects symlinked and nonregular catalog sources", async () => {
+  it("rejects a symlinked catalog source", async () => {
     const root = await temporaryDirectory("desktop-pet-character-source-safety-");
     const fixturePublic = join(root, "public");
     const fixtureManifest = join(root, "motion-manifest.json");
@@ -84,6 +84,67 @@ describe("manifest-driven character assets", () => {
       publicRoot: fixturePublic,
       destinationRoot: join(root, "destination"),
     })).rejects.toThrow(/symlink|regular file/);
+  });
+
+  it("rejects a FIFO catalog source", async () => {
+    const root = await temporaryDirectory("desktop-pet-character-fifo-source-");
+    const fixturePublic = join(root, "public");
+    const fixtureManifest = join(root, "motion-manifest.json");
+    await copyManifestFixture(fixturePublic, fixtureManifest);
+    const manifest = JSON.parse(await readFile(fixtureManifest, "utf8"));
+    const source = join(fixturePublic, ...manifestAssetPaths(manifest)[0].split("/"));
+    await rm(source);
+    await execFileAsync("/usr/bin/mkfifo", [source]);
+
+    await expect(loadValidatedManifest({
+      manifestPath: fixtureManifest,
+      publicRoot: fixturePublic,
+    })).rejects.toThrow("regular file");
+  });
+
+  it.each([
+    ["legacy/v2/dance distribution", (copy) => {
+      copy.motions.find(({ path }) => path.startsWith("motions-v2/"))
+        .path = "motions/Acknowledging.vrma";
+    }, "inventory distribution"],
+    ["Idle Transition quarantine", (copy) => {
+      copy.motions.find(({ id }) => id === "v2_idle_transition").availability = "enabled";
+    }, "required curation"],
+    ["Texting premise and availability", (copy) => {
+      Object.assign(copy.motions.find(({ id }) => id === "v2_texting"), {
+        availability: "enabled",
+        premise: "none",
+      });
+    }, "required curation"],
+    ["Listening To Music premise and availability", (copy) => {
+      Object.assign(copy.motions.find(({ id }) => id === "v2_listening_to_music"), {
+        availability: "enabled",
+        premise: "none",
+      });
+    }, "required curation"],
+    ["one-shot dances", (copy) => {
+      copy.motions.find(({ role }) => role === "dance").loop = "repeat";
+    }, "dance"],
+    ["reduced-motion dance looping", (copy) => {
+      copy.motions.find(({ role }) => role === "dance").reducedMotionSafe = true;
+    }, "dance"],
+    ["seven-motion dance curation", (copy) => {
+      copy.motions.find(({ role }) => role === "dance").role = "gesture";
+    }, "dance"],
+  ])("rejects a manifest that changes %s", async (_label, mutate, error) => {
+    const root = await temporaryDirectory("desktop-pet-character-curation-");
+    const fixturePublic = join(root, "public");
+    const fixtureManifest = join(root, "motion-manifest.json");
+    const manifest = structuredClone(
+      JSON.parse(await readFile(manifestPath, "utf8")),
+    );
+    mutate(manifest);
+    await writeSmallManifestFixture(fixturePublic, fixtureManifest, manifest);
+
+    await expect(loadValidatedManifest({
+      manifestPath: fixtureManifest,
+      publicRoot: fixturePublic,
+    })).rejects.toThrow(error);
   });
 
   it("detects an extra destination file", async () => {
@@ -168,14 +229,17 @@ async function temporaryDirectory(prefix) {
 
 async function copyManifestFixture(fixturePublic, fixtureManifest) {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeSmallManifestFixture(fixturePublic, fixtureManifest, manifest);
+}
+
+async function writeSmallManifestFixture(fixturePublic, fixtureManifest, manifest) {
   await writeFile(fixtureManifest, `${JSON.stringify(manifest)}\n`);
   for (const relativePath of [
     ...manifest.avatars.map(({ path }) => path),
     ...manifest.motions.map(({ path }) => path),
   ]) {
-    const source = new URL(`../public/${relativePath}`, import.meta.url);
     const destination = join(fixturePublic, ...relativePath.split("/"));
     await mkdir(dirname(destination), { recursive: true });
-    await copyFile(source, destination);
+    await writeFile(destination, `fixture:${relativePath}`);
   }
 }

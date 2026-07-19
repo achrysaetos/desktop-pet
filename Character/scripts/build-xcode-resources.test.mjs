@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -52,10 +62,44 @@ describe("Xcode character resource staging", () => {
       execFileAsync("/bin/bash", [fixture.builder, fixture.destination]),
     ).rejects.toMatchObject({ stderr: expect.stringContaining("production.html") });
   });
+
+  it("rejects a symlinked intermediate catalog source directory", async () => {
+    const fixture = await createFixture();
+    const sourceDirectory = join(fixture.character, "public/motions-v2");
+    const externalDirectory = join(fixture.root, "external-motions-v2");
+    await rename(sourceDirectory, externalDirectory);
+    await symlink(externalDirectory, sourceDirectory);
+
+    await expect(
+      execFileAsync("/bin/bash", [fixture.builder, fixture.destination]),
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining("Unsafe Character source directory"),
+    });
+  });
+
+  it("rejects a symlinked destination ancestor without deleting the escaped tree", async () => {
+    const fixture = await createFixture();
+    const destinationParent = dirname(fixture.destination);
+    const escapedParent = join(fixture.root, "escaped-resources");
+    const escapedCharacter = join(escapedParent, "Character");
+    const sentinel = join(escapedCharacter, "sentinel.txt");
+    await mkdir(escapedCharacter, { recursive: true });
+    await writeFile(sentinel, "must survive");
+    await rm(destinationParent, { recursive: true });
+    await symlink(escapedParent, destinationParent);
+
+    await expect(
+      execFileAsync("/bin/bash", [fixture.builder, fixture.destination]),
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining("Unsafe Character destination directory"),
+    });
+    await expect(readFile(sentinel, "utf8")).resolves.toBe("must survive");
+  });
 });
 
 async function createFixture() {
-  const root = await mkdtemp(join(tmpdir(), "desktop-pet-xcode-staging-test-"));
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "desktop-pet-xcode-staging-test-"));
+  const root = await realpath(temporaryRoot);
   fixtureRoots.push(root);
   const character = join(root, "Character");
   const builder = join(character, "scripts/build-xcode-resources.sh");
