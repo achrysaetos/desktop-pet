@@ -48,6 +48,42 @@ describe("AttentionController", () => {
     });
   });
 
+  it("does not acquire for sharp motion just below the speed threshold", () => {
+    const attention = new AttentionController();
+    attention.observePointer({ x: 0.05, y: 0.9 }, 0);
+    resolve(attention, 0);
+
+    attention.observePointer({ x: 0.859_999_1, y: 0.9 }, 900);
+
+    expect(resolve(attention, 900).target).toBe("neutral");
+  });
+
+  it("does not acquire for fast displacement before the quiet interval", () => {
+    const attention = new AttentionController();
+    attention.observePointer({ x: 0.05, y: 0.9 }, 0);
+    resolve(attention, 0);
+
+    attention.observePointer({ x: 0.95, y: 0.9 }, 899);
+
+    expect(resolve(attention, 899).target).toBe("neutral");
+  });
+
+  it("updates the point without blinking while its target class is unchanged", () => {
+    const attention = new AttentionController();
+    resolve(attention, 0);
+    attention.observePointer({ x: 0.4, y: 0.4 }, 100, true);
+    expect(resolve(attention, 100).blinkRequested).toBe(true);
+
+    attention.observePointer({ x: 0.6, y: 0.5 }, 200);
+
+    expect(resolve(attention, 200)).toEqual({
+      target: "pointer",
+      point: { x: 0.6, y: 0.5 },
+      stableDuringPerform: false,
+      blinkRequested: false,
+    });
+  });
+
   it("does not let small continuous motion renew the 900ms dwell", () => {
     const attention = new AttentionController();
     resolve(attention, 0);
@@ -79,6 +115,32 @@ describe("AttentionController", () => {
     expect(resolve(attention, 300, { semanticTarget: "user" })).toMatchObject({
       target: "user",
       blinkRequested: true,
+    });
+  });
+
+  it("lets semantic ambient attention immediately outrank pointer dwell", () => {
+    const attention = new AttentionController();
+    resolve(attention, 0);
+    attention.observePointer({ x: 0.5, y: 0.5 }, 100, true);
+    expect(resolve(attention, 100).target).toBe("pointer");
+
+    expect(resolve(attention, 200, {
+      semanticTarget: "ambient",
+      stableDuringPerform: true,
+    })).toEqual({
+      target: "ambient",
+      point: null,
+      stableDuringPerform: true,
+      blinkRequested: true,
+    });
+    expect(resolve(attention, 300, {
+      semanticTarget: "ambient",
+      stableDuringPerform: false,
+    })).toEqual({
+      target: "ambient",
+      point: null,
+      stableDuringPerform: false,
+      blinkRequested: false,
     });
   });
 

@@ -89,8 +89,7 @@ export class AttentionController {
       this.pointerAttention = null;
     }
 
-    const semanticWins = input.semanticTarget !== "neutral" &&
-      input.semanticTarget !== "ambient";
+    const semanticWins = input.semanticTarget !== "neutral";
     const target = semanticWins || this.pointerAttention === null
       ? input.semanticTarget
       : "pointer";
