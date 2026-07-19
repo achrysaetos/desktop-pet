@@ -109,7 +109,15 @@ describe("BehaviorDirector", () => {
 
   it("coalesces equivalent requests and keeps only the highest-priority pending event", () => {
     const harness = createHarness({
-      definitions: only("quietPresence", "celebrate", "acknowledge", "recover"),
+      definitions: [
+        definition("quietPresence"),
+        cloneDefinition("celebrate", {
+          motionDebtCost: 0,
+          motions: ["nod"],
+        }),
+        definition("acknowledge"),
+        definition("recover"),
+      ],
     });
     harness.director.setSnapshot(snapshot(1n));
     harness.director.dispatchEvent(explicitEvent(1n, "normal", "snake"));
@@ -185,11 +193,33 @@ describe("BehaviorDirector", () => {
     indebted.director.dispatchEvent(explicitEvent(1n, "normal", "arms"));
     indebted.advance(350);
     indebted.finish(0, "finished");
-    expect(indebted.director.motionDebt).toBe(1);
+    expect(indebted.director.motionDebt).toBe(0.75);
     indebted.advance(3_000);
     indebted.director.dispatchEvent(event(2n, "normal", "requestArrived"));
     indebted.advance(350);
     expect(indebted.plays).toHaveLength(1);
+  });
+
+  it("adds the exact performed-motion intensity contribution to motion debt once", () => {
+    const harness = createHarness({
+      definitions: [
+        definition("quietPresence"),
+        cloneDefinition("acknowledge", {
+          cooldownMilliseconds: 0,
+          motionDebtCost: 0.02,
+          motions: ["nod"],
+        }),
+      ],
+    });
+    harness.director.setSnapshot(snapshot(1n));
+    harness.director.dispatchEvent(completionEvent(1n, "normal", "standard"));
+    harness.advance(350);
+
+    harness.finish(0, "finished");
+    expect(harness.director.motionDebt).toBeCloseTo(0.145, 10);
+
+    harness.finish(0, "finished");
+    expect(harness.director.motionDebt).toBeCloseTo(0.145, 10);
   });
 
   it("does not apply autonomous working suppression to semantic request events", () => {
@@ -393,6 +423,73 @@ describe("BehaviorDirector", () => {
     expect(harness.cancelFullBody).not.toHaveBeenCalled();
     expect(harness.presentations.at(-1)).toEqual(performing);
     expect(harness.director.hasActiveReaction).toBe(true);
+  });
+
+  it("excludes the unavailable motion from every retry candidate profile", () => {
+    const trace = new DecisionTrace();
+    const harness = createHarness({
+      trace,
+      random: new RecordingRandom([0]),
+      definitions: [
+        definition("quietPresence"),
+        cloneDefinition("celebrate", {
+          cooldownMilliseconds: 0,
+          minimumEnergy: 0,
+          motionDebtCost: 0,
+          motions: ["head_shake", "arms_dance"],
+          stateAffinity: {},
+          traitAffinity: {},
+        }),
+        cloneDefinition("play", {
+          cooldownMilliseconds: 0,
+          minimumEnergy: 0,
+          motionDebtCost: 0,
+          motions: ["v2_bashful"],
+          stateAffinity: {},
+          traitAffinity: {},
+        }),
+      ],
+    });
+    harness.director.setSnapshot(snapshot(1n));
+    harness.director.dispatchEvent(explicitEvent(1n, "normal", "snake"));
+    harness.advance(350);
+    expect(harness.plays[0]!.request.motion).toBe("head_shake");
+
+    harness.finish(0, "unavailable");
+
+    expect(harness.plays[1]!.request.motion).toBe("v2_bashful");
+    const retry = trace.entries().filter(({ outcome }) => outcome === "selected").at(-1)!;
+    expect(retry.eligible[0]!.id).toBe("play");
+    expect(retry.eligible[0]!.score).toBeCloseTo(3.4125, 4);
+    expect(retry.selected).toBe("play");
+  });
+
+  it("scores an interruption from the actual retry motion profile", () => {
+    const trace = new DecisionTrace();
+    const harness = createHarness({
+      trace,
+      random: new RecordingRandom([0]),
+      definitions: [
+        definition("quietPresence"),
+        cloneDefinition("celebrate", {
+          motions: ["arms_dance", "nod"],
+        }),
+        cloneDefinition("recover", { motions: ["head_shake"] }),
+      ],
+    });
+    harness.director.setSnapshot(snapshot(1n));
+    harness.director.dispatchEvent(explicitEvent(1n, "normal", "arms"));
+    harness.advance(350);
+    expect(harness.plays[0]!.request.motion).toBe("arms_dance");
+
+    harness.finish(0, "unavailable");
+    expect(harness.plays[1]!.request.motion).toBe("nod");
+
+    harness.director.dispatchEvent(event(2n, "critical", "turnFailed"));
+
+    const recovery = trace.entries().at(-1)!;
+    expect(recovery.selected).toBe("recover");
+    expect(recovery.eligible[0]!.score).toBeCloseTo(5.307, 4);
   });
 
   it("traces an unavailable motion, re-scores once, and settles without recursion", () => {

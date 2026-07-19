@@ -484,6 +484,9 @@ export class BehaviorDirector {
     if (act.motion !== null) {
       act.excludedMotions.add(act.motion);
     }
+    const idleProfile = motionDefinition(this.currentIdle);
+    this.currentIntensity = idleProfile.intensity;
+    this.currentTransition = idleProfile.transitionClass;
     if (!act.fallbackAttempted) {
       act.fallbackAttempted = true;
       const fallback = this.selectDecision(act.cause, act.excludedMotions);
@@ -494,6 +497,9 @@ export class BehaviorDirector {
         act.rejected = fallback.rejected;
         act.stateBefore = this.lifeState;
         this.pushTrace(act.cause, fallback, "selected", act.stateBefore);
+        const fallbackProfile = motionDefinition(fallback.motion);
+        this.currentIntensity = fallbackProfile.intensity;
+        this.currentTransition = fallbackProfile.transitionClass;
         this.sink.playFullBody(
           { motion: fallback.motion, generation },
           (fallbackResult) => this.completePerform(generation, fallbackResult),
@@ -523,10 +529,20 @@ export class BehaviorDirector {
     }
     if (this.state !== null) {
       this.state = applyLifeEffect(this.state, act.definition.effects);
-      this.debt = clamp01(this.debt + act.definition.motionDebtCost);
+      const performedMotion = act.motion === null ? null : motionDefinition(act.motion);
+      const debtContribution = performedMotion === null
+        ? 0
+        : Math.min(
+          Math.max(
+            act.definition.motionDebtCost + 0.5 * performedMotion.intensity,
+            0,
+          ),
+          0.75,
+        );
+      this.debt = clamp01(this.debt + debtContribution);
       this.recordFamily(act.definition.family, this.now());
-      if (act.motion !== null) {
-        this.recordFamily(motionDefinition(act.motion).cooldownFamily, this.now());
+      if (performedMotion !== null) {
+        this.recordFamily(performedMotion.cooldownFamily, this.now());
       }
     }
     const idle = this.chooseContextualIdle(act.definition.settle.idleFamily);
@@ -606,7 +622,7 @@ export class BehaviorDirector {
       if (reason === null) {
         candidates.push({
           definition,
-          score: this.score(definition, cause),
+          score: this.score(definition, cause, excludedMotions),
         });
       } else {
         rejected.push({ id: definition.id, reason });
@@ -619,7 +635,7 @@ export class BehaviorDirector {
         this.rejectionReason(definition, cause, excludedMotions, true) === null);
       candidates = fallbackCandidates.map((definition) => ({
         definition,
-        score: this.score(definition, cause),
+        score: this.score(definition, cause, excludedMotions),
       }));
     } else if (cause.critical) {
       candidates = candidates.filter(({ definition }) => definition.id !== QUIET_ID);
@@ -721,7 +737,11 @@ export class BehaviorDirector {
     return null;
   }
 
-  private score(definition: BehaviorDefinition, cause: BehaviorCause): number {
+  private score(
+    definition: BehaviorDefinition,
+    cause: BehaviorCause,
+    excludedMotions: ReadonlySet<MotionId>,
+  ): number {
     if (this.snapshot === null || this.state === null) {
       return Number.NEGATIVE_INFINITY;
     }
@@ -740,7 +760,7 @@ export class BehaviorDirector {
       ? 0
       : definition.repetitionPenalty * Math.exp(-age / cooldown);
     const motionDebt = definition.motionDebtCost * this.debt * 2;
-    const profile = this.candidateProfile(definition, cause);
+    const profile = this.candidateProfile(definition, cause, excludedMotions);
     const transitionCost = profile === null
       ? 0
       : 0.25 * Math.abs(this.currentIntensity - profile.intensity) +
@@ -773,8 +793,9 @@ export class BehaviorDirector {
   private candidateProfile(
     definition: BehaviorDefinition,
     cause: BehaviorCause,
+    excludedMotions: ReadonlySet<MotionId>,
   ): { intensity: number; transitionClass: "neutral" | "expansive" } | null {
-    const motions = this.compatibleMotions(definition, cause, new Set());
+    const motions = this.compatibleMotions(definition, cause, excludedMotions);
     if (motions.length === 0) {
       return null;
     }
