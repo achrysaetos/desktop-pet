@@ -445,7 +445,7 @@ function rawSnapshot(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
     mode: "ready",
     isStreaming: false,
@@ -456,13 +456,20 @@ function rawSnapshot(
     scale: "medium",
     panelSide: null,
     dancing: false,
+    temperament: {
+      vitality: 0.41,
+      curiosity: 0.47,
+      sociability: 0.53,
+      expressiveness: 0.59,
+      seed: "7",
+    },
     ...overrides,
   };
 }
 
 function rawEvent(sequence: string, kind: string): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
     importance: "normal",
     kind,

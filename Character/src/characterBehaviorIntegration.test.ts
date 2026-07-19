@@ -18,6 +18,14 @@ import {
   type BehaviorMotionPort,
 } from "./vrmBehaviorApplicator";
 
+const temperament = {
+  vitality: 0.41,
+  curiosity: 0.47,
+  sociability: 0.53,
+  expressiveness: 0.59,
+  seed: 7n,
+} as const;
+
 describe("character behavior integration", () => {
   it("transfers a fading one-shot to the latest reaction generation", async () => {
     const vrm = {
@@ -116,7 +124,7 @@ function snapshot(
   overrides: Partial<CharacterSnapshot> = {},
 ): CharacterSnapshot {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
     mode: "ready",
     isStreaming: false,
@@ -127,6 +135,7 @@ function snapshot(
     scale: "medium",
     panelSide: null,
     dancing: false,
+    temperament,
     ...overrides,
   };
 }
@@ -136,7 +145,7 @@ function event(
   kind: "requestArrived" | "turnFailed",
 ): CharacterEvent {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
     importance: kind === "turnFailed" ? "critical" : "normal",
     kind,

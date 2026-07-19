@@ -15,8 +15,16 @@ export type CharacterAvatar = "female" | "male";
 export type CharacterScale = "small" | "medium" | "large";
 export type PanelSide = "left" | "right" | null;
 
+export interface CharacterTemperament {
+  vitality: number;
+  curiosity: number;
+  sociability: number;
+  expressiveness: number;
+  seed: bigint;
+}
+
 export interface CharacterSnapshot {
-  protocolVersion: 2;
+  protocolVersion: 3;
   revision: bigint;
   mode: CharacterMode;
   isStreaming: boolean;
@@ -27,6 +35,7 @@ export interface CharacterSnapshot {
   scale: CharacterScale;
   panelSide: PanelSide;
   dancing: boolean;
+  temperament: CharacterTemperament;
 }
 
 export type EventImportance = "ambient" | "normal" | "attention" | "critical";
@@ -37,7 +46,7 @@ export type TurnCompletion =
   | "celebrationSnake";
 
 interface EventBase {
-  protocolVersion: 2;
+  protocolVersion: 3;
   sequence: bigint;
   importance: EventImportance;
 }
@@ -97,8 +106,9 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
       "scale",
       "panelSide",
       "dancing",
+      "temperament",
     ]) ||
-    value.protocolVersion !== 2 ||
+    value.protocolVersion !== 3 ||
     !isDecimalId(value.revision) ||
     !isOneOf(value.mode, MODES) ||
     typeof value.isStreaming !== "boolean" ||
@@ -112,9 +122,13 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
   ) {
     return null;
   }
+  const temperament = parseTemperament(value.temperament);
+  if (temperament === null) {
+    return null;
+  }
 
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision: BigInt(value.revision),
     mode: value.mode,
     isStreaming: value.isStreaming,
@@ -125,13 +139,14 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     scale: value.scale,
     panelSide: value.panelSide,
     dancing: value.dancing,
+    temperament,
   };
 }
 
 export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   if (
     !isRecord(value) ||
-    value.protocolVersion !== 2 ||
+    value.protocolVersion !== 3 ||
     !isDecimalId(value.sequence) ||
     !isOneOf(value.importance, IMPORTANCES)
   ) {
@@ -139,7 +154,7 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   }
 
   const base = {
-    protocolVersion: 2 as const,
+    protocolVersion: 3 as const,
     sequence: BigInt(value.sequence),
     importance: value.importance,
   };
@@ -189,6 +204,32 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
     default:
       return null;
   }
+}
+
+function parseTemperament(value: unknown): CharacterTemperament | null {
+  if (
+    !hasExactKeys(value, [
+      "vitality",
+      "curiosity",
+      "sociability",
+      "expressiveness",
+      "seed",
+    ]) ||
+    !isNormalizedCoordinate(value.vitality) ||
+    !isNormalizedCoordinate(value.curiosity) ||
+    !isNormalizedCoordinate(value.sociability) ||
+    !isNormalizedCoordinate(value.expressiveness) ||
+    !isDecimalId(value.seed)
+  ) {
+    return null;
+  }
+  return {
+    vitality: value.vitality,
+    curiosity: value.curiosity,
+    sociability: value.sociability,
+    expressiveness: value.expressiveness,
+    seed: BigInt(value.seed),
+  };
 }
 
 export function parsePointer(value: unknown): NormalizedPointer | null | undefined {

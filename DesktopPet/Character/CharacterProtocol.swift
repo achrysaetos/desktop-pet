@@ -2,8 +2,53 @@ import CoreFoundation
 import Foundation
 
 enum CharacterProtocol {
-    static let version = 2
+    static let version = 3
     static let handlerName = "desktopPetCharacter"
+}
+
+private struct CharacterWireTemperament: Codable {
+    let value: CharacterTemperament
+
+    init(_ value: CharacterTemperament) {
+        self.value = value
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case vitality
+        case curiosity
+        case sociability
+        case expressiveness
+        case seed
+    }
+
+    init(from decoder: any Decoder) throws {
+        try requireExactKeys(CodingKeys.allCases.map(\.rawValue), from: decoder)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let temperament = CharacterTemperament(
+            vitality: try container.decode(Double.self, forKey: .vitality),
+            curiosity: try container.decode(Double.self, forKey: .curiosity),
+            sociability: try container.decode(Double.self, forKey: .sociability),
+            expressiveness: try container.decode(Double.self, forKey: .expressiveness),
+            seed: try container.decode(CanonicalUInt64.self, forKey: .seed).value
+        )
+        guard temperament.isValid else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .vitality,
+                in: container,
+                debugDescription: "Temperament traits must be finite and normalized."
+            )
+        }
+        value = temperament
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(value.vitality, forKey: .vitality)
+        try container.encode(value.curiosity, forKey: .curiosity)
+        try container.encode(value.sociability, forKey: .sociability)
+        try container.encode(value.expressiveness, forKey: .expressiveness)
+        try container.encode(CanonicalUInt64(value.seed), forKey: .seed)
+    }
 }
 
 struct CanonicalUInt64: Codable, Equatable, Sendable {
@@ -107,6 +152,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
     let scale: CharacterScale
     let panelSide: CharacterPanelSide?
     let dancing: Bool
+    let temperament: CharacterTemperament
 
     init(
         revision: UInt64,
@@ -118,7 +164,8 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         avatar: CharacterAvatar,
         scale: CharacterScale,
         panelSide: CharacterPanelSide?,
-        dancing: Bool = false
+        dancing: Bool = false,
+        temperament: CharacterTemperament
     ) {
         protocolVersion = CharacterProtocol.version
         self.revision = revision
@@ -131,6 +178,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         self.scale = scale
         self.panelSide = panelSide
         self.dancing = dancing
+        self.temperament = temperament
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -145,6 +193,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         case scale
         case panelSide
         case dancing
+        case temperament
     }
 
     init(from decoder: any Decoder) throws {
@@ -169,6 +218,10 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         scale = try container.decode(CharacterScale.self, forKey: .scale)
         panelSide = try container.decodeIfPresent(CharacterPanelSide.self, forKey: .panelSide)
         dancing = try container.decode(Bool.self, forKey: .dancing)
+        temperament = try container.decode(
+            CharacterWireTemperament.self,
+            forKey: .temperament
+        ).value
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -184,6 +237,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         try container.encode(scale, forKey: .scale)
         try container.encode(panelSide, forKey: .panelSide)
         try container.encode(dancing, forKey: .dancing)
+        try container.encode(CharacterWireTemperament(temperament), forKey: .temperament)
     }
 
     var propertyList: [String: Any] {
@@ -199,6 +253,13 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
             "scale": scale.rawValue,
             "panelSide": panelSide?.rawValue ?? NSNull(),
             "dancing": dancing,
+            "temperament": [
+                "vitality": temperament.vitality,
+                "curiosity": temperament.curiosity,
+                "sociability": temperament.sociability,
+                "expressiveness": temperament.expressiveness,
+                "seed": String(temperament.seed),
+            ],
         ]
     }
 }

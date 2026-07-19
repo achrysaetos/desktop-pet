@@ -165,7 +165,8 @@ final class CharacterCoordinator: NSObject {
             avatar: preferences.avatar,
             scale: preferences.scale,
             panelSide: panelSide,
-            dancing: dancing
+            dancing: dancing,
+            temperament: preferences.temperament
         )
     }
 

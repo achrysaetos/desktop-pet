@@ -68,6 +68,29 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
     }
 
+    func testNewRuntimeReplaysLatestTemperamentWithoutHistoricalEvent() {
+        var queue = CharacterCommandQueue()
+        let first = snapshot(revision: 20, temperament: temperament(seed: 7))
+        let latest = snapshot(revision: 21, temperament: temperament(seed: 11))
+        queue.replaceSnapshot(first)
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(first, initial: true))
+        queue.commandCompleted(succeeded: true)
+        queue.enqueue(event(sequence: 22))
+        XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 22)))
+        queue.commandCompleted(succeeded: true)
+        queue.replaceSnapshot(latest)
+        XCTAssertEqual(queue.nextCommand(), .snapshot(latest, initial: false))
+        queue.commandCompleted(succeeded: true)
+
+        queue.rendererBecameUnavailable()
+        queue.rendererBecameReady()
+
+        XCTAssertEqual(queue.nextCommand(), .snapshot(latest, initial: true))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertNil(queue.nextCommand())
+    }
+
     func testEventsLeadPointersButCannotStarveThem() throws {
         var queue = CharacterCommandQueue()
         let current = snapshot(revision: 12)
@@ -145,8 +168,12 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertNil(queue.nextCommand())
     }
 
-    private func snapshot(revision: UInt64) -> CharacterSnapshot {
-        CharacterSnapshot(
+    private func snapshot(
+        revision: UInt64,
+        temperament: CharacterTemperament? = nil
+    ) -> CharacterSnapshot {
+        let temperament = temperament ?? self.temperament(seed: 7)
+        return CharacterSnapshot(
             revision: revision,
             mode: .ready,
             isStreaming: false,
@@ -155,7 +182,8 @@ final class CharacterCommandQueueTests: XCTestCase {
             renderPolicy: .active,
             avatar: .female,
             scale: .medium,
-            panelSide: nil
+            panelSide: nil,
+            temperament: temperament
         )
     }
 
@@ -168,6 +196,16 @@ final class CharacterCommandQueueTests: XCTestCase {
             sequence: sequence,
             importance: importance,
             kind: kind
+        )
+    }
+
+    private func temperament(seed: UInt64) -> CharacterTemperament {
+        CharacterTemperament(
+            vitality: 0.41,
+            curiosity: 0.47,
+            sociability: 0.53,
+            expressiveness: 0.59,
+            seed: seed
         )
     }
 }

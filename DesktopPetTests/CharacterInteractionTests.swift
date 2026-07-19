@@ -192,7 +192,8 @@ final class CharacterInteractionTests: XCTestCase {
                 avatar: .male,
                 scale: .large,
                 panelSide: .left,
-                dancing: true
+                dancing: true,
+                temperament: preferences.temperament
             )
         )
 

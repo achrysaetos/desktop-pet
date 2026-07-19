@@ -14,6 +14,14 @@ import {
   type BehaviorMotionPort,
 } from "./vrmBehaviorApplicator";
 
+const temperament = {
+  vitality: 0.41,
+  curiosity: 0.47,
+  sociability: 0.53,
+  expressiveness: 0.59,
+  seed: 7n,
+} as const;
+
 describe("BehaviorDirector", () => {
   it.each([
     ["offline", false, "subdued", "ambient", "standing_idle", false, 1],
@@ -442,7 +450,7 @@ function makeSnapshot(
   overrides: Partial<CharacterSnapshot> = {},
 ): CharacterSnapshot {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
     mode: "ready",
     isStreaming: false,
@@ -453,6 +461,7 @@ function makeSnapshot(
     scale: "medium",
     panelSide: null,
     dancing: false,
+    temperament,
     ...overrides,
   };
 }
@@ -462,7 +471,7 @@ function makeEvent(
   importance: CharacterEvent["importance"],
   kind: "turnInterrupted" | "turnFailed" | "requestArrived",
 ): CharacterEvent {
-  return { protocolVersion: 2, sequence, importance, kind };
+  return { protocolVersion: 3, sequence, importance, kind };
 }
 
 function makeCompletion(
@@ -470,7 +479,7 @@ function makeCompletion(
   completion: "external" | "standard" | "celebrationArms" | "celebrationSnake",
 ): CharacterEvent {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
     importance: "normal",
     kind: "turnCompleted",
@@ -483,7 +492,7 @@ function makeCelebration(
   dance: "arms" | "snake",
 ): CharacterEvent {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
     importance: "normal",
     kind: "explicitCelebration",
