@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { PhysiologyFrame } from "./ambientScheduler";
+import { AttentionController } from "./attentionController";
+import { BEHAVIOR_DEFINITIONS } from "./behaviorDefinitions";
 import {
   BehaviorDirector,
-  type BehaviorReaction,
+  type BehaviorClock,
   type BehaviorSink,
 } from "./behaviorDirector";
 import type {
@@ -180,32 +182,56 @@ describe("ProductionCharacterRuntime", () => {
 
   it("cancels a one-shot invalidated by an avatar snapshot so later events can run", async () => {
     const reactions: Array<{
-      reaction: BehaviorReaction;
-      completion: () => void;
+      request: { motion: string; generation: number };
+      completion: (result: "finished" | "unavailable") => void;
     }> = [];
     const completed: bigint[] = [];
-    const cancelReaction = vi.fn();
+    const cancelFullBody = vi.fn();
+    const clock: BehaviorClock & { now: number } = {
+      now: 0,
+      nowMilliseconds() { return this.now; },
+    };
     const sink: BehaviorSink = {
-      applyPersistent: vi.fn(),
-      applyProcedural: vi.fn(),
-      cancelReaction,
-      playReaction: (reaction, _generation, completion) => {
-        reactions.push({ reaction, completion });
+      applyPresentation: vi.fn(),
+      applyPhysiology: vi.fn(),
+      cancelFullBody,
+      playFullBody: (request, completion) => {
+        reactions.push({ request, completion });
       },
     };
-    const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
+    const acknowledge = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "acknowledge")!;
+    const recover = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "recover")!;
+    const director = new BehaviorDirector(
+      sink,
+      new AttentionController(),
+      {
+        clock,
+        random: { reseed: vi.fn(), next: () => 0 },
+        definitions: [
+          BEHAVIOR_DEFINITIONS.find(({ id }) => id === "quietPresence")!,
+          { ...acknowledge, motions: ["nod"] },
+          { ...recover, motions: ["head_shake"] },
+        ],
+        isMotionAvailable: () => true,
+      },
+      (sequence) => completed.push(sequence),
+    );
     const harness = createHarness({ runtimeDirector: director });
     await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
     expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+    clock.now += 350;
+    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
 
     await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
-    expect(cancelReaction).toHaveBeenCalledOnce();
+    expect(cancelFullBody).toHaveBeenCalledOnce();
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
-    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual(["nod", "head_shake"]);
+    clock.now += 350;
+    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
+    expect(reactions.map(({ request }) => request.motion)).toEqual(["nod", "head_shake"]);
 
-    reactions[0]?.completion();
+    reactions[0]?.completion("finished");
     expect(completed).toEqual([]);
-    reactions[1]?.completion();
+    reactions[1]?.completion("finished");
     expect(completed).toEqual([2n]);
   });
 
