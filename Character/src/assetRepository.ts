@@ -1,10 +1,10 @@
 import { Object3D } from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { type VRM, VRMLoaderPlugin } from "@pixiv/three-vrm";
+import type { VRM } from "@pixiv/three-vrm";
 import {
   VRMAnimation,
-  VRMAnimationLoaderPlugin,
 } from "@pixiv/three-vrm-animation";
+
+import { createCharacterGltfLoader } from "./characterAssetLoader.mjs";
 
 import {
   avatarDefinition,
@@ -51,10 +51,7 @@ export function runtimeAssetBaseUrl(
 }
 
 export function createAssetLoader(): AssetLoader {
-  const loader = new GLTFLoader();
-  loader.register((parser) => new VRMLoaderPlugin(parser));
-  loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
-  return loader;
+  return createCharacterGltfLoader();
 }
 
 export class AssetRepository implements MotionAssetLoading {

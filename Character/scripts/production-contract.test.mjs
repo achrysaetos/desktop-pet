@@ -53,6 +53,10 @@ describe("production character build contract", () => {
     expect(packageJson.scripts.build).toBe("npm run typecheck && vite build");
     expect(packageJson.scripts["build:production"]).toContain("--configLoader native");
     expect(packageJson.scripts["verify:production"]).toContain("verify-production-build.mjs");
+    expect(packageJson.scripts["validate:motions"]).toBe(
+      "node scripts/validate-motion-assets.mjs",
+    );
+    expect(packageJson.scripts["check:production"]).toContain("validate:motions");
 
     const config = await readFile(new URL("vite.production.config.ts", root), "utf8");
     expect(config).toContain('base: "./"');
