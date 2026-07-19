@@ -93,7 +93,8 @@ protocol CharacterInteractionOverlayDelegate: AnyObject {
     )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAt point: NSPoint?,
+        directInteraction: Bool
     )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
@@ -144,7 +145,11 @@ final class CharacterInteractionOverlay: NSView {
 
     override func mouseDown(with event: NSEvent) {
         interaction.begin(at: screenPoint(for: event))
-        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        delegate?.characterInteractionOverlay(
+            self,
+            didHoverAt: normalizedPoint(for: event),
+            directInteraction: true
+        )
         delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: true)
     }
 
@@ -167,12 +172,20 @@ final class CharacterInteractionOverlay: NSView {
     override func mouseMoved(with event: NSEvent) {
         let time = ProcessInfo.processInfo.systemUptime
         guard interaction.shouldForwardHover(at: time) else { return }
-        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        delegate?.characterInteractionOverlay(
+            self,
+            didHoverAt: normalizedPoint(for: event),
+            directInteraction: false
+        )
     }
 
     override func mouseExited(with event: NSEvent) {
         interaction.resetHoverThrottle()
-        delegate?.characterInteractionOverlay(self, didHoverAt: nil)
+        delegate?.characterInteractionOverlay(
+            self,
+            didHoverAt: nil,
+            directInteraction: false
+        )
     }
 
     override func accessibilityPerformPress() -> Bool {

@@ -19,7 +19,7 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertFalse(queue.isUsable)
         queue.commandCompleted(succeeded: true)
         XCTAssertTrue(queue.isUsable)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
         queue.commandCompleted(succeeded: true)
         XCTAssertNil(queue.nextCommand())
     }
@@ -43,7 +43,7 @@ final class CharacterCommandQueueTests: XCTestCase {
         queue.commandCompleted(succeeded: true)
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 5)))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
         queue.commandCompleted(succeeded: true)
         XCTAssertNil(queue.nextCommand())
     }
@@ -57,7 +57,7 @@ final class CharacterCommandQueueTests: XCTestCase {
         queue.rendererBecameReady()
         XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
         queue.commandCompleted(succeeded: true)
 
         queue.rendererBecameUnavailable()
@@ -65,7 +65,7 @@ final class CharacterCommandQueueTests: XCTestCase {
 
         XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
     }
 
     func testNewRuntimeReplaysLatestTemperamentWithoutHistoricalEvent() {
@@ -105,9 +105,43 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 20)))
         queue.enqueue(event(sequence: 21))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
         queue.commandCompleted(succeeded: true)
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 21)))
+    }
+
+    func testDirectInteractionIsConsumedOnceAndNeverReplayedToANewRuntime() throws {
+        var queue = CharacterCommandQueue()
+        let current = snapshot(revision: 13)
+        let pointer = try XCTUnwrap(CharacterPointer(x: 0.05, y: 0.9))
+        queue.replaceSnapshot(current)
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+
+        queue.replacePointer(pointer, directInteraction: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: true))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertNil(queue.nextCommand())
+
+        queue.rendererBecameUnavailable()
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
+    }
+
+    func testPreReadyDirectInteractionRetainsPositionWithoutReplayingPress() throws {
+        var queue = CharacterCommandQueue()
+        let current = snapshot(revision: 14)
+        let pointer = try XCTUnwrap(CharacterPointer(x: 0.8, y: 0.2))
+        queue.replaceSnapshot(current)
+        queue.replacePointer(pointer, directInteraction: true)
+
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
+        queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
     }
 
     func testNewerSnapshotDiscardsEventBoundToSupersededSnapshot() {

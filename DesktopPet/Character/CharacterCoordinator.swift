@@ -674,11 +674,13 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAt point: NSPoint?,
+        directInteraction: Bool
     ) {
         applyRenderLifecycle(.pointerPresenceChanged(point != nil))
         webViewHost?.replacePointer(
-            point.flatMap { CharacterPointer(x: $0.x, y: $0.y) }
+            point.flatMap { CharacterPointer(x: $0.x, y: $0.y) },
+            directInteraction: directInteraction
         )
     }
 

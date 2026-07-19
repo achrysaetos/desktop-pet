@@ -4,6 +4,7 @@ import {
   parseCharacterEvent,
   parseCharacterSnapshot,
   parsePointer,
+  parsePointerObservation,
 } from "./protocol";
 
 const snapshot = {
@@ -219,6 +220,33 @@ describe("character protocol", () => {
     expect(parsePointer(null)).toBeNull();
     expect(parsePointer({ x: 0, y: 1 })).toEqual({ x: 0, y: 1 });
     expect(parsePointer({ x: 0.25, y: 0.75 })).toEqual({ x: 0.25, y: 0.75 });
+  });
+
+  it("accepts an exact direct-interaction pointer envelope with legacy compatibility", () => {
+    expect(parsePointerObservation(null)).toEqual({
+      pointer: null,
+      directInteraction: false,
+    });
+    expect(parsePointerObservation({ x: 0.25, y: 0.75 })).toEqual({
+      pointer: { x: 0.25, y: 0.75 },
+      directInteraction: false,
+    });
+    expect(parsePointerObservation({
+      x: 0.05,
+      y: 0.9,
+      directInteraction: true,
+    })).toEqual({
+      pointer: { x: 0.05, y: 0.9 },
+      directInteraction: true,
+    });
+  });
+
+  it.each([
+    { x: 0.5, y: 0.5, directInteraction: "true" },
+    { x: 0.5, y: 0.5, directInteraction: true, task: "secret" },
+    { x: Number.NaN, y: 0.5, directInteraction: true },
+  ])("rejects a malformed direct-interaction pointer envelope", (value) => {
+    expect(parsePointerObservation(value)).toBeUndefined();
   });
 
   it.each([

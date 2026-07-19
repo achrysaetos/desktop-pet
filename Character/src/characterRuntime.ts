@@ -13,7 +13,7 @@ import type { CharacterAvatar, CharacterScale } from "./protocol";
 import {
   parseCharacterEvent,
   parseCharacterSnapshot,
-  parsePointer,
+  parsePointerObservation,
   type CharacterEvent,
   type CharacterSnapshot,
   type NormalizedPointer,
@@ -24,7 +24,10 @@ export interface RuntimeDirector {
   setSnapshot(snapshot: CharacterSnapshot): boolean;
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
   dispatchEvent(event: CharacterEvent): boolean;
-  setPointer(pointer: NormalizedPointer | null): void;
+  setPointer(
+    pointer: NormalizedPointer | null,
+    directInteraction?: boolean,
+  ): void;
   suspend(nowMilliseconds: number): void;
   resume(nowMilliseconds: number): void;
   tick(delta: number, physiology: PhysiologyFrame): void;
@@ -214,7 +217,7 @@ export class ProductionCharacterRuntime {
       return false;
     }
     this.hydrated = true;
-    this.options.director.setPointer(this.latestPointer);
+    this.options.director.setPointer(this.latestPointer, false);
     const pending = this.pendingEvent;
     this.pendingEvent = null;
     if (pending !== null) {
@@ -247,12 +250,15 @@ export class ProductionCharacterRuntime {
     if (this.disposed) {
       return false;
     }
-    const pointer = parsePointer(value);
-    if (pointer === undefined) {
+    const observation = parsePointerObservation(value);
+    if (observation === undefined) {
       return false;
     }
-    this.latestPointer = pointer;
-    this.options.director.setPointer(pointer);
+    this.latestPointer = observation.pointer;
+    this.options.director.setPointer(
+      observation.pointer,
+      observation.directInteraction,
+    );
     this.loop.noteActivity();
     return true;
   }

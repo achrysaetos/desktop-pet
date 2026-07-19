@@ -61,6 +61,11 @@ export interface NormalizedPointer {
   y: number;
 }
 
+export interface PointerObservation {
+  pointer: NormalizedPointer | null;
+  directInteraction: boolean;
+}
+
 const MODES: readonly CharacterMode[] = [
   "offline",
   "connecting",
@@ -244,6 +249,29 @@ export function parsePointer(value: unknown): NormalizedPointer | null | undefin
     return undefined;
   }
   return { x: value.x, y: value.y };
+}
+
+export function parsePointerObservation(
+  value: unknown,
+): PointerObservation | undefined {
+  if (value === null) {
+    return { pointer: null, directInteraction: false };
+  }
+  const isLegacy = hasExactKeys(value, ["x", "y"]);
+  const isEnvelope = hasExactKeys(value, ["x", "y", "directInteraction"]);
+  const directInteraction = isEnvelope ? value.directInteraction : false;
+  if (
+    (!isLegacy && !isEnvelope) ||
+    !isNormalizedCoordinate(value.x) ||
+    !isNormalizedCoordinate(value.y) ||
+    typeof directInteraction !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    pointer: { x: value.x, y: value.y },
+    directInteraction,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -431,7 +431,13 @@ struct CharacterPointer: Codable, Equatable, Sendable {
         self = value
     }
 
-    var propertyList: [String: Any] { ["x": x, "y": y] }
+    func propertyList(directInteraction: Bool = false) -> [String: Any] {
+        [
+            "x": x,
+            "y": y,
+            "directInteraction": directInteraction,
+        ]
+    }
 }
 
 enum CharacterLoadFailureCategory: String, CaseIterable, Equatable, Sendable {

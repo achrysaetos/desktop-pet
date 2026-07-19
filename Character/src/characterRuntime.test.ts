@@ -42,6 +42,27 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.playback.switchAvatar).toHaveBeenCalledWith("male");
   });
 
+  it("forwards a direct-interaction edge once and replays only its pointer position", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+
+    expect(harness.runtime.setPointer({
+      x: 0.05,
+      y: 0.9,
+      directInteraction: true,
+    })).toBe(true);
+    expect(harness.director.pointerObservations.at(-1)).toEqual({
+      pointer: { x: 0.05, y: 0.9 },
+      directInteraction: true,
+    });
+
+    await harness.runtime.setSnapshot(rawSnapshot("2"));
+    expect(harness.director.pointerObservations.at(-1)).toEqual({
+      pointer: { x: 0.05, y: 0.9 },
+      directInteraction: false,
+    });
+  });
+
   it("reconciles a stale successful avatar switch back to the latest authoritative snapshot", async () => {
     const maleSwitch = deferred<void>();
     const controlled = createControlledPlayback(async (avatar) => {
@@ -429,6 +450,10 @@ class FakeDirector implements RuntimeDirector {
   public replays: CharacterSnapshot[] = [];
   public events: CharacterEvent[] = [];
   public pointers: Array<NormalizedPointer | null> = [];
+  public pointerObservations: Array<{
+    pointer: NormalizedPointer | null;
+    directInteraction: boolean;
+  }> = [];
   public dispose = vi.fn();
   public resume = vi.fn();
   public suspend = vi.fn();
@@ -453,8 +478,12 @@ class FakeDirector implements RuntimeDirector {
     return true;
   }
 
-  public setPointer(pointer: NormalizedPointer | null): void {
+  public setPointer(
+    pointer: NormalizedPointer | null,
+    directInteraction = false,
+  ): void {
     this.pointers.push(pointer);
+    this.pointerObservations.push({ pointer, directInteraction });
   }
 
   public tick(_delta: number, _physiology: PhysiologyFrame): void {}

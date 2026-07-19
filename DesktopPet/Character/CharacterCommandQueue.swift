@@ -2,7 +2,7 @@ import Foundation
 
 enum CharacterBridgeCommand: Equatable, Sendable {
     case snapshot(CharacterSnapshot, initial: Bool)
-    case pointer(CharacterPointer?)
+    case pointer(CharacterPointer?, directInteraction: Bool)
     case event(CharacterEvent)
 }
 
@@ -17,6 +17,7 @@ struct CharacterCommandQueue: Sendable {
     private var hasLatestPointer = false
     private var snapshotPending = false
     private var pointerPending = false
+    private var directInteractionPending = false
     private var pendingEvent: PendingEvent?
     private var inFlight: CharacterBridgeCommand?
     private var rendererIsReady = false
@@ -37,11 +38,17 @@ struct CharacterCommandQueue: Sendable {
         }
     }
 
-    mutating func replacePointer(_ pointer: CharacterPointer?) {
+    mutating func replacePointer(
+        _ pointer: CharacterPointer?,
+        directInteraction: Bool = false
+    ) {
         guard !isDisposed else { return }
         latestPointer = pointer
         hasLatestPointer = true
         pointerPending = true
+        if rendererIsReady, pointer != nil, directInteraction {
+            directInteractionPending = true
+        }
     }
 
     mutating func enqueue(_ event: CharacterEvent) {
@@ -65,6 +72,7 @@ struct CharacterCommandQueue: Sendable {
         pendingEvent = nil
         snapshotPending = latestSnapshot != nil
         pointerPending = hasLatestPointer
+        directInteractionPending = false
         eventDispatchedSincePointer = false
     }
 
@@ -74,6 +82,7 @@ struct CharacterCommandQueue: Sendable {
         isUsable = false
         needsInitialSnapshot = true
         snapshotPending = false
+        directInteractionPending = false
         pendingEvent = nil
         inFlight = nil
         eventDispatchedSincePointer = false
@@ -97,7 +106,11 @@ struct CharacterCommandQueue: Sendable {
         } else if isUsable, pointerPending {
             pointerPending = false
             eventDispatchedSincePointer = false
-            command = .pointer(latestPointer)
+            command = .pointer(
+                latestPointer,
+                directInteraction: directInteractionPending
+            )
+            directInteractionPending = false
         } else if isUsable, let pendingEvent {
             self.pendingEvent = nil
             eventDispatchedSincePointer = true
@@ -130,6 +143,7 @@ struct CharacterCommandQueue: Sendable {
         rendererIsReady = false
         snapshotPending = false
         pointerPending = false
+        directInteractionPending = false
         pendingEvent = nil
         inFlight = nil
         latestSnapshot = nil

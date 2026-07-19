@@ -293,12 +293,15 @@ export class BehaviorDirector {
     return true;
   }
 
-  public setPointer(pointer: NormalizedPointer | null): void {
+  public setPointer(
+    pointer: NormalizedPointer | null,
+    directInteraction = false,
+  ): void {
     if (this.disposed || this.suspended || this.snapshot === null) {
       return;
     }
     const now = this.now();
-    this.attention.observePointer(pointer, now);
+    this.attention.observePointer(pointer, now, directInteraction);
     if (pointer === null || this.active !== null || this.snapshot.reducedMotion) {
       return;
     }

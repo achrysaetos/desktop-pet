@@ -63,7 +63,7 @@ final class CharacterWebViewHostTests: XCTestCase {
             timeoutMilliseconds: 1_234
         )
         let pointerInvocation = CharacterBridgeInvocation.command(
-            .pointer(pointer),
+            .pointer(pointer, directInteraction: true),
             timeoutMilliseconds: 1_234
         )
 
@@ -88,6 +88,10 @@ final class CharacterWebViewHostTests: XCTestCase {
         )
         XCTAssertFalse(
             eventInvocation.body.contains("998877")
+        )
+        XCTAssertEqual(
+            pointerInvocation.arguments["pointer"] as? NSDictionary,
+            ["x": 0.2, "y": 0.8, "directInteraction": true] as NSDictionary
         )
         XCTAssertEqual(
             CharacterBridgeInvocation.dispose.body,

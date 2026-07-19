@@ -140,6 +140,7 @@ final class CharacterInteractionTests: XCTestCase {
 
         XCTAssertEqual(delegate.directInteractionChanges, [true])
         XCTAssertEqual(delegate.hoverPoints, [NSPoint(x: 0.25, y: 0.25)])
+        XCTAssertEqual(delegate.pointerDirectInteractionFlags, [true])
     }
 
     func testPointerNormalizationUsesRendererTopOriginAndClamps() {
@@ -309,6 +310,7 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
     private(set) var toggleCount = 0
     private(set) var requestOpenCount = 0
     private(set) var hoverPoints: [NSPoint?] = []
+    private(set) var pointerDirectInteractionFlags: [Bool] = []
     private(set) var directInteractionChanges: [Bool] = []
 
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
@@ -326,9 +328,11 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAt point: NSPoint?,
+        directInteraction: Bool
     ) {
         hoverPoints.append(point)
+        pointerDirectInteractionFlags.append(directInteraction)
     }
 
     func characterInteractionOverlay(
