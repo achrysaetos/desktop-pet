@@ -117,20 +117,29 @@ describe("life state", () => {
     expect(result.engagement).toBeLessThanOrEqual(0.85);
   });
 
-  it("does not raise restlessness during quiet working or suspended time", () => {
-    const working = advanceLifeState(state, {
+  it.each([
+    ["working", { mode: "working" as const }],
+    ["streaming", { isStreaming: true }],
+  ])("recovers energy without raising restlessness during quiet %s time", (_label, overrides) => {
+    const result = advanceLifeState(state, {
       elapsedSeconds: 60,
-      snapshot: { ...readySnapshot, mode: "working" },
+      snapshot: { ...readySnapshot, ...overrides },
       quiet: true,
     });
+
+    expect(result.energy).toBeGreaterThan(state.energy);
+    expect(result.restlessness).toBe(state.restlessness);
+  });
+
+  it("does not recover energy or raise restlessness during suspended time", () => {
     const suspended = advanceLifeState(state, {
       elapsedSeconds: 60,
       snapshot: { ...readySnapshot, renderPolicy: "suspended" },
       quiet: true,
     });
 
-    expect(working.restlessness).toBeLessThanOrEqual(state.restlessness);
-    expect(suspended.restlessness).toBeLessThanOrEqual(state.restlessness);
+    expect(suspended.energy).toBe(state.energy);
+    expect(suspended.restlessness).toBe(state.restlessness);
   });
 
   it("applies valid positive and negative valence effects", () => {

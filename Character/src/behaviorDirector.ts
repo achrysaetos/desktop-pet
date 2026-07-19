@@ -115,7 +115,7 @@ const MAXIMUM_SUSPENSION_MILLISECONDS = 60_000;
 const HIGH_MOTION_DEBT = 0.75;
 const DRIVE_RESTLESSNESS = 0.55;
 const DRIVE_LOW_ENERGY = 0.3;
-const WORKING_GESTURE_OPPORTUNITY_RATE = 0.1;
+const WORKING_GESTURE_OPPORTUNITY_RATE = 0.05;
 const DANCE_MOTIONS = Object.freeze(
   MOTIONS.filter(({ role, availability, premise }) =>
     role === "dance" && availability === "enabled" && premise === "none")

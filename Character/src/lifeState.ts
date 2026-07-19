@@ -47,13 +47,15 @@ export function advanceLifeState(
   const restlessness = unitValue(previous.restlessness);
   const engagement = unitValue(previous.engagement);
   const valence = valenceValue(previous.valence);
-  const quietEligible = input.quiet && isQuietEligible(input.snapshot);
+  const visibleQuiet = input.quiet && input.snapshot.renderPolicy !== "suspended";
+  const quietRestlessnessEligible = visibleQuiet &&
+    isQuietRestlessnessEligible(input.snapshot);
 
   return {
-    energy: quietEligible
+    energy: visibleQuiet
       ? unitValue(approach(energy, temperamentEnergy(input.snapshot), ENERGY_RATE, elapsedSeconds))
       : energy,
-    restlessness: quietEligible
+    restlessness: quietRestlessnessEligible
       ? unitValue(approach(restlessness, QUIET_RESTLESSNESS, RESTLESSNESS_RATE, elapsedSeconds))
       : restlessness,
     engagement: unitValue(
@@ -107,12 +109,8 @@ function engagementTarget(snapshot: CharacterSnapshot): number {
   }
 }
 
-function isQuietEligible(snapshot: CharacterSnapshot): boolean {
-  return (
-    snapshot.renderPolicy !== "suspended" &&
-    !snapshot.isStreaming &&
-    snapshot.mode !== "working"
-  );
+function isQuietRestlessnessEligible(snapshot: CharacterSnapshot): boolean {
+  return !snapshot.isStreaming && snapshot.mode !== "working";
 }
 
 function boundedElapsed(value: number): number {

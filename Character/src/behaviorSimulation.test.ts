@@ -24,19 +24,37 @@ import { SeededBehaviorRandom } from "./seededRandom";
 
 const ZERO_PHYSIOLOGY = { blinkWeight: 0, vowelWeight: 0 } as const;
 const STEP_MILLISECONDS = 250;
+const REPRESENTATIVE_PLAYBACK_MILLISECONDS = {
+  idle: 6_000,
+  gesture: 3_792,
+  dance: 15_250,
+} as const;
+const AUTHORED_WORK_PLAYBACK_MILLISECONDS: ReadonlyMap<MotionId, number> = new Map([
+  ["talking", 5_167],
+  ["v2_looking", 4_833],
+  ["v2_looking_down", 4_750],
+  ["v2_plotting", 3_292],
+  ["v2_talking", 5_167],
+  ["v2_thinking", 4_208],
+]);
 
 describe("deterministic behavior simulations", () => {
   it("meets neutral and sustained-working quiet targets without autonomous spectacle", () => {
     const neutral = simulateQuietSession({ seed: 17n, durationMilliseconds: 2 * 60 * 60_000 });
-    const working = simulateQuietSession({
+    const workingSimulation = new Simulation({
       seed: 17n,
-      durationMilliseconds: 2 * 60 * 60_000,
       snapshot: { mode: "working", isStreaming: true },
     });
+    workingSimulation.advance(2 * 60 * 60_000);
+    const working = workingSimulation.finish();
+    const secondHourGestures = workingSimulation.bodyStarts.filter(({ behavior, startedAt }) =>
+      startedAt >= 60 * 60_000 && ["think", "speakGesture"].includes(behavior)
+    );
 
     expect(neutral.quietRatio).toBeGreaterThanOrEqual(0.80);
     expect(working.quietRatio).toBeGreaterThanOrEqual(0.95);
     expect(working.selectedMotions.length).toBeGreaterThan(0);
+    expect(secondHourGestures.length).toBeGreaterThan(0);
     expect(working.selectedMotions.every((motion) =>
       ["cognitive", "speak"].includes(motionDefinition(motion).family)
     )).toBe(true);
@@ -283,7 +301,7 @@ describe("deterministic behavior simulations", () => {
     const fullHorizon = new Simulation({ seed: 131n });
     for (let index = 0; index < 300; index += 1) {
       fullHorizon.dispatch("turnFailed", "critical");
-      fullHorizon.advance(4_000);
+      fullHorizon.advance(6_000);
     }
     const fullHorizonMetrics = fullHorizon.finish();
     expect(fullHorizon.bodyStarts.length).toBeGreaterThan(256);
@@ -323,6 +341,7 @@ interface SimulationMetrics {
 
 interface PendingPlayback {
   requestedAt: number;
+  playbackMilliseconds: number;
   motion: MotionId;
   completion(result: "finished" | "unavailable"): void;
 }
@@ -468,6 +487,7 @@ class Simulation {
         this.metrics.selectedMotions.push(request.motion);
         this.pendingPlaybacks.push({
           requestedAt: this.clock.now,
+          playbackMilliseconds: simulationPlaybackMilliseconds(request.motion),
           motion: request.motion,
           completion: (result) => {
             observation.result = result;
@@ -610,7 +630,10 @@ class Simulation {
       return;
     }
     const playback = this.pendingPlaybacks[0];
-    if (playback === undefined || this.clock.now - playback.requestedAt < 750) {
+    if (
+      playback === undefined ||
+      this.clock.now - playback.requestedAt < playback.playbackMilliseconds
+    ) {
       return;
     }
     this.pendingPlaybacks.shift();
@@ -633,6 +656,11 @@ class Simulation {
       debug.motionDebt,
     );
   }
+}
+
+function simulationPlaybackMilliseconds(motion: MotionId): number {
+  return AUTHORED_WORK_PLAYBACK_MILLISECONDS.get(motion) ??
+    REPRESENTATIVE_PLAYBACK_MILLISECONDS[motionDefinition(motion).role];
 }
 
 function causeForEventKind(kind: CharacterEvent["kind"]): BehaviorCauseKind {
