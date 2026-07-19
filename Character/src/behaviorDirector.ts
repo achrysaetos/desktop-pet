@@ -80,6 +80,7 @@ interface BehaviorCause {
   persistentDance: boolean;
   explicitDance: "arms" | "snake" | null;
   lowEnergy: boolean;
+  workingGestureOpportunity: boolean;
 }
 
 interface ScoredCandidate {
@@ -114,6 +115,7 @@ const MAXIMUM_SUSPENSION_MILLISECONDS = 60_000;
 const HIGH_MOTION_DEBT = 0.75;
 const DRIVE_RESTLESSNESS = 0.55;
 const DRIVE_LOW_ENERGY = 0.3;
+const WORKING_GESTURE_OPPORTUNITY_RATE = 0.1;
 const DANCE_MOTIONS = Object.freeze(
   MOTIONS.filter(({ role, availability, premise }) =>
     role === "dance" && availability === "enabled" && premise === "none")
@@ -881,6 +883,12 @@ export class BehaviorDirector {
     if (working && autonomous && definition.id !== QUIET_ID) {
       fit -= 3;
     }
+    if (
+      cause.workingGestureOpportunity &&
+      (definition.id === "think" || definition.id === "speakGesture")
+    ) {
+      fit += 3;
+    }
     if (working && definition.id === QUIET_ID) {
       fit += 1;
     }
@@ -1080,7 +1088,14 @@ export class BehaviorDirector {
     }
     const mode = causeForMode(this.snapshot, now, true);
     if (mode.candidateIds.some((id) => id !== QUIET_ID)) {
-      return mode;
+      const working = this.snapshot.mode === "working" || this.snapshot.isStreaming;
+      if (!working) {
+        return mode;
+      }
+      if (unitRandom(this.options.random.next()) >= WORKING_GESTURE_OPPORTUNITY_RATE) {
+        return quietCause(now, "mode", true);
+      }
+      return { ...mode, workingGestureOpportunity: true };
     }
     if (this.state.restlessness >= DRIVE_RESTLESSNESS) {
       return driveCause(now, this.state.restlessness, false);
@@ -1176,6 +1191,7 @@ function causeForEvent(event: CharacterEvent, now: number): BehaviorCause {
     ambient: event.importance === "ambient",
     persistentDance: false,
     lowEnergy: false,
+    workingGestureOpportunity: false,
   };
   switch (event.kind) {
     case "requestArrived":
@@ -1273,7 +1289,7 @@ function causeForMode(
   now: number,
   ambient: boolean,
 ): BehaviorCause {
-  if (snapshot.mode === "working") {
+  if (snapshot.mode === "working" || snapshot.isStreaming) {
     const ids: BehaviorId[] = ["think"];
     if (snapshot.isStreaming) {
       ids.push("speakGesture");
@@ -1342,6 +1358,7 @@ function makeCause(
     persistentDance: false,
     explicitDance: null,
     lowEnergy: false,
+    workingGestureOpportunity: false,
   };
 }
 

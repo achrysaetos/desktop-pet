@@ -127,7 +127,9 @@ export class VrmBehaviorApplicator implements BehaviorSink {
       return;
     }
     lookAt.autoUpdate = false;
-    const target = this.physiologyAttention.point ?? this.presentation.attention.point;
+    const target = this.presentation.attention.stableDuringPerform
+      ? this.presentation.attention.point
+      : this.physiologyAttention.point ?? this.presentation.attention.point;
     if (target === null) {
       lookAt.reset();
       return;

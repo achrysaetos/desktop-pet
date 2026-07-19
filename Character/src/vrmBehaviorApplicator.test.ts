@@ -141,6 +141,38 @@ describe("VrmBehaviorApplicator", () => {
     applicator.applyTo(vrm);
     expect(expressionManager.setValue).toHaveBeenCalledWith("blink", 0.5);
   });
+
+  it("holds the captured presentation gaze while perform attention is stable", () => {
+    const applicator = new VrmBehaviorApplicator(motionPort());
+    const lookAt = { autoUpdate: true, lookAt: vi.fn(), reset: vi.fn() };
+    const vrm = {
+      scene: new Group(),
+      lookAt,
+    } as unknown as VRM;
+    applicator.applyPresentation(presentation({
+      attention: {
+        target: "pointer",
+        point: { x: 0.25, y: 0.25 },
+        stableDuringPerform: true,
+        blinkRequested: false,
+      },
+    }));
+    applicator.applyPhysiology(
+      { blinkWeight: 0, vowelWeight: 0 },
+      {
+        target: "pointer",
+        point: { x: 0.75, y: 0.75 },
+        stableDuringPerform: true,
+        blinkRequested: false,
+      },
+    );
+
+    applicator.applyTo(vrm);
+
+    const stableTarget = lookAt.lookAt.mock.calls[0]?.[0] as Vector3;
+    expect(stableTarget.x).toBeCloseTo(-0.5);
+    expect(stableTarget.y).toBeCloseTo(1.775);
+  });
 });
 
 function motionPort(overrides: Partial<BehaviorMotionPort> = {}): BehaviorMotionPort & {

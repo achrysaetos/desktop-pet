@@ -243,6 +243,53 @@ describe("BehaviorDirector", () => {
     expect(indebted.plays).toHaveLength(1);
   });
 
+  it("opens a seeded rare opportunity for think and streaming talk gestures", () => {
+    const thinking = createHarness({
+      random: new RecordingRandom([0, 0, 0, 0]),
+      definitions: only("quietPresence", "think", "speakGesture"),
+    });
+    thinking.director.setSnapshot(snapshot(1n, { mode: "working" }));
+    thinking.advance(7_000);
+    thinking.advance(300);
+
+    expect(thinking.plays).toHaveLength(1);
+    expect(thinking.director.readDebugState().activeBehavior).toBe("think");
+
+    const speaking = createHarness({
+      random: new RecordingRandom([0, 0, 0, 0]),
+      definitions: only("quietPresence", "think", "speakGesture"),
+    });
+    speaking.director.setSnapshot(snapshot(1n, {
+      mode: "working",
+      isStreaming: true,
+    }));
+    speaking.advance(7_000);
+    speaking.advance(300);
+
+    expect(speaking.plays).toHaveLength(1);
+    expect(speaking.director.readDebugState().activeBehavior).toBe("speakGesture");
+  });
+
+  it("keeps ordinary working ambient reconsiderations quiet", () => {
+    const harness = createHarness({
+      random: new RecordingRandom([0, 0, 0, 0.9]),
+      definitions: only("quietPresence", "think", "speakGesture"),
+    });
+    harness.director.setSnapshot(snapshot(1n, {
+      mode: "working",
+      isStreaming: true,
+    }));
+
+    harness.advance(7_000);
+    harness.advance(300);
+
+    expect(harness.plays).toEqual([]);
+    expect(harness.presentations.at(-1)).toMatchObject({
+      expression: "focused",
+      speaking: true,
+    });
+  });
+
   it("adds the exact performed-motion intensity contribution to motion debt once", () => {
     const harness = createHarness({
       definitions: [

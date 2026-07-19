@@ -36,6 +36,10 @@ describe("deterministic behavior simulations", () => {
 
     expect(neutral.quietRatio).toBeGreaterThanOrEqual(0.80);
     expect(working.quietRatio).toBeGreaterThanOrEqual(0.95);
+    expect(working.selectedMotions.length).toBeGreaterThan(0);
+    expect(working.selectedMotions.every((motion) =>
+      ["cognitive", "speak"].includes(motionDefinition(motion).family)
+    )).toBe(true);
     for (const simulation of [neutral, working]) {
       expect(simulation.autonomousHighIntensityActs).toBe(0);
       expect(simulation.expiredBodyActs).toBe(0);
