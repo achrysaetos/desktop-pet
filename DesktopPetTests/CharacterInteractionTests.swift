@@ -182,6 +182,7 @@ final class CharacterInteractionTests: XCTestCase {
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
                 panelSide: .left,
+                panelTarget: CharacterPointer(x: 1, y: 0.25),
                 systemReducedMotion: true,
                 renderPolicy: .suspended,
                 dancing: true
@@ -192,6 +193,7 @@ final class CharacterInteractionTests: XCTestCase {
                 avatar: .male,
                 scale: .large,
                 panelSide: .left,
+                panelTarget: CharacterPointer(x: 1, y: 0.25),
                 dancing: true
             )
         )

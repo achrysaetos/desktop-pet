@@ -104,6 +104,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
     let avatar: CharacterAvatar
     let scale: CharacterScale
     let panelSide: CharacterPanelSide?
+    let panelTarget: CharacterPointer?
     let dancing: Bool
 
     init(
@@ -116,6 +117,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         avatar: CharacterAvatar,
         scale: CharacterScale,
         panelSide: CharacterPanelSide?,
+        panelTarget: CharacterPointer? = nil,
         dancing: Bool = false
     ) {
         protocolVersion = CharacterProtocol.version
@@ -128,6 +130,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         self.avatar = avatar
         self.scale = scale
         self.panelSide = panelSide
+        self.panelTarget = panelTarget
         self.dancing = dancing
     }
 
@@ -166,6 +169,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         avatar = try container.decode(CharacterAvatar.self, forKey: .avatar)
         scale = try container.decode(CharacterScale.self, forKey: .scale)
         panelSide = try container.decodeIfPresent(CharacterPanelSide.self, forKey: .panelSide)
+        panelTarget = nil
         dancing = try container.decode(Bool.self, forKey: .dancing)
     }
 

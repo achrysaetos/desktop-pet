@@ -13,8 +13,10 @@ final class CharacterProtocolTests: XCTestCase {
             avatar: .female,
             scale: .medium,
             panelSide: .left,
+            panelTarget: CharacterPointer(x: 1, y: 0.25),
             dancing: true
         )
+        XCTAssertEqual(snapshot.panelTarget, CharacterPointer(x: 1, y: 0.25))
         let snapshotObject = try jsonObject(snapshot)
         XCTAssertEqual(
             snapshotObject,

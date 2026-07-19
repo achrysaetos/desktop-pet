@@ -101,6 +101,7 @@ final class CharacterCoordinator: NSObject {
 
     private var preferences: CharacterPreferences
     private var panelSide: CharacterPanelSide?
+    private var panelTarget: CharacterPointer?
     private var rendererStatus: CharacterWebViewHostStatus = .loading
     private var webViewHost: CharacterWebViewHost?
     private var hostRecreationFailed = false
@@ -112,6 +113,7 @@ final class CharacterCoordinator: NSObject {
     private var disposed = false
     private var renderLifecycle = CharacterRenderLifecycleState()
     private var dancing = false
+    private var defersPanelPlacementPublication = false
     private lazy var nativeFallbackView = CharacterNativeFallbackView(frame: .zero)
 
     private var isRetryAvailable: Bool {
@@ -155,6 +157,7 @@ final class CharacterCoordinator: NSObject {
     static func snapshotConfiguration(
         preferences: CharacterPreferences,
         panelSide: CharacterPanelSide?,
+        panelTarget: CharacterPointer? = nil,
         systemReducedMotion: Bool,
         renderPolicy: CharacterRenderPolicy,
         dancing: Bool
@@ -165,6 +168,7 @@ final class CharacterCoordinator: NSObject {
             avatar: preferences.avatar,
             scale: preferences.scale,
             panelSide: panelSide,
+            panelTarget: panelTarget,
             dancing: dancing
         )
     }
@@ -173,6 +177,7 @@ final class CharacterCoordinator: NSObject {
         guard !disposed else { return }
         disposed = true
         settingsModel.delegate = nil
+        petPanelController.placementDelegate = nil
         cancellables.removeAll()
         stateAdapter?.dispose()
         stateAdapter = nil
@@ -218,6 +223,7 @@ final class CharacterCoordinator: NSObject {
             presentation: session.presentationState,
             configuration: currentSnapshotConfiguration()
         )
+        petPanelController.placementDelegate = self
 
         configureStatusItem()
         observeState()
@@ -241,15 +247,15 @@ final class CharacterCoordinator: NSObject {
                 let hasAttention = !presentation.pendingAttentionRequests.isEmpty
                 if hasAttention {
                     self.conversationController?.collapse()
+                    self.defersPanelPlacementPublication = true
                     self.positionPetPanel(publishConfiguration: false)
+                    self.petPanelController.presentForPendingRequest()
+                    self.defersPanelPlacementPublication = false
                 }
                 self.stateAdapter.update(
                     presentation: presentation,
                     configuration: self.currentSnapshotConfiguration()
                 )
-                if hasAttention {
-                    self.petPanelController.presentForPendingRequest()
-                }
             }
             .store(in: &cancellables)
 
@@ -361,6 +367,7 @@ final class CharacterCoordinator: NSObject {
         return Self.snapshotConfiguration(
             preferences: preferences,
             panelSide: panelSide,
+            panelTarget: panelTarget,
             systemReducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             renderPolicy: renderPolicy,
             dancing: dancing
@@ -638,6 +645,26 @@ final class CharacterCoordinator: NSObject {
 
     @objc private func quit(_ sender: Any?) {
         NSApplication.shared.terminate(nil)
+    }
+}
+
+extension CharacterCoordinator: PetPanelPlacementDelegate {
+    func petPanelController(
+        _ controller: PetPanelController,
+        didUpdateVisibleFrame frame: NSRect?
+    ) {
+        guard controller === petPanelController, !disposed else { return }
+        let target = frame.flatMap {
+            CharacterPlacement.panelTarget(
+                characterFrame: characterPanel.frame,
+                panelFrame: $0
+            )
+        }
+        guard target != panelTarget else { return }
+        panelTarget = target
+        if !defersPanelPlacementPublication {
+            publishCurrentConfiguration()
+        }
     }
 }
 

@@ -128,6 +128,42 @@ final class CharacterStateAdapterTests: XCTestCase {
         XCTAssertTrue(adapter.snapshot?.dancing == true)
     }
 
+    func testNewRequestPublishesPanelTargetSnapshotBeforeRequestArrived() throws {
+        let scheduler = ManualCharacterDebounceScheduler()
+        var callbacks: [String] = []
+        let adapter = CharacterStateAdapter(
+            scheduler: scheduler,
+            onSnapshot: { snapshot in
+                let target = snapshot.panelTarget
+                callbacks.append("snapshot:\(target?.x ?? -1),\(target?.y ?? -1)")
+            },
+            onEvent: { event in
+                callbacks.append("event:\(event.kind)")
+            }
+        )
+        adapter.hydrate(presentation: state(), configuration: .default)
+        callbacks.removeAll()
+        let target = try XCTUnwrap(CharacterPointer(x: 1, y: 0.25))
+
+        adapter.update(
+            presentation: state(
+                health: .needsApproval,
+                requests: [PetPresentationRequest(id: .integer(1), kind: .fileApproval)]
+            ),
+            configuration: CharacterSnapshotConfiguration(
+                reducedMotion: false,
+                renderPolicy: .active,
+                avatar: .female,
+                scale: .medium,
+                panelSide: nil,
+                panelTarget: target
+            )
+        )
+
+        XCTAssertEqual(callbacks, ["snapshot:1.0,0.25", "event:requestArrived"])
+        XCTAssertEqual(adapter.snapshot?.panelTarget, target)
+    }
+
     func testTerminalKindsAndTaskReplacementAreDeduplicated() {
         let scheduler = ManualCharacterDebounceScheduler()
         var events: [CharacterEvent] = []

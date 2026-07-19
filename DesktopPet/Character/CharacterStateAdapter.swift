@@ -6,6 +6,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
     var avatar: CharacterAvatar
     var scale: CharacterScale
     var panelSide: CharacterPanelSide?
+    var panelTarget: CharacterPointer?
     var dancing: Bool
 
     init(
@@ -14,6 +15,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         avatar: CharacterAvatar,
         scale: CharacterScale,
         panelSide: CharacterPanelSide?,
+        panelTarget: CharacterPointer? = nil,
         dancing: Bool = false
     ) {
         self.reducedMotion = reducedMotion
@@ -21,6 +23,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         self.avatar = avatar
         self.scale = scale
         self.panelSide = panelSide
+        self.panelTarget = panelTarget
         self.dancing = dancing
     }
 
@@ -30,6 +33,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         avatar: .female,
         scale: .medium,
         panelSide: nil,
+        panelTarget: nil,
         dancing: false
     )
 }
@@ -86,6 +90,7 @@ final class CharacterStateAdapter {
         let avatar: CharacterAvatar
         let scale: CharacterScale
         let panelSide: CharacterPanelSide?
+        let panelTarget: CharacterPointer?
         let dancing: Bool
     }
 
@@ -341,6 +346,7 @@ final class CharacterStateAdapter {
             avatar: latestConfiguration.avatar,
             scale: latestConfiguration.scale,
             panelSide: latestConfiguration.panelSide,
+            panelTarget: latestConfiguration.panelTarget,
             dancing: latestConfiguration.dancing
         )
         if snapshotContent != nil, snapshotContent != content {
@@ -358,6 +364,7 @@ final class CharacterStateAdapter {
             avatar: content.avatar,
             scale: content.scale,
             panelSide: content.panelSide,
+            panelTarget: content.panelTarget,
             dancing: content.dancing
         )
         self.snapshot = snapshot

@@ -5,6 +5,62 @@ import XCTest
 
 @MainActor
 final class PetPanelLayoutTests: XCTestCase {
+    func testPlacementDelegateReportsFinalVisibleFrameAfterEveryRefit() throws {
+        let controller = PetPanelController(
+            session: makePanelSession(),
+            characterSettings: CharacterSettingsModel()
+        )
+        let delegate = PetPanelPlacementDelegateSpy()
+        controller.placementDelegate = delegate
+        let characterFrame = NSRect(x: 100, y: 300, width: 220, height: 352)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 800, height: 700)
+
+        controller.setAnchor(characterFrame: characterFrame, visibleFrame: visibleFrame)
+        controller.open(activate: false)
+        let visiblePlacement = try XCTUnwrap(delegate.frames.last ?? nil)
+        XCTAssertEqual(visiblePlacement, controller.panel.frame)
+
+        let reportCount = delegate.frames.count
+        controller.setAnchor(characterFrame: characterFrame, visibleFrame: visibleFrame)
+
+        XCTAssertEqual(delegate.frames.count, reportCount + 1)
+        XCTAssertEqual(try XCTUnwrap(delegate.frames.last ?? nil), controller.panel.frame)
+    }
+
+    func testPlacementDelegateReportsNilAfterPanelIsHidden() throws {
+        let controller = PetPanelController(
+            session: makePanelSession(),
+            characterSettings: CharacterSettingsModel()
+        )
+        let delegate = PetPanelPlacementDelegateSpy()
+        controller.placementDelegate = delegate
+        controller.open(activate: false)
+        XCTAssertNotNil(delegate.frames.last ?? nil)
+
+        XCTAssertTrue(controller.dismissForConversation())
+
+        XCTAssertNil(try XCTUnwrap(delegate.frames.last))
+    }
+
+    func testOutsideDismissalReportsNilPlacementAfterHidingPanel() throws {
+        let controller = PetPanelController(
+            session: makePanelSession(),
+            characterSettings: CharacterSettingsModel()
+        )
+        let delegate = PetPanelPlacementDelegateSpy()
+        controller.placementDelegate = delegate
+        controller.open(activate: false)
+        XCTAssertNotNil(delegate.frames.last ?? nil)
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertNil(try XCTUnwrap(delegate.frames.last))
+    }
+
     func testLatestReplyPersistenceBindingReflectsAndUpdatesSession() {
         let session = makePanelSession()
         let view = PetRootView(
@@ -362,5 +418,17 @@ private final class PanelTestPreferencesStore: PetPreferencesStoring, @unchecked
 
     func save(_ preferences: PetPreferences) {
         self.preferences = preferences
+    }
+}
+
+@MainActor
+private final class PetPanelPlacementDelegateSpy: PetPanelPlacementDelegate {
+    private(set) var frames: [NSRect?] = []
+
+    func petPanelController(
+        _ controller: PetPanelController,
+        didUpdateVisibleFrame frame: NSRect?
+    ) {
+        frames.append(frame)
     }
 }

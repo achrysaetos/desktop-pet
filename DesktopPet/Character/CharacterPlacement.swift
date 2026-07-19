@@ -23,6 +23,57 @@ enum CharacterPlacement {
     static let conversationOverlapRatio: CGFloat = 0.18
     static let conversationVisibleInset: CGFloat = 12
 
+    static func panelTarget(
+        characterFrame: NSRect,
+        panelFrame: NSRect
+    ) -> CharacterPointer? {
+        guard
+            isFiniteNonempty(characterFrame),
+            isFiniteNonempty(panelFrame)
+        else { return nil }
+
+        let characterCenter = NSPoint(
+            x: characterFrame.midX,
+            y: characterFrame.midY
+        )
+        let panelCenter = NSPoint(x: panelFrame.midX, y: panelFrame.midY)
+        guard
+            characterCenter.x.isFinite,
+            characterCenter.y.isFinite,
+            panelCenter.x.isFinite,
+            panelCenter.y.isFinite
+        else { return nil }
+
+        let dx = panelCenter.x - characterCenter.x
+        let dy = panelCenter.y - characterCenter.y
+        guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0 else { return nil }
+
+        let halfWidth = characterFrame.width / 2
+        let halfHeight = characterFrame.height / 2
+        let scaleX = dx == 0 ? CGFloat.infinity : halfWidth / abs(dx)
+        let scaleY = dy == 0 ? CGFloat.infinity : halfHeight / abs(dy)
+        let scale = min(scaleX, scaleY)
+        guard
+            (dx == 0 || scaleX.isFinite),
+            (dy == 0 || scaleY.isFinite),
+            scale.isFinite
+        else { return nil }
+
+        let boundaryPoint = NSPoint(
+            x: characterCenter.x + scale * dx,
+            y: characterCenter.y + scale * dy
+        )
+        guard boundaryPoint.x.isFinite, boundaryPoint.y.isFinite else { return nil }
+
+        let x = (boundaryPoint.x - characterFrame.minX) / characterFrame.width
+        let y = 1 - (boundaryPoint.y - characterFrame.minY) / characterFrame.height
+        guard x.isFinite, y.isFinite else { return nil }
+        return CharacterPointer(
+            x: min(max(x, 0), 1),
+            y: min(max(y, 0), 1)
+        )
+    }
+
     static func normalizedPosition(
         for origin: NSPoint,
         size: NSSize,
@@ -188,6 +239,15 @@ enum CharacterPlacement {
         let intersection = lhs.intersection(rhs)
         guard !intersection.isNull, !intersection.isEmpty else { return 0 }
         return intersection.width * intersection.height
+    }
+
+    private static func isFiniteNonempty(_ frame: NSRect) -> Bool {
+        frame.origin.x.isFinite
+            && frame.origin.y.isFinite
+            && frame.width.isFinite
+            && frame.height.isFinite
+            && frame.width > 0
+            && frame.height > 0
     }
 }
 
