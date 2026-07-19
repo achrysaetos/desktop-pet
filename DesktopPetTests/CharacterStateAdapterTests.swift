@@ -146,7 +146,8 @@ final class CharacterStateAdapterTests: XCTestCase {
                 avatar: .female,
                 scale: .medium,
                 panelSide: .right,
-                dancing: true
+                dancing: true,
+                temperament: alternateTemperament
             )
         )
 
@@ -155,6 +156,55 @@ final class CharacterStateAdapterTests: XCTestCase {
         XCTAssertTrue(callbacks[1].hasPrefix("event:turnCompleted"))
         XCTAssertEqual(callbacks[2], "event:requestArrived")
         XCTAssertTrue(adapter.snapshot?.dancing == true)
+    }
+
+    func testTemperamentOnlyChangeIncrementsRevisionBeforeTerminalAndRequestEvents() {
+        let scheduler = ManualCharacterDebounceScheduler()
+        var callbacks: [String] = []
+        let adapter = CharacterStateAdapter(
+            scheduler: scheduler,
+            now: { Date(timeIntervalSince1970: 100) },
+            onSnapshot: { snapshot in
+                callbacks.append("snapshot:\(snapshot.revision):\(snapshot.temperament.seed)")
+            },
+            onEvent: { event in
+                callbacks.append("event:\(event.kind)")
+            }
+        )
+        adapter.hydrate(
+            presentation: state(
+                health: .working,
+                turnID: "turn-1",
+                petOwnsTurn: true
+            ),
+            configuration: .default
+        )
+        callbacks.removeAll()
+
+        adapter.update(
+            presentation: state(
+                health: .working,
+                turnStatus: .completed,
+                requests: [
+                    PetPresentationRequest(id: .integer(1), kind: .fileApproval),
+                ]
+            ),
+            configuration: CharacterSnapshotConfiguration(
+                reducedMotion: CharacterSnapshotConfiguration.default.reducedMotion,
+                renderPolicy: CharacterSnapshotConfiguration.default.renderPolicy,
+                avatar: CharacterSnapshotConfiguration.default.avatar,
+                scale: CharacterSnapshotConfiguration.default.scale,
+                panelSide: CharacterSnapshotConfiguration.default.panelSide,
+                dancing: CharacterSnapshotConfiguration.default.dancing,
+                temperament: alternateTemperament
+            )
+        )
+
+        XCTAssertEqual(callbacks.count, 3)
+        XCTAssertEqual(callbacks.first, "snapshot:1:11")
+        XCTAssertTrue(callbacks.dropFirst().first?.hasPrefix("event:turnCompleted") == true)
+        XCTAssertEqual(callbacks.last, "event:requestArrived")
+        XCTAssertEqual(adapter.snapshot?.temperament, alternateTemperament)
     }
 
     func testTerminalKindsAndTaskReplacementAreDeduplicated() {
@@ -225,7 +275,8 @@ final class CharacterStateAdapterTests: XCTestCase {
                 renderPolicy: .idle,
                 avatar: .male,
                 scale: .large,
-                panelSide: .right
+                panelSide: .right,
+                temperament: alternateTemperament
             )
         )
         adapter.update(
@@ -240,7 +291,8 @@ final class CharacterStateAdapterTests: XCTestCase {
                 renderPolicy: .idle,
                 avatar: .male,
                 scale: .large,
-                panelSide: .right
+                panelSide: .right,
+                temperament: alternateTemperament
             )
         )
 
@@ -276,6 +328,14 @@ final class CharacterStateAdapterTests: XCTestCase {
         )
     }
 }
+
+private let alternateTemperament = CharacterTemperament(
+    vitality: 0.21,
+    curiosity: 0.37,
+    sociability: 0.63,
+    expressiveness: 0.79,
+    seed: 11
+)
 
 @MainActor
 private final class ManualCharacterDebounceScheduler: CharacterDebounceScheduling {

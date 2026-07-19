@@ -75,6 +75,31 @@ describe("AdaptiveFrameLoop", () => {
 
     expect(harness.frames).toEqual([0, 0.1, 0]);
     expect(harness.onResume).toHaveBeenCalledTimes(2);
+    expect(harness.onResume.mock.calls).toEqual([[0], [5_000]]);
+    expect(harness.onSuspend.mock.calls).toEqual([[1_000]]);
+  });
+
+  it("emits each actual suspend and resume edge exactly once", () => {
+    const harness = createHarness();
+    harness.loop.setPolicy("active");
+
+    harness.clock.now = 250;
+    harness.loop.setVisible(false);
+    harness.loop.setVisible(false);
+    harness.loop.setPaused(true);
+    harness.loop.setContextLost(true);
+
+    harness.clock.now = 3_000;
+    harness.loop.setVisible(true);
+    harness.loop.setPaused(false);
+    harness.loop.setContextLost(false);
+    harness.loop.setContextLost(false);
+
+    expect(harness.onSuspend.mock.calls).toEqual([[250]]);
+    expect(harness.onResume.mock.calls).toEqual([[0], [3_000]]);
+
+    harness.scheduler.fire(3_000);
+    expect(harness.frames).toEqual([0]);
   });
 
   it("uses the exact pixel-ratio caps for each scale", () => {
@@ -90,6 +115,7 @@ function createHarness() {
   const scheduler = new FakeFrameScheduler();
   const frames: number[] = [];
   const onResume = vi.fn();
+  const onSuspend = vi.fn();
   const continuous = { active: false };
   const loop = new AdaptiveFrameLoop({
     clock,
@@ -97,9 +123,10 @@ function createHarness() {
     hasContinuousActivity: () => continuous.active,
     onFrame: (delta) => frames.push(delta),
     onResume,
+    onSuspend,
   });
   scheduler.clock = clock;
-  return { clock, continuous, frames, loop, onResume, scheduler };
+  return { clock, continuous, frames, loop, onResume, onSuspend, scheduler };
 }
 
 class FakeFrameScheduler implements FrameScheduler {

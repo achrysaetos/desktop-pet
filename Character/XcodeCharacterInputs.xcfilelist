@@ -1,9 +1,56 @@
 $(SRCROOT)/Character/scripts/build-xcode-resources.sh
+$(SRCROOT)/Character/scripts/generated-character-assets.sh
 $(SRCROOT)/Character/Embedded/production.html
 $(SRCROOT)/Character/Embedded/assets/character.js
 $(SRCROOT)/Character/Embedded/assets/production.css
+$(SRCROOT)/Character/public/dances/Dance A.vrma
+$(SRCROOT)/Character/public/dances/Dance B.vrma
+$(SRCROOT)/Character/public/dances/Dance C.vrma
+$(SRCROOT)/Character/public/dances/Dance D.vrma
+$(SRCROOT)/Character/public/dances/Dance E.vrma
 $(SRCROOT)/Character/public/models/female.vrm
 $(SRCROOT)/Character/public/models/male.vrm
+$(SRCROOT)/Character/public/motions-v2/Acknowledging.vrma
+$(SRCROOT)/Character/public/motions-v2/Bashful.vrma
+$(SRCROOT)/Character/public/motions-v2/Bored.vrma
+$(SRCROOT)/Character/public/motions-v2/Breathing Idle.vrma
+$(SRCROOT)/Character/public/motions-v2/Cheering.vrma
+$(SRCROOT)/Character/public/motions-v2/Clapping.vrma
+$(SRCROOT)/Character/public/motions-v2/Excited.vrma
+$(SRCROOT)/Character/public/motions-v2/Fist Pump.vrma
+$(SRCROOT)/Character/public/motions-v2/Hand Raising.vrma
+$(SRCROOT)/Character/public/motions-v2/Happy Idle.vrma
+$(SRCROOT)/Character/public/motions-v2/Happy.vrma
+$(SRCROOT)/Character/public/motions-v2/Head Nod Yes.vrma
+$(SRCROOT)/Character/public/motions-v2/Idle Transition.vrma
+$(SRCROOT)/Character/public/motions-v2/Idle.vrma
+$(SRCROOT)/Character/public/motions-v2/Lengthy Head Nod.vrma
+$(SRCROOT)/Character/public/motions-v2/Listening To Music.vrma
+$(SRCROOT)/Character/public/motions-v2/Look Around.vrma
+$(SRCROOT)/Character/public/motions-v2/Looking Behind.vrma
+$(SRCROOT)/Character/public/motions-v2/Looking Down.vrma
+$(SRCROOT)/Character/public/motions-v2/Looking.vrma
+$(SRCROOT)/Character/public/motions-v2/Neck Stretching.vrma
+$(SRCROOT)/Character/public/motions-v2/Plotting.vrma
+$(SRCROOT)/Character/public/motions-v2/Pouting.vrma
+$(SRCROOT)/Character/public/motions-v2/Quick Formal Bow.vrma
+$(SRCROOT)/Character/public/motions-v2/Reacting.vrma
+$(SRCROOT)/Character/public/motions-v2/Relieved Sigh.vrma
+$(SRCROOT)/Character/public/motions-v2/Salute.vrma
+$(SRCROOT)/Character/public/motions-v2/Shaking Head No.vrma
+$(SRCROOT)/Character/public/motions-v2/Shoulder Rubbing.vrma
+$(SRCROOT)/Character/public/motions-v2/Standard Idle.vrma
+$(SRCROOT)/Character/public/motions-v2/Standing Greeting.vrma
+$(SRCROOT)/Character/public/motions-v2/Talking.vrma
+$(SRCROOT)/Character/public/motions-v2/Texting.vrma
+$(SRCROOT)/Character/public/motions-v2/Thankful.vrma
+$(SRCROOT)/Character/public/motions-v2/Thinking.vrma
+$(SRCROOT)/Character/public/motions-v2/Thoughtful Head Nod.vrma
+$(SRCROOT)/Character/public/motions-v2/Thoughtful Head Shake.vrma
+$(SRCROOT)/Character/public/motions-v2/Victory.vrma
+$(SRCROOT)/Character/public/motions-v2/Weight Shift.vrma
+$(SRCROOT)/Character/public/motions-v2/Wiping Sweat.vrma
+$(SRCROOT)/Character/public/motions-v2/Yawn.vrma
 $(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma
 $(SRCROOT)/Character/public/motions/snake_hip_hop_dance.vrma
 $(SRCROOT)/Character/public/motions/standing_idle.vrma

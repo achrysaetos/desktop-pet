@@ -4,10 +4,11 @@ import { classicFileEntryPlugin } from "./vite.file-entry.ts";
 export default defineConfig({
   base: "./",
   plugins: [classicFileEntryPlugin],
+  publicDir: false,
   build: {
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 1_000,
-    copyPublicDir: true,
+    copyPublicDir: false,
     emptyOutDir: true,
     outDir: "dist-production",
     sourcemap: false,

@@ -199,7 +199,25 @@ enum CharacterPreferencesMigration {
         screens: [CharacterScreenGeometry],
         mainScreenNumber: UInt32?
     ) -> CharacterPreferences {
-        var preferences = store.load()
+        migrateLoaded(
+            store.load(),
+            store: store,
+            legacy: legacy,
+            characterSize: characterSize,
+            screens: screens,
+            mainScreenNumber: mainScreenNumber
+        )
+    }
+
+    static func migrateLoaded(
+        _ loaded: CharacterPreferences,
+        store: any CharacterPreferencesStoring,
+        legacy: any CharacterLegacyPositionStoring,
+        characterSize: NSSize,
+        screens: [CharacterScreenGeometry],
+        mainScreenNumber: UInt32?
+    ) -> CharacterPreferences {
+        var preferences = loaded
         if preferences.position != nil {
             legacy.clearOrigin()
             return preferences

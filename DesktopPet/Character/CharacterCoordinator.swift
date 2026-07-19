@@ -137,7 +137,8 @@ final class CharacterCoordinator: NSObject {
 
         let screens = NSScreen.screens.map(\.characterGeometry)
         let loaded = preferencesStore.load()
-        preferences = CharacterPreferencesMigration.loadAndMigrate(
+        preferences = CharacterPreferencesMigration.migrateLoaded(
+            loaded,
             store: preferencesStore,
             legacy: legacyPositionStore,
             characterSize: loaded.scale.windowSize,
@@ -165,7 +166,8 @@ final class CharacterCoordinator: NSObject {
             avatar: preferences.avatar,
             scale: preferences.scale,
             panelSide: panelSide,
-            dancing: dancing
+            dancing: dancing,
+            temperament: preferences.temperament
         )
     }
 
@@ -672,11 +674,13 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAt point: NSPoint?,
+        directInteraction: Bool
     ) {
         applyRenderLifecycle(.pointerPresenceChanged(point != nil))
         webViewHost?.replacePointer(
-            point.flatMap { CharacterPointer(x: $0.x, y: $0.y) }
+            point.flatMap { CharacterPointer(x: $0.x, y: $0.y) },
+            directInteraction: directInteraction
         )
     }
 

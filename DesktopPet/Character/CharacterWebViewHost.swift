@@ -151,13 +151,15 @@ struct CharacterBridgeInvocation {
                     "timeoutMilliseconds": timeoutMilliseconds
                 ]
             )
-        case let .pointer(pointer):
+        case let .pointer(pointer, directInteraction):
             CharacterBridgeInvocation(
                 body: boundedBody(
                     call: "globalThis.desktopPetCharacter.setPointer(pointer)"
                 ),
                 arguments: [
-                    "pointer": pointer?.propertyList ?? NSNull(),
+                    "pointer": pointer.map {
+                        $0.propertyList(directInteraction: directInteraction)
+                    } ?? NSNull(),
                     "timeoutMilliseconds": timeoutMilliseconds
                 ]
             )
@@ -344,9 +346,12 @@ final class CharacterWebViewHost: NSObject {
         drainQueue()
     }
 
-    func replacePointer(_ pointer: CharacterPointer?) {
+    func replacePointer(
+        _ pointer: CharacterPointer?,
+        directInteraction: Bool = false
+    ) {
         guard !disposed else { return }
-        queue.replacePointer(pointer)
+        queue.replacePointer(pointer, directInteraction: directInteraction)
         drainQueue()
     }
 

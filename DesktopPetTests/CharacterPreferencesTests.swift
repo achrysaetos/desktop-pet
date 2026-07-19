@@ -3,22 +3,61 @@ import XCTest
 @testable import DesktopPet
 
 final class CharacterPreferencesTests: XCTestCase {
+    func testFreshStoreGeneratesAndPersistsTemperamentOnce() throws {
+        let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+        let store = UserDefaultsCharacterPreferencesStore(
+            defaults: defaults,
+            temperamentGenerator: generator
+        )
+
+        let first = store.load()
+        let second = store.load()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.temperament, deterministicTemperament)
+        XCTAssertEqual(generator.callCount, 1)
+        let stored = try XCTUnwrap(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+        XCTAssertEqual(try JSONDecoder().decode(CharacterPreferences.self, from: stored), first)
+    }
+
+    func testFailedFreshRecoverySaveReusesOneBoundedInMemoryValue() throws {
+        let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(RejectingCharacterUserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+        let store = UserDefaultsCharacterPreferencesStore(
+            defaults: defaults,
+            temperamentGenerator: generator
+        )
+
+        let first = store.load()
+        let second = store.load()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.temperament, deterministicTemperament)
+        XCTAssertEqual(generator.callCount, 1)
+        XCTAssertNil(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+    }
+
     func testDefaultsAndAllValuesPersistInOneVersionedJSONPreference() throws {
         let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = UserDefaultsCharacterPreferencesStore(defaults: defaults)
-        XCTAssertEqual(
-            store.load(),
-            CharacterPreferences(
-                avatar: .female,
-                scale: .medium,
-                clickThrough: false,
-                pausedAnimations: false,
-                forceReducedMotion: false,
-                nextDance: .arms
-            )
-        )
+        let loadedDefaults = store.load()
+        XCTAssertNil(loadedDefaults.position)
+        XCTAssertNil(loadedDefaults.screenNumber)
+        XCTAssertEqual(loadedDefaults.avatar, .female)
+        XCTAssertEqual(loadedDefaults.scale, .medium)
+        XCTAssertFalse(loadedDefaults.clickThrough)
+        XCTAssertFalse(loadedDefaults.pausedAnimations)
+        XCTAssertFalse(loadedDefaults.forceReducedMotion)
+        XCTAssertNil(loadedDefaults.lastCelebrationTime)
+        XCTAssertEqual(loadedDefaults.nextDance, .arms)
+        assertGeneratedTemperamentIsBounded(loadedDefaults.temperament)
 
         let expected = CharacterPreferences(
             position: CharacterNormalizedPosition(x: 0.25, y: 0.75),
@@ -29,7 +68,8 @@ final class CharacterPreferencesTests: XCTestCase {
             pausedAnimations: true,
             forceReducedMotion: true,
             lastCelebrationTime: Date(timeIntervalSince1970: 1234),
-            nextDance: .snake
+            nextDance: .snake,
+            temperament: deterministicTemperament
         )
         XCTAssertTrue(store.save(expected))
         XCTAssertEqual(store.load(), expected)
@@ -55,7 +95,8 @@ final class CharacterPreferencesTests: XCTestCase {
             pausedAnimations: true,
             forceReducedMotion: true,
             lastCelebrationTime: Date(timeIntervalSince1970: 1234),
-            nextDance: .snake
+            nextDance: .snake,
+            temperament: deterministicTemperament
         )
 
         XCTAssertTrue(preferences.resetLaunchControls())
@@ -68,7 +109,99 @@ final class CharacterPreferencesTests: XCTestCase {
         XCTAssertEqual(preferences.scale, .large)
         XCTAssertEqual(preferences.lastCelebrationTime, Date(timeIntervalSince1970: 1234))
         XCTAssertEqual(preferences.nextDance, .snake)
+        XCTAssertEqual(preferences.temperament, deterministicTemperament)
         XCTAssertFalse(preferences.resetLaunchControls())
+    }
+
+    func testV1MigrationPreservesEveryPreferenceAndWritesV2ToTheSameKey() throws {
+        let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(v1Fixture, forKey: UserDefaultsCharacterPreferencesStore.key)
+        let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+        let store = UserDefaultsCharacterPreferencesStore(
+            defaults: defaults,
+            temperamentGenerator: generator
+        )
+
+        let loaded = store.load()
+
+        XCTAssertEqual(loaded.position, CharacterNormalizedPosition(x: 0.25, y: 0.75))
+        XCTAssertEqual(loaded.screenNumber, 7)
+        XCTAssertEqual(loaded.avatar, .male)
+        XCTAssertEqual(loaded.scale, .large)
+        XCTAssertTrue(loaded.clickThrough)
+        XCTAssertTrue(loaded.pausedAnimations)
+        XCTAssertTrue(loaded.forceReducedMotion)
+        XCTAssertEqual(loaded.lastCelebrationTime, Date(timeIntervalSinceReferenceDate: 1234))
+        XCTAssertEqual(loaded.nextDance, .snake)
+        XCTAssertEqual(loaded.temperament, deterministicTemperament)
+        XCTAssertEqual(generator.callCount, 1)
+
+        let stored = try XCTUnwrap(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        XCTAssertEqual(object["version"] as? Int, 2)
+        XCTAssertEqual(try JSONDecoder().decode(CharacterPreferences.self, from: stored), loaded)
+    }
+
+    func testV2RoundTripDoesNotRegenerateTemperament() throws {
+        let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+        let store = UserDefaultsCharacterPreferencesStore(
+            defaults: defaults,
+            temperamentGenerator: generator
+        )
+        let expected = CharacterPreferences(
+            position: CharacterNormalizedPosition(x: 0.25, y: 0.75),
+            screenNumber: 7,
+            avatar: .male,
+            scale: .large,
+            clickThrough: true,
+            pausedAnimations: true,
+            forceReducedMotion: true,
+            lastCelebrationTime: Date(timeIntervalSince1970: 1234),
+            nextDance: .snake,
+            temperament: deterministicTemperament
+        )
+
+        XCTAssertTrue(store.save(expected))
+        XCTAssertEqual(store.load(), expected)
+        XCTAssertEqual(generator.callCount, 0)
+    }
+
+    func testMalformedV2TemperamentRecoversInsteadOfAcceptingInvalidTraits() throws {
+        for trait in ["NaN", "Infinity", "-Infinity", "1.01", "-0.01"] {
+            let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let malformed = """
+            {"version":2,"position":null,"screenNumber":null,"avatar":"male","scale":"large","clickThrough":true,"pausedAnimations":true,"forceReducedMotion":true,"lastCelebrationTime":1234,"nextDance":"snake","temperament":{"vitality":\(trait),"curiosity":0.47,"sociability":0.53,"expressiveness":0.59,"seed":7}}
+            """.data(using: .utf8)!
+            defaults.set(malformed, forKey: UserDefaultsCharacterPreferencesStore.key)
+            let generator = FakeCharacterTemperamentGenerator(temperament: deterministicTemperament)
+            let store = UserDefaultsCharacterPreferencesStore(
+                defaults: defaults,
+                temperamentGenerator: generator
+            )
+
+            let loaded = store.load()
+            let repeated = store.load()
+
+            XCTAssertEqual(loaded.temperament, deterministicTemperament, "trait=\(trait)")
+            XCTAssertEqual(repeated, loaded, "trait=\(trait)")
+            XCTAssertEqual(generator.callCount, 1, "trait=\(trait)")
+            let stored = try XCTUnwrap(
+                defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key),
+                "trait=\(trait)"
+            )
+            XCTAssertEqual(
+                try JSONDecoder().decode(CharacterPreferences.self, from: stored),
+                loaded,
+                "trait=\(trait)"
+            )
+        }
     }
 
     func testNormalizedPlacementUsesVisibleTravelAndClamps() throws {
@@ -204,7 +337,8 @@ final class CharacterPreferencesTests: XCTestCase {
     func testExistingNormalizedPositionRetiresObsoleteLegacyCoordinates() throws {
         let expected = CharacterPreferences(
             position: try XCTUnwrap(CharacterNormalizedPosition(x: 0.2, y: 0.8)),
-            screenNumber: 4
+            screenNumber: 4,
+            temperament: deterministicTemperament
         )
         let store = FakeCharacterPreferencesStore(
             loaded: expected,
@@ -224,12 +358,77 @@ final class CharacterPreferencesTests: XCTestCase {
         XCTAssertNil(store.saved)
         XCTAssertTrue(legacy.wasCleared)
     }
+
+    func testMigrationOfAlreadyLoadedPreferencesDoesNotReadStoreAgain() {
+        let store = FakeCharacterPreferencesStore(
+            loaded: CharacterPreferences(temperament: deterministicTemperament),
+            saveSucceeds: true
+        )
+        let loaded = store.load()
+
+        let migrated = CharacterPreferencesMigration.migrateLoaded(
+            loaded,
+            store: store,
+            legacy: FakeLegacyCharacterPosition(origin: nil),
+            characterSize: CharacterScale.medium.windowSize,
+            screens: [],
+            mainScreenNumber: nil
+        )
+
+        XCTAssertEqual(migrated, loaded)
+        XCTAssertEqual(store.loadCount, 1)
+    }
+}
+
+private let deterministicTemperament = CharacterTemperament(
+    vitality: 0.41,
+    curiosity: 0.47,
+    sociability: 0.53,
+    expressiveness: 0.59,
+    seed: 7
+)
+
+private let v1Fixture = """
+{"version":1,"position":{"x":0.25,"y":0.75},"screenNumber":7,"avatar":"male","scale":"large","clickThrough":true,"pausedAnimations":true,"forceReducedMotion":true,"lastCelebrationTime":1234,"nextDance":"snake"}
+""".data(using: .utf8)!
+
+private func assertGeneratedTemperamentIsBounded(_ temperament: CharacterTemperament) {
+    for trait in [
+        temperament.vitality,
+        temperament.curiosity,
+        temperament.sociability,
+        temperament.expressiveness,
+    ] {
+        XCTAssertTrue((0.35...0.65).contains(trait))
+    }
+}
+
+private final class FakeCharacterTemperamentGenerator: CharacterTemperamentGenerating, @unchecked Sendable {
+    private let temperament: CharacterTemperament
+    private(set) var callCount = 0
+
+    init(temperament: CharacterTemperament) {
+        self.temperament = temperament
+    }
+
+    func makeTemperament() -> CharacterTemperament {
+        callCount += 1
+        return temperament
+    }
+}
+
+private final class RejectingCharacterUserDefaults: UserDefaults, @unchecked Sendable {
+    override func set(_ value: Any?, forKey defaultName: String) {
+        guard defaultName != UserDefaultsCharacterPreferencesStore.key else { return }
+        super.set(value, forKey: defaultName)
+    }
 }
 
 private final class FakeCharacterPreferencesStore: CharacterPreferencesStoring {
     private let loaded: CharacterPreferences
     private let saveSucceeds: Bool
     private(set) var saved: CharacterPreferences?
+    private(set) var loadCount = 0
 
     init(
         loaded: CharacterPreferences = CharacterPreferences(),
@@ -239,7 +438,10 @@ private final class FakeCharacterPreferencesStore: CharacterPreferencesStoring {
         self.saveSucceeds = saveSucceeds
     }
 
-    func load() -> CharacterPreferences { loaded }
+    func load() -> CharacterPreferences {
+        loadCount += 1
+        return loaded
+    }
 
     func save(_ preferences: CharacterPreferences) -> Bool {
         saved = preferences

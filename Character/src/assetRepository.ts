@@ -1,17 +1,20 @@
 import { Object3D } from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { type VRM, VRMLoaderPlugin } from "@pixiv/three-vrm";
+import type { VRM } from "@pixiv/three-vrm";
 import {
   VRMAnimation,
-  VRMAnimationLoaderPlugin,
 } from "@pixiv/three-vrm-animation";
 
+import { createCharacterGltfLoader } from "./characterAssetLoader.mjs";
+
 import {
-  MOTIONS,
   avatarDefinition,
   type AvatarId,
-  type MotionId,
 } from "./catalog";
+import {
+  bootstrapMotions,
+  motionDefinition,
+  type MotionId,
+} from "./motionManifest";
 
 export interface LoadedAsset {
   userData: Record<string, unknown>;
@@ -19,6 +22,23 @@ export interface LoadedAsset {
 
 export interface AssetLoader {
   loadAsync(url: string): Promise<LoadedAsset>;
+}
+
+export type MotionLoadStatus =
+  | "unrequested"
+  | "loading"
+  | "loaded"
+  | "unavailable";
+
+export interface MotionAssetLoading {
+  loadBootstrap(): Promise<void>;
+  loadMotion(id: MotionId): Promise<VRMAnimation | null>;
+  motionStatus(id: MotionId): MotionLoadStatus;
+}
+
+interface MotionRequest {
+  status: MotionLoadStatus;
+  promise: Promise<VRMAnimation | null>;
 }
 
 export const BUNDLED_ASSET_BASE_URL = "desktop-pet-asset://runtime/";
@@ -31,55 +51,57 @@ export function runtimeAssetBaseUrl(
 }
 
 export function createAssetLoader(): AssetLoader {
-  const loader = new GLTFLoader();
-  loader.register((parser) => new VRMLoaderPlugin(parser));
-  loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
-  return loader;
+  return createCharacterGltfLoader();
 }
 
-export class AssetRepository {
-  private motionRequest: Promise<ReadonlyMap<MotionId, VRMAnimation>> | null =
-    null;
+export class AssetRepository implements MotionAssetLoading {
+  private readonly motionRequests = new Map<MotionId, MotionRequest>();
 
   public constructor(
     private readonly loader: AssetLoader,
     private readonly baseUrl: string,
   ) {}
 
-  public loadMotions(): Promise<ReadonlyMap<MotionId, VRMAnimation>> {
-    if (this.motionRequest !== null) {
-      return this.motionRequest;
+  public loadMotion(id: MotionId): Promise<VRMAnimation | null> {
+    const existing = this.motionRequests.get(id);
+    if (existing !== undefined) {
+      return existing.promise;
     }
 
-    const request = Promise.all(
-      MOTIONS.map(async ({ id, path }) => {
-        const asset = await this.load(path);
-        const animations = asset.userData.vrmAnimations;
+    let request: MotionRequest;
+    const promise = this.loadMotionAsset(id).then(
+      (animation) => {
+        request.status = "loaded";
+        return animation;
+      },
+      () => {
+        request.status = "unavailable";
+        return null;
+      },
+    );
+    request = { status: "loading", promise };
+    this.motionRequests.set(id, request);
+    return promise;
+  }
 
-        if (
-          !Array.isArray(animations) ||
-          animations.length !== 1 ||
-          !(animations[0] instanceof VRMAnimation)
-        ) {
-          throw new Error(
-            `${path} did not contain exactly one VRM animation`,
-          );
-        }
+  public motionStatus(id: MotionId): MotionLoadStatus {
+    return this.motionRequests.get(id)?.status ?? "unrequested";
+  }
 
-        return [id, animations[0]] as const;
-      }),
-    )
-      .then((entries) => new Map<MotionId, VRMAnimation>(entries))
-      .catch((error: unknown) => {
-        if (this.motionRequest === request) {
-          this.motionRequest = null;
-        }
+  public async loadBootstrap(): Promise<void> {
+    const definitions = bootstrapMotions();
+    const motions = await Promise.all(
+      definitions.map(async ({ id }) => [id, await this.loadMotion(id)] as const),
+    );
+    const unavailable = motions.find(
+      ([, animation]) => animation === null,
+    );
 
-        throw error;
-      });
-
-    this.motionRequest = request;
-    return request;
+    if (unavailable !== undefined) {
+      throw new Error(
+        `Required bootstrap motion ${unavailable[0]} is unavailable`,
+      );
+    }
   }
 
   public async loadAvatar(id: AvatarId): Promise<VRM> {
@@ -101,6 +123,22 @@ export class AssetRepository {
       const detail = error instanceof Error ? error.message : "Unknown error";
       throw new Error(`Unable to load ${path}: ${detail}`, { cause: error });
     }
+  }
+
+  private async loadMotionAsset(id: MotionId): Promise<VRMAnimation> {
+    const { path } = motionDefinition(id);
+    const asset = await this.load(path);
+    const animations = asset.userData.vrmAnimations;
+
+    if (
+      !Array.isArray(animations) ||
+      animations.length !== 1 ||
+      !(animations[0] instanceof VRMAnimation)
+    ) {
+      throw new Error(`${path} did not contain exactly one VRM animation`);
+    }
+
+    return animations[0];
   }
 }
 

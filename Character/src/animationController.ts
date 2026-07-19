@@ -7,11 +7,11 @@ import type {
 } from "three";
 import type { VRM } from "@pixiv/three-vrm";
 import type { VRMAnimation } from "@pixiv/three-vrm-animation";
+import type { MotionAssetLoading } from "./assetRepository";
 
 import { LoopOnce, LoopRepeat } from "three";
 
 import {
-  MOTIONS,
   PERSISTENT_MOTION_ID,
   motionDefinition,
   type AvatarId,
@@ -19,9 +19,9 @@ import {
 } from "./catalog";
 
 export type AvatarSwitchResult = "applied" | "superseded";
+export type MotionPlaybackResult = "started" | "unavailable" | "superseded";
 
-export interface AnimationAssets {
-  loadMotions(): Promise<ReadonlyMap<MotionId, VRMAnimation>>;
+export interface AnimationAssets extends MotionAssetLoading {
   loadAvatar(id: AvatarId): Promise<VRM>;
 }
 
@@ -57,8 +57,9 @@ export interface AnimationControllerOptions {
 interface PlaybackBundle {
   vrm: VRM;
   mixer: AnimationMixer;
-  clips: ReadonlyMap<MotionId, AnimationClip>;
-  actions: ReadonlyMap<MotionId, AnimationAction>;
+  clips: Map<MotionId, AnimationClip>;
+  actions: Map<MotionId, AnimationAction>;
+  unavailableMotions: Set<MotionId>;
   finishedListener: (event: { action: AnimationAction }) => void;
 }
 
@@ -90,9 +91,8 @@ interface QueuedReturn {
 interface MotionRequest {
   id: MotionId;
   onFinished?: () => void;
+  onStarted?: () => void;
 }
-
-const FADE_DURATION = 0.25;
 
 export class AnimationController {
   private state: ControllerSnapshot = {
@@ -102,12 +102,13 @@ export class AnimationController {
     loading: false,
     error: null,
   };
-  private motions: ReadonlyMap<MotionId, VRMAnimation> | null = null;
+  private bootstrapLoaded = false;
   private bundle: PlaybackBundle | null = null;
   private avatarGeneration = 0;
   private avatarRequest: AvatarRequest | null = null;
   private fade: ActiveFade | null = null;
   private pendingRequest: MotionRequest | null = null;
+  private motionRequestGeneration = 0;
   private playbackGeneration = 0;
   private persistentMotion: MotionId = PERSISTENT_MOTION_ID;
   private oneShot: ActiveOneShot | null = null;
@@ -131,7 +132,8 @@ export class AnimationController {
     });
 
     try {
-      this.motions = await this.options.assets.loadMotions();
+      await this.options.assets.loadBootstrap();
+      this.bootstrapLoaded = true;
       return await this.switchAvatar(id);
     } catch (error) {
       this.updateState({
@@ -147,7 +149,7 @@ export class AnimationController {
     if (this.disposed) {
       return Promise.resolve("superseded");
     }
-    if (this.motions === null) {
+    if (!this.bootstrapLoaded) {
       return Promise.reject(
         new Error("AnimationController must be initialized first"),
       );
@@ -155,6 +157,7 @@ export class AnimationController {
 
     if (this.state.avatar === id && this.bundle !== null) {
       this.avatarGeneration += 1;
+      this.motionRequestGeneration += 1;
       this.avatarRequest = null;
       this.updateState({
         requestedAvatar: null,
@@ -169,6 +172,7 @@ export class AnimationController {
     }
 
     const generation = ++this.avatarGeneration;
+    this.motionRequestGeneration += 1;
     this.updateState({
       requestedAvatar: id,
       loading: true,
@@ -184,21 +188,82 @@ export class AnimationController {
     return promise;
   }
 
-  public requestMotion(id: MotionId, onFinished?: () => void): void {
+  public requestMotion(
+    id: MotionId,
+    onFinished?: () => void,
+  ): Promise<MotionPlaybackResult> {
     if (this.bundle === null || this.state.motion === null) {
-      return;
+      return Promise.resolve("superseded");
     }
 
-    const role = motionDefinition(id).role;
-    if (role === "persistent") {
-      this.persistentMotion = id;
+    const avatarGeneration = this.avatarGeneration;
+    const requestGeneration = ++this.motionRequestGeneration;
+    if (this.bundle.unavailableMotions.has(id)) {
+      return Promise.resolve("unavailable");
+    }
+    if (this.bundle.actions.has(id)) {
+      return Promise.resolve(
+        this.acceptMotion(id, onFinished, avatarGeneration, requestGeneration),
+      );
     }
 
+    return this.ensureAction(
+      id,
+      avatarGeneration,
+      requestGeneration,
+    ).then((action) => {
+      if (action !== null) {
+        return this.acceptMotion(
+          id,
+          onFinished,
+          avatarGeneration,
+          requestGeneration,
+        );
+      }
+      if (
+        this.disposed ||
+        avatarGeneration !== this.avatarGeneration ||
+        requestGeneration !== this.motionRequestGeneration
+      ) {
+        return "superseded";
+      }
+      return "unavailable";
+    });
+  }
+
+  private acceptMotion(
+    id: MotionId,
+    onFinished: (() => void) | undefined,
+    avatarGeneration: number,
+    requestGeneration: number,
+  ): MotionPlaybackResult {
+    if (
+      this.bundle === null ||
+      this.state.motion === null ||
+      avatarGeneration !== this.avatarGeneration ||
+      requestGeneration !== this.motionRequestGeneration
+    ) {
+      return "superseded";
+    }
+
+    return this.acceptAvailableMotion(id, onFinished);
+  }
+
+  private acceptAvailableMotion(
+    id: MotionId,
+    onFinished?: () => void,
+    onStarted?: () => void,
+  ): MotionPlaybackResult {
+    const bundle = this.bundle;
+    if (bundle === null || this.state.motion === null) {
+      return "superseded";
+    }
+    const loop = motionDefinition(id).loop;
     if (this.fade !== null) {
       if (id === this.fade.targetId) {
         this.pendingRequest = null;
         if (
-          role === "oneShot" &&
+          loop === "once" &&
           this.oneShot?.action === this.fade.target
         ) {
           this.playbackGeneration += 1;
@@ -210,18 +275,43 @@ export class AnimationController {
             onFinished,
           };
         }
+      } else if (onStarted !== undefined && this.pendingRequest !== null) {
+        this.pendingRequest = { ...this.pendingRequest, onStarted };
       } else if (id !== this.pendingRequest?.id) {
-        this.pendingRequest = { id, onFinished };
+        this.pendingRequest = {
+          id,
+          onFinished,
+          onStarted: this.pendingRequest?.onStarted ?? onStarted,
+        };
       }
-      return;
+      return "started";
     }
 
     if (id === this.state.motion) {
-      return;
+      const action = bundle.actions.get(id);
+      if (
+        loop === "once" &&
+        onFinished !== undefined &&
+        action !== undefined &&
+        this.oneShot?.action === action
+      ) {
+        this.playbackGeneration += 1;
+        this.queuedReturn = null;
+        this.oneShot = {
+          action,
+          generation: this.playbackGeneration,
+          returnTo: this.persistentMotion,
+          onFinished,
+        };
+      }
+      onStarted?.();
+      return "started";
     }
 
     this.playbackGeneration += 1;
     this.startTransition(id, onFinished);
+    onStarted?.();
+    return "started";
   }
 
   public update(delta: number): void {
@@ -243,6 +333,7 @@ export class AnimationController {
         if (pending !== null && pending.id !== this.state.motion) {
           this.playbackGeneration += 1;
           this.startTransition(pending.id, pending.onFinished);
+          pending.onStarted?.();
         }
       }
     }
@@ -254,8 +345,11 @@ export class AnimationController {
       queuedReturn.generation === this.playbackGeneration &&
       this.oneShot?.generation === queuedReturn.generation
     ) {
-      this.requestMotion(queuedReturn.motion);
-      queuedReturn.onFinished?.();
+      this.acceptAvailableMotion(
+        queuedReturn.motion,
+        undefined,
+        queuedReturn.onFinished,
+      );
     }
   }
 
@@ -270,6 +364,7 @@ export class AnimationController {
 
     this.disposed = true;
     this.avatarGeneration += 1;
+    this.motionRequestGeneration += 1;
     this.avatarRequest = null;
     this.playbackGeneration += 1;
     this.fade = null;
@@ -304,7 +399,20 @@ export class AnimationController {
         return "superseded";
       }
 
-      const replacement = this.buildBundle(vrm);
+      const idleAnimation = await this.options.assets.loadMotion(
+        PERSISTENT_MOTION_ID,
+      );
+      if (generation !== this.avatarGeneration) {
+        this.options.adapters.disposeVrm(vrm);
+        return "superseded";
+      }
+      if (idleAnimation === null) {
+        throw new Error(
+          `Required bootstrap motion ${PERSISTENT_MOTION_ID} is unavailable`,
+        );
+      }
+
+      const replacement = this.buildBundle(vrm, idleAnimation);
       vrm = null;
       try {
         this.options.preflightAvatar?.(replacement.vrm);
@@ -351,36 +459,21 @@ export class AnimationController {
     }
   }
 
-  private buildBundle(vrm: VRM): PlaybackBundle {
-    if (this.motions === null) {
-      throw new Error("Cached motions are unavailable");
-    }
-
+  private buildBundle(vrm: VRM, idleAnimation: VRMAnimation): PlaybackBundle {
     this.options.adapters.prepareVrm(vrm);
     const mixer = this.options.adapters.createMixer(vrm.scene);
     const clips = new Map<MotionId, AnimationClip>();
     const actions = new Map<MotionId, AnimationAction>();
+    const unavailableMotions = new Set<MotionId>();
 
     try {
-      for (const { id } of MOTIONS) {
-        const animation = this.motions.get(id);
-        if (animation === undefined) {
-          throw new Error(`Missing cached motion: ${id}`);
-        }
-
-        const clip = this.options.adapters.createClip(id, animation, vrm);
-        if (
-          !Number.isFinite(clip.duration) ||
-          clip.duration <= 0 ||
-          clip.tracks.length === 0
-        ) {
-          throw new Error(`Motion ${id} produced an empty animation clip`);
-        }
-
-        clip.name = id;
-        clips.set(id, clip);
-        actions.set(id, mixer.clipAction(clip));
-      }
+      const clip = this.createValidatedClip(
+        PERSISTENT_MOTION_ID,
+        idleAnimation,
+        vrm,
+      );
+      clips.set(PERSISTENT_MOTION_ID, clip);
+      actions.set(PERSISTENT_MOTION_ID, mixer.clipAction(clip));
     } catch (error) {
       mixer.stopAllAction();
       for (const clip of clips.values()) {
@@ -405,7 +498,85 @@ export class AnimationController {
       }
     };
     mixer.addEventListener("finished", finishedListener);
-    return { vrm, mixer, clips, actions, finishedListener };
+    return { vrm, mixer, clips, actions, unavailableMotions, finishedListener };
+  }
+
+  private async ensureAction(
+    id: MotionId,
+    avatarGeneration: number,
+    requestGeneration: number,
+  ): Promise<AnimationAction | null> {
+    const bundle = this.bundle;
+    if (
+      bundle === null ||
+      avatarGeneration !== this.avatarGeneration ||
+      requestGeneration !== this.motionRequestGeneration
+    ) {
+      return null;
+    }
+
+    const existing = bundle.actions.get(id);
+    if (existing !== undefined) {
+      return existing;
+    }
+    if (bundle.unavailableMotions.has(id)) {
+      return null;
+    }
+
+    const animation = await this.options.assets.loadMotion(id);
+    if (
+      animation === null ||
+      this.disposed ||
+      avatarGeneration !== this.avatarGeneration ||
+      requestGeneration !== this.motionRequestGeneration ||
+      this.bundle !== bundle
+    ) {
+      return null;
+    }
+
+    const actionAfterLoad = bundle.actions.get(id);
+    if (actionAfterLoad !== undefined) {
+      return actionAfterLoad;
+    }
+
+    let clip: AnimationClip | null = null;
+    try {
+      clip = this.createValidatedClip(id, animation, bundle.vrm);
+      const action = bundle.mixer.clipAction(clip);
+      bundle.clips.set(id, clip);
+      bundle.actions.set(id, action);
+      return action;
+    } catch {
+      if (clip !== null) {
+        bundle.mixer.uncacheClip(clip);
+      }
+      if (
+        !this.disposed &&
+        avatarGeneration === this.avatarGeneration &&
+        requestGeneration === this.motionRequestGeneration &&
+        this.bundle === bundle
+      ) {
+        bundle.unavailableMotions.add(id);
+      }
+      return null;
+    }
+  }
+
+  private createValidatedClip(
+    id: MotionId,
+    animation: VRMAnimation,
+    vrm: VRM,
+  ): AnimationClip {
+    const clip = this.options.adapters.createClip(id, animation, vrm);
+    if (
+      !Number.isFinite(clip.duration) ||
+      clip.duration <= 0 ||
+      clip.tracks.length === 0
+    ) {
+      throw new Error(`Motion ${id} produced an empty animation clip`);
+    }
+    clip.name = id;
+    return clip;
   }
 
   private startPersistentPose(bundle: PlaybackBundle): void {
@@ -414,12 +585,16 @@ export class AnimationController {
       throw new Error(`Missing action: ${PERSISTENT_MOTION_ID}`);
     }
 
+    const loop = motionDefinition(PERSISTENT_MOTION_ID).loop;
     pose
       .reset()
-      .setLoop(LoopRepeat, Number.POSITIVE_INFINITY)
+      .setLoop(
+        loop === "repeat" ? LoopRepeat : LoopOnce,
+        loop === "repeat" ? Number.POSITIVE_INFINITY : 1,
+      )
       .setEffectiveTimeScale(1)
       .setEffectiveWeight(1);
-    pose.clampWhenFinished = false;
+    pose.clampWhenFinished = loop === "once";
     pose.play();
   }
 
@@ -434,20 +609,21 @@ export class AnimationController {
       throw new Error(`Missing action for transition to ${id}`);
     }
 
-    const role = motionDefinition(id).role;
+    const loop = motionDefinition(id).loop;
     target
       .reset()
       .setLoop(
-        role === "persistent" ? LoopRepeat : LoopOnce,
-        role === "persistent" ? Number.POSITIVE_INFINITY : 1,
+        loop === "repeat" ? LoopRepeat : LoopOnce,
+        loop === "repeat" ? Number.POSITIVE_INFINITY : 1,
       )
       .setEffectiveTimeScale(1)
       .setEffectiveWeight(1);
-    target.clampWhenFinished = role === "oneShot";
+    target.clampWhenFinished = loop === "once";
     target.play();
-    source.crossFadeTo(target, FADE_DURATION, false);
+    const fadeDuration = this.fadeDuration(this.state.motion, id);
+    source.crossFadeTo(target, fadeDuration, false);
 
-    if (role === "persistent") {
+    if (loop === "repeat") {
       this.persistentMotion = id;
       this.oneShot = null;
     } else {
@@ -462,10 +638,17 @@ export class AnimationController {
       source,
       target,
       targetId: id,
-      remaining: FADE_DURATION,
+      remaining: fadeDuration,
     };
     this.updateState({ motion: id });
     this.options.onTransitionStarted?.(id);
+  }
+
+  private fadeDuration(source: MotionId, target: MotionId): number {
+    return Math.max(
+      motionDefinition(source).fadeOutMilliseconds,
+      motionDefinition(target).fadeInMilliseconds,
+    ) / 1_000;
   }
 
   private disposeBundle(bundle: PlaybackBundle): void {
