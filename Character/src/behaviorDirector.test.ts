@@ -68,6 +68,49 @@ describe("BehaviorDirector", () => {
     });
   });
 
+  it("applies each accepted outcome impulse once before behavior completion", () => {
+    const success = createHarness({
+      definitions: only("quietPresence", "acknowledge"),
+    });
+    success.director.setSnapshot(snapshot(1n));
+
+    expect(success.director.dispatchEvent(completionEvent(1n, "normal", "standard"))).toBe(true);
+    const positiveAfterglow = success.director.lifeState.valence;
+    expect(positiveAfterglow).toBeGreaterThan(0);
+    expect(success.director.dispatchEvent(completionEvent(1n, "normal", "standard"))).toBe(false);
+    expect(success.director.lifeState.valence).toBe(positiveAfterglow);
+
+    const failure = createHarness({
+      definitions: only("quietPresence", "recover"),
+    });
+    failure.director.setSnapshot(snapshot(1n));
+    failure.director.dispatchEvent(event(1n, "normal", "turnFailed"));
+    expect(failure.director.lifeState.valence).toBeLessThan(0);
+
+    const interruption = createHarness({
+      definitions: only("quietPresence", "recover"),
+    });
+    interruption.director.setSnapshot(snapshot(1n));
+    interruption.director.dispatchEvent(event(1n, "normal", "turnInterrupted"));
+    expect(interruption.director.lifeState.valence).toBeLessThan(0);
+  });
+
+  it("lets recovery move failure valence toward neutral without becoming positive", () => {
+    const harness = createHarness({
+      definitions: only("quietPresence", "recover"),
+    });
+    harness.director.setSnapshot(snapshot(1n));
+    harness.director.dispatchEvent(event(1n, "normal", "turnFailed"));
+    const failed = harness.director.lifeState.valence;
+
+    harness.advance(350);
+    harness.finish(0, "finished");
+
+    expect(failed).toBeLessThan(0);
+    expect(harness.director.lifeState.valence).toBeGreaterThan(failed);
+    expect(harness.director.lifeState.valence).toBeLessThanOrEqual(0);
+  });
+
   it("lets a critical failure interrupt a finish-perform act but queues an ordinary event", () => {
     const harness = createHarness({
       definitions: only("quietPresence", "celebrate", "acknowledge", "recover"),
@@ -340,7 +383,7 @@ describe("BehaviorDirector", () => {
 
     const recovery = trace.entries().at(-1)!;
     expect(recovery.selected).toBe("recover");
-    expect(recovery.eligible[0]!.score).toBeCloseTo(4.9195, 4);
+    expect(recovery.eligible[0]!.score).toBeCloseTo(5.1695, 4);
   });
 
   it("uses the dedicated 1.5 recovery cause strength for normal failures", () => {
@@ -355,7 +398,7 @@ describe("BehaviorDirector", () => {
 
     const recovery = trace.entries().at(-1)!;
     expect(recovery.selected).toBe("recover");
-    expect(recovery.eligible[0]!.score).toBeCloseTo(2.782, 4);
+    expect(recovery.eligible[0]!.score).toBeCloseTo(3.032, 4);
   });
 
   it("enforces cooldowns while allowing the only compatible critical fallback", () => {
@@ -489,7 +532,7 @@ describe("BehaviorDirector", () => {
 
     const recovery = trace.entries().at(-1)!;
     expect(recovery.selected).toBe("recover");
-    expect(recovery.eligible[0]!.score).toBeCloseTo(5.307, 4);
+    expect(recovery.eligible[0]!.score).toBeCloseTo(5.557, 4);
   });
 
   it("traces an unavailable motion, re-scores once, and settles without recursion", () => {
@@ -512,7 +555,8 @@ describe("BehaviorDirector", () => {
     expect(harness.plays).toHaveLength(2);
     expect(trace.entries().filter(({ outcome }) => outcome === "unavailable")).toHaveLength(2);
     expect(harness.completed).toEqual([1n]);
-    expect(harness.director.lifeState).toEqual(stateBefore);
+    expect({ ...harness.director.lifeState, valence: stateBefore.valence }).toEqual(stateBefore);
+    expect(harness.director.lifeState.valence).toBeGreaterThan(0);
     expect(harness.director.motionDebt).toBe(0);
   });
 

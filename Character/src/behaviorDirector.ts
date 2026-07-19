@@ -19,6 +19,7 @@ import type {
 import {
   advanceLifeState,
   applyLifeEffect,
+  applyOutcomeImpulse,
   initialLifeState,
   type LifeState,
 } from "./lifeState";
@@ -273,6 +274,16 @@ export class BehaviorDirector {
       return false;
     }
     this.highestSequence = event.sequence;
+    if (
+      this.state !== null &&
+      !this.suspended &&
+      this.snapshot?.renderPolicy !== "suspended"
+    ) {
+      const outcome = lifeOutcomeForEvent(event);
+      if (outcome !== null) {
+        this.state = applyOutcomeImpulse(this.state, outcome);
+      }
+    }
     const cause = causeForEvent(event, this.now());
 
     if (this.isEquivalent(cause) || this.snapshotExpresses(cause)) {
@@ -1215,6 +1226,22 @@ function causeForEvent(event: CharacterEvent, now: number): BehaviorCause {
         semanticKey: `celebration:${event.dance}`,
         explicitDance: event.dance,
       };
+  }
+}
+
+function lifeOutcomeForEvent(
+  event: CharacterEvent,
+): "success" | "failure" | "interruption" | null {
+  switch (event.kind) {
+    case "turnCompleted":
+      return "success";
+    case "turnFailed":
+      return "failure";
+    case "turnInterrupted":
+      return "interruption";
+    case "requestArrived":
+    case "explicitCelebration":
+      return null;
   }
 }
 

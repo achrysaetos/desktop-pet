@@ -131,7 +131,7 @@ const EXPECTED_NUMBERS: Record<
   },
   recover: {
     debt: 0.05,
-    effects: { energy: -0.05, valence: 0.15 },
+    effects: { energy: -0.05, valenceRecovery: 0.15 },
     cooldown: 10_000,
     age: 12_000,
     state: { valence: -1 },

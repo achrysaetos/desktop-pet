@@ -12,7 +12,10 @@ export interface LifeEffect {
   restlessness?: number;
   engagement?: number;
   valence?: number;
+  valenceRecovery?: number;
 }
+
+export type LifeOutcome = "success" | "failure" | "interruption";
 
 const INITIAL_RESTLESSNESS = 0.15;
 const READY_ENGAGEMENT = 0.35;
@@ -61,12 +64,27 @@ export function advanceLifeState(
 }
 
 export function applyLifeEffect(previous: LifeState, effect: LifeEffect): LifeState {
+  const additiveValence = valenceValue(
+    valenceValue(previous.valence) + effectValue(effect.valence),
+  );
   return {
     energy: unitValue(unitValue(previous.energy) + effectValue(effect.energy)),
     restlessness: unitValue(unitValue(previous.restlessness) + effectValue(effect.restlessness)),
     engagement: unitValue(unitValue(previous.engagement) + effectValue(effect.engagement)),
-    valence: valenceValue(valenceValue(previous.valence) + effectValue(effect.valence)),
+    valence: recoverValence(additiveValence, effect.valenceRecovery),
   };
+}
+
+export function applyOutcomeImpulse(
+  previous: LifeState,
+  outcome: LifeOutcome,
+): LifeState {
+  const valence = outcome === "success"
+    ? 0.2
+    : outcome === "failure"
+      ? -0.25
+      : -0.15;
+  return applyLifeEffect(previous, { valence });
 }
 
 function temperamentEnergy(snapshot: CharacterSnapshot): number {
@@ -115,4 +133,15 @@ function unitValue(value: number): number {
 
 function valenceValue(value: number): number {
   return Number.isFinite(value) ? Math.min(Math.max(value, -1), 1) : 0;
+}
+
+function recoverValence(value: number, recovery: number | undefined): number {
+  const amount = Math.max(0, effectValue(recovery));
+  if (value < 0) {
+    return Math.min(0, value + amount);
+  }
+  if (value > 0) {
+    return Math.max(0, value - amount);
+  }
+  return 0;
 }

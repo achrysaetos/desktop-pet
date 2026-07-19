@@ -262,7 +262,7 @@ export const BEHAVIOR_DEFINITIONS: readonly BehaviorDefinition[] = Object.freeze
     traitAffinity: { vitality: 0.2 },
     minimumEnergy: 0.05,
     motionDebtCost: 0.05,
-    effects: { energy: -0.05, valence: 0.15 },
+    effects: { energy: -0.05, valenceRecovery: 0.15 },
     cooldownMilliseconds: 10_000,
     repetitionPenalty: 0.2,
     interruption: "immediate",

@@ -4,6 +4,7 @@ import type { CharacterSnapshot } from "./protocol";
 import {
   advanceLifeState,
   applyLifeEffect,
+  applyOutcomeImpulse,
   initialLifeState,
   type LifeState,
 } from "./lifeState";
@@ -135,6 +136,28 @@ describe("life state", () => {
   it("applies valid positive and negative valence effects", () => {
     expect(applyLifeEffect(state, { valence: 0.25 }).valence).toBeGreaterThan(state.valence);
     expect(applyLifeEffect(state, { valence: -0.9 }).valence).toBeLessThan(state.valence);
+  });
+
+  it("applies bounded semantic outcome impulses with explicit signs", () => {
+    const neutral = { ...state, valence: 0 };
+
+    expect(applyOutcomeImpulse(neutral, "success").valence).toBeGreaterThan(0);
+    expect(applyOutcomeImpulse(neutral, "failure").valence).toBeLessThan(0);
+    expect(applyOutcomeImpulse(neutral, "interruption").valence).toBeLessThan(0);
+    expect(applyOutcomeImpulse({ ...state, valence: 0.95 }, "success").valence).toBe(1);
+    expect(applyOutcomeImpulse({ ...state, valence: -0.95 }, "failure").valence).toBe(-1);
+  });
+
+  it("moves recovery valence toward neutral without overshooting", () => {
+    expect(
+      applyLifeEffect({ ...state, valence: -0.1 }, { valenceRecovery: 0.15 }).valence,
+    ).toBe(0);
+    expect(
+      applyLifeEffect({ ...state, valence: -0.8 }, { valenceRecovery: 0.15 }).valence,
+    ).toBeCloseTo(-0.65);
+    expect(
+      applyLifeEffect({ ...state, valence: 0.1 }, { valenceRecovery: 0.15 }).valence,
+    ).toBe(0);
   });
 
   it("treats invalid effects as zero", () => {
