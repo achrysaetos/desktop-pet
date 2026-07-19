@@ -593,6 +593,64 @@ describe("AnimationController", () => {
     ).toBe(true);
   });
 
+  it("preserves a distinct user-owned pending target when an automatic return arrives", async () => {
+    const harness = createHarness();
+    harness.durations.set("snake_dance", 0.1);
+    const completion = vi.fn();
+    await harness.controller.initialize("female");
+    await harness.controller.requestMotion("arms_dance");
+    harness.controller.update(0.35);
+    await harness.controller.requestMotion("snake_dance", completion);
+    await harness.controller.requestMotion("talking");
+
+    harness.controller.update(0.1);
+
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    expect(completion).not.toHaveBeenCalled();
+
+    harness.controller.update(0.25);
+
+    expect(harness.controller.snapshot.motion).toBe("talking");
+    expect(harness.transitionStarts).toEqual([
+      "arms_dance",
+      "snake_dance",
+      "talking",
+    ]);
+    expect(completion).toHaveBeenCalledOnce();
+
+    harness.controller.update(0.2);
+    expect(completion).toHaveBeenCalledOnce();
+  });
+
+  it("carries an automatic return callback onto a distinct newer lazy target", async () => {
+    const harness = createHarness();
+    harness.durations.set("snake_dance", 0.1);
+    const completion = vi.fn();
+    await harness.controller.initialize("female");
+    await harness.controller.requestMotion("arms_dance");
+    harness.controller.update(0.35);
+    const pendingThinking = deferred<VRMAnimation | null>();
+    harness.loadMotion.mockImplementation(async (id) =>
+      id === "v2_thinking" ? pendingThinking.promise : harness.motions.get(id) ?? null,
+    );
+    await harness.controller.requestMotion("snake_dance", completion);
+    const latest = harness.controller.requestMotion("v2_thinking");
+
+    harness.controller.update(0.1);
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    expect(completion).not.toHaveBeenCalled();
+
+    pendingThinking.resolve(harness.motions.get("v2_thinking")!);
+    await expect(latest).resolves.toBe("started");
+    harness.controller.update(0.25);
+
+    expect(harness.controller.snapshot.motion).toBe("v2_thinking");
+    expect(completion).toHaveBeenCalledOnce();
+
+    harness.controller.update(0.2);
+    expect(completion).toHaveBeenCalledOnce();
+  });
+
   it.each(MOTIONS.filter(({ role }) => role === "dance").map(({ id }) => id))(
     "plays dance action %s exactly once",
     async (id) => {

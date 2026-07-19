@@ -267,10 +267,14 @@ export class AnimationController {
             onFinished,
           };
         }
-      } else if (id !== this.pendingRequest?.id) {
-        this.pendingRequest = { id, onFinished, onStarted };
       } else if (onStarted !== undefined && this.pendingRequest !== null) {
         this.pendingRequest = { ...this.pendingRequest, onStarted };
+      } else if (id !== this.pendingRequest?.id) {
+        this.pendingRequest = {
+          id,
+          onFinished,
+          onStarted: this.pendingRequest?.onStarted ?? onStarted,
+        };
       }
       return "started";
     }
