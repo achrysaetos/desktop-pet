@@ -3,7 +3,7 @@ import type { VRM } from "@pixiv/three-vrm";
 import { VRMAnimation } from "@pixiv/three-vrm-animation";
 import { describe, expect, it, vi } from "vitest";
 
-import { motionId } from "./motionManifest";
+import { motionId, productionMotions } from "./motionManifest";
 import {
   AssetRepository,
   BUNDLED_ASSET_BASE_URL,
@@ -61,6 +61,89 @@ describe("AssetRepository", () => {
     await expect(repository.loadMotion(motionId("standing_idle"))).resolves.toBe(animation);
     expect(repository.motionStatus(motionId("dance_a"))).toBe("unavailable");
     expect(repository.motionStatus(motionId("standing_idle"))).toBe("loaded");
+  });
+
+  it("caches an unavailable motion until a new repository is constructed", async () => {
+    const animation = new VRMAnimation();
+    let attempt = 0;
+    const loadAsync = vi.fn(async (): Promise<LoadedAsset> => {
+      if (attempt++ === 0) {
+        throw new Error("offline");
+      }
+
+      return { userData: { vrmAnimations: [animation] } };
+    });
+    const firstRepository = new AssetRepository({ loadAsync }, "/");
+
+    const failed = firstRepository.loadMotion(motionId("dance_a"));
+    await expect(failed).resolves.toBeNull();
+    const cached = firstRepository.loadMotion(motionId("dance_a"));
+
+    expect(cached).toBe(failed);
+    await expect(cached).resolves.toBeNull();
+    expect(loadAsync).toHaveBeenCalledOnce();
+
+    const retriedRepository = new AssetRepository({ loadAsync }, "/");
+    await expect(retriedRepository.loadMotion(motionId("dance_a"))).resolves.toBe(animation);
+    expect(loadAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps unavailable optional motions out of the compatibility map", async () => {
+    const animation = new VRMAnimation();
+    const definitions = productionMotions();
+    const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
+      if (url.endsWith("Dance A.vrma")) {
+        throw new Error("offline");
+      }
+
+      return { userData: { vrmAnimations: [animation] } };
+    });
+    const repository = new AssetRepository({ loadAsync }, "/base/");
+
+    const motions = await repository.loadMotions();
+
+    expect([...motions.keys()]).toEqual(
+      definitions.filter(({ id }) => id !== "dance_a").map(({ id }) => id),
+    );
+    expect(loadAsync.mock.calls.map(([url]) => url)).toEqual(
+      definitions.map(({ path }) => `/base/${path}`),
+    );
+    expect(repository.motionStatus(motionId("dance_a"))).toBe("unavailable");
+    expect(
+      definitions.every(({ id }) => repository.motionStatus(id) !== "unrequested"),
+    ).toBe(true);
+  });
+
+  it("rejects the compatibility map when a bootstrap motion is unavailable", async () => {
+    const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
+      if (url.endsWith("standing_idle.vrma")) {
+        throw new Error("offline");
+      }
+
+      return { userData: { vrmAnimations: [new VRMAnimation()] } };
+    });
+    const repository = new AssetRepository({ loadAsync }, "/");
+
+    await expect(repository.loadMotions()).rejects.toThrow("bootstrap motion");
+  });
+
+  it.each([
+    ["zero", []],
+    ["multiple", [new VRMAnimation(), new VRMAnimation()]],
+  ])("marks a lazy motion with %s animations unavailable and caches the result", async (_case, animations) => {
+    const loadAsync = vi.fn(async (): Promise<LoadedAsset> => ({
+      userData: { vrmAnimations: animations },
+    }));
+    const repository = new AssetRepository({ loadAsync }, "/");
+
+    const first = repository.loadMotion(motionId("v2_thinking"));
+    await expect(first).resolves.toBeNull();
+    const cached = repository.loadMotion(motionId("v2_thinking"));
+
+    expect(cached).toBe(first);
+    await expect(cached).resolves.toBeNull();
+    expect(loadAsync).toHaveBeenCalledOnce();
+    expect(repository.motionStatus(motionId("v2_thinking"))).toBe("unavailable");
   });
 
   it("rejects bootstrap when a required motion fails", async () => {
