@@ -20,11 +20,13 @@ import {
 } from "./protocol";
 
 export interface RuntimeDirector {
-  readonly hasActiveReaction: boolean;
+  readonly hasActiveBehavior: boolean;
   setSnapshot(snapshot: CharacterSnapshot): boolean;
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
   dispatchEvent(event: CharacterEvent): boolean;
   setPointer(pointer: NormalizedPointer | null): void;
+  suspend(nowMilliseconds: number): void;
+  resume(nowMilliseconds: number): void;
   tick(delta: number, physiology: PhysiologyFrame): void;
   dispose(): void;
 }
@@ -101,26 +103,34 @@ export class ProductionCharacterRuntime {
   private disposed = false;
 
   public constructor(private readonly options: ProductionCharacterRuntimeOptions) {
+    const clock = options.frameClock ?? DEFAULT_CLOCK;
     const scheduler = options.frameScheduler
       ?? (typeof window === "undefined"
         ? INERT_FRAME_SCHEDULER
         : BROWSER_FRAME_SCHEDULER);
     this.loop = new AdaptiveFrameLoop({
-      clock: options.frameClock ?? DEFAULT_CLOCK,
+      clock,
       scheduler,
-      hasContinuousActivity: () => options.director.hasActiveReaction,
+      hasContinuousActivity: () => options.director.hasActiveBehavior,
       onFrame: this.renderFrame,
-      onResume: () => {
+      onResume: (nowMilliseconds) => {
         this.options.ambient.reset();
+        this.options.director.resume(nowMilliseconds);
         if (!this.suppressResumeReset) {
           this.options.playback.resetSpringBones();
         }
+      },
+      onSuspend: (nowMilliseconds) => {
+        this.options.director.suspend(nowMilliseconds);
       },
     });
     options.view.canvas.addEventListener("webglcontextlost", this.contextLost);
     options.view.canvas.addEventListener("webglcontextrestored", this.contextRestored);
     options.page.addEventListener("visibilitychange", this.visibilityChanged);
     this.loop.setVisible(!options.page.hidden);
+    if (options.page.hidden) {
+      this.options.director.suspend(clock.nowMilliseconds());
+    }
   }
 
   public get framesPerSecond(): number {
@@ -166,6 +176,11 @@ export class ProductionCharacterRuntime {
     });
     this.options.view.setScale(snapshot.scale);
     this.loop.setPolicy(snapshot.renderPolicy);
+    if (snapshot.renderPolicy === "suspended") {
+      this.options.director.suspend(
+        (this.options.frameClock ?? DEFAULT_CLOCK).nowMilliseconds(),
+      );
+    }
     this.loop.noteActivity();
 
     try {

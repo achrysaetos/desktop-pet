@@ -14,7 +14,8 @@ export interface AdaptiveFrameLoopOptions {
   scheduler: FrameScheduler;
   hasContinuousActivity?: () => boolean;
   onFrame(delta: number): void;
-  onResume(): void;
+  onResume(nowMilliseconds: number): void;
+  onSuspend(nowMilliseconds: number): void;
 }
 
 const MAX_DELTA_SECONDS = 0.1;
@@ -117,9 +118,10 @@ export class AdaptiveFrameLoop {
     if (shouldRun && !this.running) {
       this.running = true;
       this.lastFrameAt = null;
-      this.options.onResume();
+      this.options.onResume(this.options.clock.nowMilliseconds());
       this.schedule();
     } else if (!shouldRun && this.running) {
+      this.options.onSuspend(this.options.clock.nowMilliseconds());
       this.stop();
     }
   }

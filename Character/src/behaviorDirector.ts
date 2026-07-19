@@ -11,7 +11,11 @@ import {
   type BehaviorExpression,
   type BehaviorId,
 } from "./behaviorDefinitions";
-import type { DecisionRejectionReason, DecisionTrace } from "./decisionTrace";
+import type {
+  DecisionRejectionReason,
+  DecisionTrace,
+  DecisionTraceEntry,
+} from "./decisionTrace";
 import {
   advanceLifeState,
   applyLifeEffect,
@@ -105,6 +109,7 @@ const MAXIMUM_CHOICE_COUNT = 3;
 const MINIMUM_AMBIENT_MILLISECONDS = 7_000;
 const AMBIENT_RANGE_MILLISECONDS = 8_000;
 const MOTION_DEBT_DECAY_PER_SECOND = 0.04;
+const MAXIMUM_SUSPENSION_MILLISECONDS = 60_000;
 const HIGH_MOTION_DEBT = 0.75;
 const DRIVE_RESTLESSNESS = 0.55;
 const DRIVE_LOW_ENERGY = 0.3;
@@ -132,6 +137,8 @@ export class BehaviorDirector {
   private currentTransition = motionDefinition(DEFAULT_IDLE_MOTION_ID).transitionClass;
   private nextAmbientOpportunity = Number.POSITIVE_INFINITY;
   private lastNow = Number.NEGATIVE_INFINITY;
+  private suspendedAt: number | null = null;
+  private suspended = false;
   private temperamentSeed: bigint | null = null;
   private lastDanceMotion: MotionId | null = null;
   private danceCursor = 0;
@@ -154,8 +161,12 @@ export class BehaviorDirector {
     ]));
   }
 
-  public get hasActiveReaction(): boolean {
+  public get hasActiveBehavior(): boolean {
     return this.active !== null;
+  }
+
+  public get hasActiveReaction(): boolean {
+    return this.hasActiveBehavior;
   }
 
   public get lifeState(): LifeState {
@@ -166,6 +177,69 @@ export class BehaviorDirector {
 
   public get motionDebt(): number {
     return this.debt;
+  }
+
+  public suspend(nowMilliseconds: number): void {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    const now = this.lifecycleTime(nowMilliseconds);
+    this.suspended = true;
+    this.suspendedAt = now;
+    this.pending = null;
+    this.attention.reset(now);
+    this.interruptActive(false);
+  }
+
+  public resume(nowMilliseconds: number): void {
+    if (this.disposed || !this.suspended) {
+      return;
+    }
+    const now = this.lifecycleTime(nowMilliseconds);
+    const startedAt = this.suspendedAt ?? now;
+    const elapsedMilliseconds = Math.min(
+      Math.max(0, now - startedAt),
+      MAXIMUM_SUSPENSION_MILLISECONDS,
+    );
+    const elapsedSeconds = elapsedMilliseconds / 1_000;
+    this.suspended = false;
+    this.suspendedAt = null;
+    this.pending = null;
+    if (this.state !== null && this.snapshot !== null) {
+      this.state = advanceLifeState(this.state, {
+        elapsedSeconds,
+        snapshot: this.snapshot,
+        quiet: true,
+      });
+      this.debt = clamp01(
+        this.debt - elapsedSeconds * MOTION_DEBT_DECAY_PER_SECOND,
+      );
+    }
+    this.attention.reset(now);
+    this.scheduleAmbient(now);
+    if (
+      this.active === null &&
+      this.snapshot !== null &&
+      this.snapshot.renderPolicy !== "suspended"
+    ) {
+      this.applyContextualQuiet();
+    }
+  }
+
+  public readDebugState(): Readonly<{
+    lifeState: LifeState;
+    motionDebt: number;
+    activeBehavior: BehaviorId | null;
+    lastDecision: DecisionTraceEntry | null;
+  }> {
+    const lifeState = Object.freeze(this.lifeState);
+    const lastDecision = this.options.trace?.entries().at(-1) ?? null;
+    return Object.freeze({
+      lifeState,
+      motionDebt: this.debt,
+      activeBehavior: this.active?.definition.id ?? null,
+      lastDecision,
+    });
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
@@ -209,7 +283,7 @@ export class BehaviorDirector {
   }
 
   public setPointer(pointer: NormalizedPointer | null): void {
-    if (this.disposed || this.snapshot === null) {
+    if (this.disposed || this.suspended || this.snapshot === null) {
       return;
     }
     const now = this.now();
@@ -230,7 +304,13 @@ export class BehaviorDirector {
   }
 
   public tick(delta: number, physiology: PhysiologyFrame): void {
-    if (this.disposed || this.snapshot === null || this.state === null) {
+    if (
+      this.disposed ||
+      this.suspended ||
+      this.snapshot === null ||
+      this.snapshot.renderPolicy === "suspended" ||
+      this.state === null
+    ) {
       return;
     }
     const now = this.now();
@@ -326,7 +406,11 @@ export class BehaviorDirector {
       this.interruptActive();
     }
 
-    if (this.active === null) {
+    if (
+      this.active === null &&
+      !this.suspended &&
+      snapshot.renderPolicy !== "suspended"
+    ) {
       this.applyContextualQuiet();
     }
 
@@ -365,8 +449,7 @@ export class BehaviorDirector {
     if (this.snapshot === null || this.disposed) {
       return;
     }
-    if (this.snapshot.renderPolicy === "suspended") {
-      this.queueCause(cause);
+    if (this.suspended || this.snapshot.renderPolicy === "suspended") {
       return;
     }
     if (this.active === null) {
@@ -401,9 +484,12 @@ export class BehaviorDirector {
   private startCause(cause: BehaviorCause): void {
     if (
       this.snapshot === null ||
-      this.snapshot.renderPolicy === "suspended" ||
-      this.active !== null
+      this.suspended ||
+      this.snapshot.renderPolicy === "suspended"
     ) {
+      return;
+    }
+    if (this.active !== null) {
       this.queueCause(cause);
       return;
     }
@@ -1049,6 +1135,15 @@ export class BehaviorDirector {
   private now(): number {
     const value = this.options.clock.nowMilliseconds();
     const finite = Number.isFinite(value) ? value : 0;
+    this.lastNow = Math.max(
+      Number.isFinite(this.lastNow) ? this.lastNow : finite,
+      finite,
+    );
+    return this.lastNow;
+  }
+
+  private lifecycleTime(value: number): number {
+    const finite = Number.isFinite(value) ? value : this.now();
     this.lastNow = Math.max(
       Number.isFinite(this.lastNow) ? this.lastNow : finite,
       finite,

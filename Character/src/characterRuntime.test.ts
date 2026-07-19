@@ -236,19 +236,26 @@ describe("ProductionCharacterRuntime", () => {
   });
 
   it("pauses while the page is hidden and resets spring bones on resume", async () => {
-    const harness = createHarness();
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
+    const harness = createHarness({ frameClock: clock });
     await harness.runtime.setSnapshot(rawSnapshot("1"));
     const resetsBefore = harness.playback.resetSpringBones.mock.calls.length;
 
+    clock.now = 2_000;
     harness.page.hidden = true;
     harness.page.dispatchEvent(new Event("visibilitychange"));
+    harness.page.dispatchEvent(new Event("visibilitychange"));
     expect(harness.runtime.framesPerSecond).toBe(0);
+    clock.now = 122_000;
     harness.page.hidden = false;
+    harness.page.dispatchEvent(new Event("visibilitychange"));
     harness.page.dispatchEvent(new Event("visibilitychange"));
 
     expect(harness.runtime.framesPerSecond).toBeGreaterThan(0);
     expect(harness.playback.resetSpringBones.mock.calls.length).toBe(resetsBefore + 1);
     expect(harness.ambient.reset).toHaveBeenCalledTimes(2);
+    expect(harness.director.suspend.mock.calls).toEqual([[2_000]]);
+    expect(harness.director.resume.mock.calls).toEqual([[0], [122_000]]);
   });
 
   it("resets ambient phases once when a WebGL context is restored", async () => {
@@ -275,13 +282,13 @@ describe("ProductionCharacterRuntime", () => {
     clock.now = 1_000;
     expect(harness.runtime.framesPerSecond).toBe(15);
 
-    director.activeReaction = true;
+    director.activeBehavior = true;
     harness.runtime.noteAnimationTransition();
     expect(harness.runtime.framesPerSecond).toBe(60);
     clock.now = 2_000;
     expect(harness.runtime.framesPerSecond).toBe(30);
 
-    director.activeReaction = false;
+    director.activeBehavior = false;
     expect(harness.runtime.framesPerSecond).toBe(15);
   });
 
@@ -423,10 +430,12 @@ class FakeDirector implements RuntimeDirector {
   public events: CharacterEvent[] = [];
   public pointers: Array<NormalizedPointer | null> = [];
   public dispose = vi.fn();
-  public activeReaction = false;
+  public resume = vi.fn();
+  public suspend = vi.fn();
+  public activeBehavior = false;
 
-  public get hasActiveReaction(): boolean {
-    return this.activeReaction;
+  public get hasActiveBehavior(): boolean {
+    return this.activeBehavior;
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
