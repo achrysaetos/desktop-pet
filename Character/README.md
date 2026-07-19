@@ -32,8 +32,15 @@ npm run check
 The production-only gate is also available separately:
 
 ```sh
+npm run validate:motions
 npm run check:production
 ```
+
+`validate:motions` parses all 52 manifest-listed VRMAs, requires exactly one
+finite, nonempty VRM animation in each, and applies the physical policies below.
+It then retargets every nonquarantined motion through the same clip factory used
+at runtime for both avatars. `check:production` runs this gate before building or
+copying production assets.
 
 After changing renderer TypeScript, HTML, CSS, or build configuration, regenerate
 the tracked browser artifacts and review their diff:
@@ -80,6 +87,21 @@ the declared premise remains coherent without a prop. Repeatable idles require
 special attention to the loop boundary; one-shots and dances must settle without
 a snap.
 
+The automated physical gate applies global, asset-name-independent limits:
+
+- repeatable vector tracks may differ by at most `0.02` across the loop seam;
+- repeatable rotations may differ by at most `0.05` radians;
+- a nonquarantined `inPlace` motion's net hips displacement may be at most
+  `0.05` model-space units;
+- every nonquarantined motion must retarget to a finite, nonempty clip on both
+  avatars.
+
+Quarantined assets still have to parse and contain finite animation data, but
+their failed physical policy does not block production while they remain
+unselectable. These checks do not replace visual audition: framing, foot slide,
+contacts, mid-clip root travel, fade quality, visual seam quality, gaze/expression
+compatibility, and premise coherence still require review on both avatars.
+
 Record the result by correcting the motion's declarative manifest metadata,
 including role, loop, fade, reduced-motion safety, availability, and premise.
 Keep a questionable clip `quarantined`, or mark a prop-dependent clip
@@ -94,12 +116,12 @@ inventory to generated `dist/` output without modifying it.
 
 ## Production motion policy
 
-The desktop integration keeps motion selection declarative. `standing_idle.vrma`
-is the temporary focused/thinking presentation because no dedicated focused
-VRMA is available yet. Replacing that placeholder must require only a catalog
-change. `talking.vrma` is used as a persistent speech loop only after a manual
-seam review; if it does not loop cleanly, production uses standing idle with
-bounded procedural vowel expressions.
+The desktop integration keeps motion selection declarative. Only manifest clips
+declared as enabled, premise-free, repeatable idles may become persistent body
+carriers. Thinking and talking assets are bounded one-shots chosen by the
+behavior director; streaming uses restrained procedural vowel expressions
+continuously and only occasional full-body talking gestures. No conspicuous
+talking clip is hard-looped for the duration of a response.
 
 Production resources are generated from the tracked sources and committed under
 `Embedded/` for deterministic native packaging. Generated `dist/`,
@@ -109,10 +131,11 @@ the macOS application bundle. The byte-identical VRM files retain inert
 license/source URLs in binary metadata; the production CSP and WebKit file-read
 scope prevent those strings from becoming network access.
 
-To replace a motion, update the declarative catalog path/role, its catalog
-tests, and the expected production asset inventory. Do not add asset-specific
-branches to the behavior director. A persistent motion must also pass a manual
-loop-seam review before its catalog entry is marked persistent-suitable.
+To replace a motion, update its manifest path and physical policy, the semantic
+behavior definition that owns it, relevant tests, and the generated production
+asset inventory. Do not add asset-specific branches to the behavior director.
+An enabled repeatable motion must pass the automated seam limits and manual
+two-avatar loop review before it can ship as a persistent carrier.
 
 Renderer failure is intentionally nonfatal to the desktop app. The native
 status menu exposes **Retry Character** after fallback while the Codex session,
