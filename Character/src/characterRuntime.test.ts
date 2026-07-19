@@ -279,6 +279,89 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.resume.mock.calls).toEqual([[0], [122_000]]);
   });
 
+  it.each([
+    ["ready", { mode: "ready", isStreaming: false }, 0.35],
+    ["working", { mode: "working", isStreaming: false }, 0.85],
+    ["streaming", { mode: "ready", isStreaming: true }, 0.85],
+  ])(
+    "does not treat active-policy %s lifecycle suspension as visible quiet",
+    async (_label, snapshotOverrides, engagementTarget) => {
+      const clock: BehaviorClock & { now: number } = {
+        now: 0,
+        nowMilliseconds() { return this.now; },
+      };
+      const completions: Array<(result: "finished" | "unavailable") => void> = [];
+      const acknowledge = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "acknowledge")!;
+      const director = new BehaviorDirector(
+        {
+          applyPresentation: vi.fn(),
+          applyPhysiology: vi.fn(),
+          cancelFullBody: vi.fn(),
+          playFullBody: (_request, completion) => completions.push(completion),
+        },
+        new AttentionController(),
+        {
+          clock,
+          random: { reseed: vi.fn(), next: () => 0 },
+          definitions: [
+            BEHAVIOR_DEFINITIONS.find(({ id }) => id === "quietPresence")!,
+            {
+              ...acknowledge,
+              motions: ["nod"],
+              effects: {
+                energy: -0.1,
+                restlessness: -0.1,
+                engagement: 0.1,
+                valence: 0.4,
+              },
+            },
+          ],
+          isMotionAvailable: () => true,
+        },
+      );
+      const harness = createHarness({ frameClock: clock, runtimeDirector: director });
+      await harness.runtime.setSnapshot(rawSnapshot("1", {
+        ...snapshotOverrides,
+        renderPolicy: "active",
+      }));
+      expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+      clock.now = 350;
+      director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
+      expect(completions).toHaveLength(1);
+      completions[0]!("finished");
+      const beforeSuspend = director.lifeState;
+      expect(beforeSuspend.energy).toBeCloseTo(0.455, 10);
+      expect(beforeSuspend.restlessness).toBeCloseTo(0.05, 10);
+
+      clock.now = 1_000;
+      harness.page.hidden = true;
+      harness.page.dispatchEvent(new Event("visibilitychange"));
+      harness.page.dispatchEvent(new Event("visibilitychange"));
+      clock.now = 121_000;
+      harness.page.hidden = false;
+      harness.page.dispatchEvent(new Event("visibilitychange"));
+      harness.page.dispatchEvent(new Event("visibilitychange"));
+      const afterResume = director.lifeState;
+
+      expect({
+        energy: afterResume.energy,
+        restlessness: afterResume.restlessness,
+      }).toEqual({
+        energy: beforeSuspend.energy,
+        restlessness: beforeSuspend.restlessness,
+      });
+      expect(afterResume.engagement).toBeCloseTo(
+        engagementTarget +
+          (beforeSuspend.engagement - engagementTarget) * Math.exp(-0.2 * 60),
+        10,
+      );
+      expect(afterResume.valence).toBeCloseTo(
+        beforeSuspend.valence * Math.exp(-0.04 * 60),
+        10,
+      );
+    },
+  );
+
   it("resets ambient phases once when a WebGL context is restored", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));

@@ -212,7 +212,7 @@ export class BehaviorDirector {
       this.state = advanceLifeState(this.state, {
         elapsedSeconds,
         snapshot: this.snapshot,
-        quiet: true,
+        quiet: false,
       });
       this.debt = clamp01(
         this.debt - elapsedSeconds * MOTION_DEBT_DECAY_PER_SECOND,
