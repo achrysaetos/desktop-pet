@@ -36,7 +36,7 @@ xcodebuild test \
 
 ## Folder and task management
 
-Desktop Pet persists only the selected normalized folder, selected task ID, collapsed state, and versioned character preferences. Character preferences contain avatar, size, normalized display placement, interaction/motion settings, and celebration timing; they contain no task content. The control panel remains anchored beside the character and has no independently persisted position. The app does not persist prompts, responses, credentials, environment variables, or protocol traffic.
+Desktop Pet persists only the selected normalized folder, selected task ID, collapsed state, and versioned character preferences. Character preferences contain avatar, size, normalized display placement, and interaction/motion settings; they contain no task content. The control panel remains anchored beside the character and has no independently persisted position. The app does not persist prompts, responses, credentials, environment variables, or protocol traffic.
 
 At startup it connects to app-server and validates the saved folder. A saved task is resumed; if that task is specifically stale or unavailable, a fresh task is started in the same folder. Authentication, transport, configuration, and other resume failures remain visible errors and do not silently create a replacement.
 

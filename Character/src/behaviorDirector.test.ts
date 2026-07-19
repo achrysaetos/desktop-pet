@@ -323,7 +323,7 @@ describe("BehaviorDirector", () => {
     expect(harness.reactions).toHaveLength(1);
   });
 
-  it("maps completion and explicit celebration variants to reactions", () => {
+  it("maps current completions to nods while retaining legacy v2 celebration variants", () => {
     const cases: Array<[CharacterEvent, BehaviorReaction["motion"]]> = [
       [makeCompletion(1n, "standard"), "nod"],
       [makeCompletion(1n, "external"), "nod"],

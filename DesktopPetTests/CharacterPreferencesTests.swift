@@ -3,7 +3,7 @@ import XCTest
 @testable import DesktopPet
 
 final class CharacterPreferencesTests: XCTestCase {
-    func testDefaultsAndAllValuesPersistInOneVersionedJSONPreference() throws {
+    func testPreferencesPersistWithoutCelebrationStateAndDecodeLegacyCelebrationKeys() throws {
         let suite = "CharacterPreferencesTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -15,8 +15,7 @@ final class CharacterPreferencesTests: XCTestCase {
                 scale: .medium,
                 clickThrough: false,
                 pausedAnimations: false,
-                forceReducedMotion: false,
-                nextDance: .arms
+                forceReducedMotion: false
             )
         )
 
@@ -27,16 +26,24 @@ final class CharacterPreferencesTests: XCTestCase {
             scale: .large,
             clickThrough: true,
             pausedAnimations: true,
-            forceReducedMotion: true,
-            lastCelebrationTime: Date(timeIntervalSince1970: 1234),
-            nextDance: .snake
+            forceReducedMotion: true
         )
         XCTAssertTrue(store.save(expected))
         XCTAssertEqual(store.load(), expected)
-        XCTAssertNotNil(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+        let data = try XCTUnwrap(defaults.data(forKey: UserDefaultsCharacterPreferencesStore.key))
+        let savedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(savedJSON["version"] as? Int, CharacterPreferences.version)
+        XCTAssertNil(savedJSON["lastCelebrationTime"])
+        XCTAssertNil(savedJSON["nextDance"])
         XCTAssertEqual(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("pet.character") }, [
             UserDefaultsCharacterPreferencesStore.key,
         ])
+
+        var legacyJSON = savedJSON
+        legacyJSON["lastCelebrationTime"] = 1_234
+        legacyJSON["nextDance"] = "snake"
+        defaults.set(try JSONSerialization.data(withJSONObject: legacyJSON), forKey: UserDefaultsCharacterPreferencesStore.key)
+        XCTAssertEqual(store.load(), expected)
     }
 
     func testCharacterSizesAreExact() {
@@ -53,9 +60,7 @@ final class CharacterPreferencesTests: XCTestCase {
             scale: .large,
             clickThrough: true,
             pausedAnimations: true,
-            forceReducedMotion: true,
-            lastCelebrationTime: Date(timeIntervalSince1970: 1234),
-            nextDance: .snake
+            forceReducedMotion: true
         )
 
         XCTAssertTrue(preferences.resetLaunchControls())
@@ -66,8 +71,6 @@ final class CharacterPreferencesTests: XCTestCase {
         XCTAssertEqual(preferences.screenNumber, 7)
         XCTAssertEqual(preferences.avatar, .male)
         XCTAssertEqual(preferences.scale, .large)
-        XCTAssertEqual(preferences.lastCelebrationTime, Date(timeIntervalSince1970: 1234))
-        XCTAssertEqual(preferences.nextDance, .snake)
         XCTAssertFalse(preferences.resetLaunchControls())
     }
 

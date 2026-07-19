@@ -34,16 +34,6 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
     )
 }
 
-struct CharacterCelebrationState: Equatable, Sendable {
-    var lastCelebrationTime: Date?
-    var nextDance: CharacterDance
-
-    static let `default` = CharacterCelebrationState(
-        lastCelebrationTime: nil,
-        nextDance: .arms
-    )
-}
-
 protocol CharacterDebounceCancellation: AnyObject {
     func cancel()
 }
@@ -86,8 +76,6 @@ private final class CharacterTaskDebounceCancellation: CharacterDebounceCancella
 @MainActor
 final class CharacterStateAdapter {
     static let streamingDebounceSeconds: TimeInterval = 0.7
-    static let celebrationMinimumTurnSeconds: TimeInterval = 20
-    static let celebrationCooldownSeconds: TimeInterval = 15 * 60
 
     private struct SnapshotContent: Equatable {
         let mode: CharacterMode
@@ -105,7 +93,6 @@ final class CharacterStateAdapter {
         let taskID: String?
         let turnID: String
         let petOwned: Bool
-        let startedAt: Date
     }
 
     private struct TerminalIdentity: Hashable {
@@ -120,13 +107,10 @@ final class CharacterStateAdapter {
     }
 
     private let scheduler: any CharacterDebounceScheduling
-    private let now: @MainActor () -> Date
-    private let persistCelebrationState: @MainActor (CharacterCelebrationState) -> Void
     private let onSnapshot: @MainActor (CharacterSnapshot) -> Void
     private let onEvent: @MainActor (CharacterEvent) -> Void
 
     private(set) var snapshot: CharacterSnapshot?
-    private(set) var celebrationState: CharacterCelebrationState
     private var snapshotContent: SnapshotContent?
     private var snapshotRevision: UInt64 = 0
     private var nextEventSequence: UInt64 = 0
@@ -144,16 +128,10 @@ final class CharacterStateAdapter {
 
     init(
         scheduler: any CharacterDebounceScheduling = CharacterTaskDebounceScheduler(),
-        now: @escaping @MainActor () -> Date = Date.init,
-        celebrationState: CharacterCelebrationState = .default,
-        persistCelebrationState: @escaping @MainActor (CharacterCelebrationState) -> Void = { _ in },
         onSnapshot: @escaping @MainActor (CharacterSnapshot) -> Void,
         onEvent: @escaping @MainActor (CharacterEvent) -> Void
     ) {
         self.scheduler = scheduler
-        self.now = now
-        self.celebrationState = celebrationState
-        self.persistCelebrationState = persistCelebrationState
         self.onSnapshot = onSnapshot
         self.onEvent = onEvent
     }
@@ -295,8 +273,7 @@ final class CharacterStateAdapter {
                 trackedTurn = TrackedTurn(
                     taskID: presentation.taskID,
                     turnID: turnID,
-                    petOwned: presentation.petOwnsTurn,
-                    startedAt: now()
+                    petOwned: presentation.petOwnsTurn
                 )
             }
             return []
@@ -324,27 +301,8 @@ final class CharacterStateAdapter {
     }
 
     private func completionEvent(for turn: TrackedTurn) -> PendingEvent {
-        guard turn.petOwned else {
-            return PendingEvent(kind: .turnCompleted(.external), importance: .normal)
-        }
-        let currentTime = now()
-        let lastedLongEnough = currentTime.timeIntervalSince(turn.startedAt)
-            >= Self.celebrationMinimumTurnSeconds
-        let cooldownPassed = celebrationState.lastCelebrationTime.map {
-            currentTime.timeIntervalSince($0) >= Self.celebrationCooldownSeconds
-        } ?? true
-        guard lastedLongEnough, cooldownPassed else {
-            return PendingEvent(kind: .turnCompleted(.standard), importance: .normal)
-        }
-
-        let dance = celebrationState.nextDance
-        celebrationState.lastCelebrationTime = currentTime
-        celebrationState.nextDance = dance.next
-        persistCelebrationState(celebrationState)
-        return PendingEvent(
-            kind: .turnCompleted(dance == .arms ? .celebrationArms : .celebrationSnake),
-            importance: .normal
-        )
+        let completion: CharacterTurnCompletion = turn.petOwned ? .standard : .external
+        return PendingEvent(kind: .turnCompleted(completion), importance: .normal)
     }
 
     private func updateRequests(

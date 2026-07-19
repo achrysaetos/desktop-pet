@@ -9,7 +9,6 @@ final class CharacterStateAdapterTests: XCTestCase {
         var snapshots: [CharacterSnapshot] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
             onSnapshot: { snapshots.append($0) },
             onEvent: { events.append($0) }
         )
@@ -46,19 +45,11 @@ final class CharacterStateAdapterTests: XCTestCase {
         XCTAssertEqual(events[0].kind, .requestArrived)
     }
 
-    func testCompletionPolicyTracksOwnershipDurationCooldownAndAlternation() {
+    func testCompletionPolicyClassifiesPetOwnedAndExternalTurnsWithoutCelebrationState() {
         let scheduler = ManualCharacterDebounceScheduler()
-        var now = Date(timeIntervalSince1970: 1_000)
         var events: [CharacterEvent] = []
-        var persisted: [CharacterCelebrationState] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { now },
-            celebrationState: CharacterCelebrationState(
-                lastCelebrationTime: nil,
-                nextDance: .arms
-            ),
-            persistCelebrationState: { persisted.append($0) },
             onSnapshot: { _ in },
             onEvent: { events.append($0) }
         )
@@ -68,24 +59,16 @@ final class CharacterStateAdapterTests: XCTestCase {
             presentation: state(health: .working, turnID: "pet-1", petOwnsTurn: true),
             configuration: .default
         )
-        now.addTimeInterval(20)
         adapter.update(
             presentation: state(turnStatus: .completed),
             configuration: .default
         )
-        adapter.update(
-            presentation: state(turnStatus: .completed),
-            configuration: .default
-        )
-        XCTAssertEqual(events.map(\.kind), [.turnCompleted(.celebrationArms)])
-        XCTAssertEqual(persisted.last?.lastCelebrationTime, now)
-        XCTAssertEqual(persisted.last?.nextDance, .snake)
+        XCTAssertEqual(events.map(\.kind), [.turnCompleted(.standard)])
 
         adapter.update(
             presentation: state(health: .working, turnID: "pet-2", petOwnsTurn: true),
             configuration: .default
         )
-        now.addTimeInterval(20)
         adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
         XCTAssertEqual(events.last?.kind, .turnCompleted(.standard))
 
@@ -93,19 +76,8 @@ final class CharacterStateAdapterTests: XCTestCase {
             presentation: state(health: .working, turnID: "external-1", petOwnsTurn: false),
             configuration: .default
         )
-        now.addTimeInterval(30)
         adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
         XCTAssertEqual(events.last?.kind, .turnCompleted(.external))
-
-        now.addTimeInterval(901)
-        adapter.update(
-            presentation: state(health: .working, turnID: "pet-3", petOwnsTurn: true),
-            configuration: .default
-        )
-        now.addTimeInterval(20)
-        adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
-        XCTAssertEqual(events.last?.kind, .turnCompleted(.celebrationSnake))
-        XCTAssertEqual(persisted.last?.nextDance, .arms)
     }
 
     func testTerminalEventIsPublishedAfterItsAuthoritativeSnapshotConfiguration() {
@@ -113,7 +85,6 @@ final class CharacterStateAdapterTests: XCTestCase {
         var callbacks: [String] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
             onSnapshot: { snapshot in
                 callbacks.append("snapshot:\(snapshot.panelSide?.rawValue ?? "none")")
             },
@@ -162,7 +133,6 @@ final class CharacterStateAdapterTests: XCTestCase {
         var events: [CharacterEvent] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
             onSnapshot: { _ in },
             onEvent: { events.append($0) }
         )
@@ -199,7 +169,6 @@ final class CharacterStateAdapterTests: XCTestCase {
         var snapshots: [CharacterSnapshot] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
             onSnapshot: { snapshots.append($0) },
             onEvent: { _ in }
         )

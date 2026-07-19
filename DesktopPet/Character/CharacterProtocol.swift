@@ -91,8 +91,6 @@ enum CharacterTurnCompletion: String, Codable, CaseIterable, Equatable, Sendable
 enum CharacterDance: String, Codable, CaseIterable, Equatable, Sendable {
     case arms
     case snake
-
-    var next: CharacterDance { self == .arms ? .snake : .arms }
 }
 
 struct CharacterSnapshot: Codable, Equatable, Sendable {

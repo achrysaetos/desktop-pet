@@ -207,12 +207,6 @@ final class CharacterCoordinator: NSObject {
         positionConversationPanel()
 
         stateAdapter = CharacterStateAdapter(
-            celebrationState: preferences.celebrationState,
-            persistCelebrationState: { [weak self] state in
-                guard let self else { return }
-                self.preferences.apply(state)
-                self.persistPreferences()
-            },
             onSnapshot: { [weak self] snapshot in
                 self?.webViewHost?.replaceSnapshot(snapshot)
             },
