@@ -262,6 +262,27 @@ describe("AnimationController", () => {
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
   });
 
+  it("does not attach or complete a motion whose load finishes after disposal", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    const pendingThinking = deferred<VRMAnimation | null>();
+    const completion = vi.fn();
+    harness.loadMotion.mockImplementation(async (id) =>
+      id === "v2_thinking" ? pendingThinking.promise : harness.motions.get(id) ?? null,
+    );
+
+    const stale = harness.controller.requestMotion("v2_thinking", completion);
+    harness.controller.dispose();
+    pendingThinking.resolve(harness.motions.get("v2_thinking")!);
+
+    await expect(stale).resolves.toBe("superseded");
+    expect(
+      harness.createdClips.filter(({ id }) => id === "v2_thinking"),
+    ).toHaveLength(0);
+    expect(completion).not.toHaveBeenCalled();
+    expect(harness.scene.children).toEqual([]);
+  });
+
   it("retains the current avatar when the latest replacement fails", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
@@ -539,6 +560,39 @@ describe("AnimationController", () => {
     expect(harness.controller.snapshot.motion).toBe("v2_thinking");
   });
 
+  it("serializes an early one-shot return through its active entry fade", async () => {
+    const harness = createHarness();
+    harness.durations.set("snake_dance", 0.1);
+    const completion = vi.fn();
+    await harness.controller.initialize("female");
+    await harness.controller.requestMotion("arms_dance");
+    harness.controller.update(0.35);
+    const mixer = harness.mixers[0]!;
+    const arms = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+
+    await harness.controller.requestMotion("snake_dance", completion);
+    const snake = mixer.existingAction(harness.clips.get("snake_dance")!)!;
+    await harness.controller.requestMotion("standing_idle");
+    harness.controller.update(0.1);
+
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    expect(arms.isRunning()).toBe(true);
+    expect(completion).not.toHaveBeenCalled();
+
+    harness.controller.update(0.25);
+
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+    expect(arms.isRunning()).toBe(false);
+    expect(completion).toHaveBeenCalledOnce();
+
+    harness.controller.update(0.35);
+
+    expect(snake.isRunning()).toBe(false);
+    expect(
+      mixer.existingAction(harness.clips.get("standing_idle")!)!.isRunning(),
+    ).toBe(true);
+  });
+
   it.each(MOTIONS.filter(({ role }) => role === "dance").map(({ id }) => id))(
     "plays dance action %s exactly once",
     async (id) => {
@@ -587,6 +641,31 @@ describe("AnimationController", () => {
     expect(
       harness.createdClips.filter(({ id }) => id === "v2_thinking"),
     ).toHaveLength(1);
+  });
+
+  it("gives concurrent same-ID lazy requests to the latest owner and creates one action", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    const pendingThinking = deferred<VRMAnimation | null>();
+    harness.loadMotion.mockImplementation(async (id) =>
+      id === "v2_thinking" ? pendingThinking.promise : harness.motions.get(id) ?? null,
+    );
+    const mixer = harness.mixers[0]!;
+    const clipAction = vi.spyOn(mixer, "clipAction");
+
+    const first = harness.controller.requestMotion("v2_thinking");
+    const latest = harness.controller.requestMotion("v2_thinking");
+    pendingThinking.resolve(harness.motions.get("v2_thinking")!);
+
+    await expect(first).resolves.toBe("superseded");
+    await expect(latest).resolves.toBe("started");
+    expect(
+      harness.createdClips.filter(({ id }) => id === "v2_thinking"),
+    ).toHaveLength(1);
+    expect(clipAction).toHaveBeenCalledOnce();
+    expect(
+      mixer.existingAction(harness.clips.get("v2_thinking")!),
+    ).not.toBeNull();
   });
 
   it("stops, uncaches, removes, and disposes its active avatar exactly once", async () => {

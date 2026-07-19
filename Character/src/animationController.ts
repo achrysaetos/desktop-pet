@@ -90,6 +90,7 @@ interface QueuedReturn {
 interface MotionRequest {
   id: MotionId;
   onFinished?: () => void;
+  onStarted?: () => void;
 }
 
 export class AnimationController {
@@ -241,6 +242,14 @@ export class AnimationController {
       return "superseded";
     }
 
+    return this.acceptAvailableMotion(id, onFinished);
+  }
+
+  private acceptAvailableMotion(
+    id: MotionId,
+    onFinished?: () => void,
+    onStarted?: () => void,
+  ): MotionPlaybackResult {
     const loop = motionDefinition(id).loop;
     if (this.fade !== null) {
       if (id === this.fade.targetId) {
@@ -259,17 +268,21 @@ export class AnimationController {
           };
         }
       } else if (id !== this.pendingRequest?.id) {
-        this.pendingRequest = { id, onFinished };
+        this.pendingRequest = { id, onFinished, onStarted };
+      } else if (onStarted !== undefined && this.pendingRequest !== null) {
+        this.pendingRequest = { ...this.pendingRequest, onStarted };
       }
       return "started";
     }
 
     if (id === this.state.motion) {
+      onStarted?.();
       return "started";
     }
 
     this.playbackGeneration += 1;
     this.startTransition(id, onFinished);
+    onStarted?.();
     return "started";
   }
 
@@ -292,6 +305,7 @@ export class AnimationController {
         if (pending !== null && pending.id !== this.state.motion) {
           this.playbackGeneration += 1;
           this.startTransition(pending.id, pending.onFinished);
+          pending.onStarted?.();
         }
       }
     }
@@ -303,9 +317,11 @@ export class AnimationController {
       queuedReturn.generation === this.playbackGeneration &&
       this.oneShot?.generation === queuedReturn.generation
     ) {
-      this.playbackGeneration += 1;
-      this.startTransition(queuedReturn.motion);
-      queuedReturn.onFinished?.();
+      this.acceptAvailableMotion(
+        queuedReturn.motion,
+        undefined,
+        queuedReturn.onFinished,
+      );
     }
   }
 
