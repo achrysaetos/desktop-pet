@@ -13,7 +13,6 @@ import {
 import {
   bootstrapMotions,
   motionDefinition,
-  productionMotions,
   type MotionId,
 } from "./motionManifest";
 
@@ -106,28 +105,6 @@ export class AssetRepository implements MotionAssetLoading {
         `Required bootstrap motion ${unavailable[0]} is unavailable`,
       );
     }
-  }
-
-  public async loadMotions(): Promise<ReadonlyMap<MotionId, VRMAnimation>> {
-    const definitions = productionMotions();
-    const entries = await Promise.all(
-      definitions.map(async ({ id }) => [id, await this.loadMotion(id)] as const),
-    );
-    const motions = new Map<MotionId, VRMAnimation>();
-
-    for (const [id, animation] of entries) {
-      if (animation !== null) {
-        motions.set(id, animation);
-      }
-    }
-
-    for (const { id } of bootstrapMotions()) {
-      if (!motions.has(id)) {
-        throw new Error(`Required bootstrap motion ${id} is unavailable`);
-      }
-    }
-
-    return motions;
   }
 
   public async loadAvatar(id: AvatarId): Promise<VRM> {

@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AnimationController } from "./animationController";
 import { BehaviorDirector } from "./behaviorDirector";
-import { MOTIONS, type MotionId } from "./catalog";
+import { type MotionId } from "./catalog";
 import type { CharacterEvent, CharacterSnapshot } from "./protocol";
 import {
   VrmBehaviorApplicator,
@@ -33,9 +33,9 @@ describe("character behavior integration", () => {
       scene: new Scene(),
       assets: {
         loadAvatar: vi.fn(async () => vrm),
-        loadMotions: vi.fn(async () => new Map(
-          MOTIONS.map(({ id }) => [id, new VRMAnimation()] as const),
-        )),
+        loadBootstrap: vi.fn(async () => undefined),
+        loadMotion: vi.fn(async () => new VRMAnimation()),
+        motionStatus: vi.fn((): "loaded" => "loaded"),
       },
       adapters: {
         prepareVrm: vi.fn(),
@@ -67,6 +67,7 @@ describe("character behavior integration", () => {
     );
     director.setSnapshot(snapshot(1n));
     director.dispatchEvent(event(1n, "requestArrived"));
+    await vi.waitFor(() => expect(transitionStarts).toEqual(["nod"]));
     controller.update(0.1);
 
     director.setSnapshot(snapshot(2n, {
@@ -80,15 +81,24 @@ describe("character behavior integration", () => {
     controller.update(0.15);
     controller.update(0.36);
 
+    await vi.waitFor(() =>
+      expect(transitionStarts).toEqual(["nod", "standing_idle"]),
+    );
+
     expect(completed).toEqual([2n]);
     expect(controller.snapshot.motion).toBe("standing_idle");
     expect(director.hasActiveReaction).toBe(true);
     expect(transitionStarts).toEqual(["nod", "standing_idle"]);
 
     controller.update(0.25);
+    await vi.waitFor(() =>
+      expect(controller.snapshot.motion).toBe("head_shake"),
+    );
     expect(controller.snapshot.motion).toBe("head_shake");
     controller.update(0.25);
     controller.update(0.3);
+
+    await vi.waitFor(() => expect(completed).toEqual([2n, 3n]));
 
     expect(completed).toEqual([2n, 3n]);
     expect(director.hasActiveReaction).toBe(false);

@@ -14,7 +14,7 @@ import {
   type AnimationAssets,
   type PlaybackAdapters,
 } from "./animationController";
-import { MOTIONS, type MotionId } from "./catalog";
+import { type MotionId } from "./catalog";
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 
 describe("production VRM playback hardening", () => {
@@ -65,7 +65,11 @@ describe("production VRM playback hardening", () => {
       },
     });
 
-    await expect(controller.initialize("female")).rejects.toThrow("clip failed");
+    await expect(controller.initialize("female")).resolves.toBe("applied");
+    await expect(controller.requestMotion("v2_thinking")).rejects.toThrow(
+      "clip failed",
+    );
+    controller.dispose();
 
     expect(stopAllAction).toHaveBeenCalledOnce();
     expect(uncacheClip).toHaveBeenCalledOnce();
@@ -133,11 +137,19 @@ function fakeVrm(): VRM {
 }
 
 function assetsFor(vrm: VRM): AnimationAssets {
+  const motions = new Map<MotionId, VRMAnimation>();
   return {
     loadAvatar: vi.fn(async () => vrm),
-    loadMotions: vi.fn(async () => new Map(
-      MOTIONS.map(({ id }) => [id, new VRMAnimation()] as const),
-    )),
+    loadBootstrap: vi.fn(async () => undefined),
+    loadMotion: vi.fn(async (id) => {
+      let animation = motions.get(id);
+      if (animation === undefined) {
+        animation = new VRMAnimation();
+        motions.set(id, animation);
+      }
+      return animation;
+    }),
+    motionStatus: vi.fn((): "loaded" => "loaded"),
   };
 }
 

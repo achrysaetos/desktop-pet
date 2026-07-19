@@ -3,7 +3,7 @@ import type { VRM } from "@pixiv/three-vrm";
 import { VRMAnimation } from "@pixiv/three-vrm-animation";
 import { describe, expect, it, vi } from "vitest";
 
-import { motionId, productionMotions } from "./motionManifest";
+import { motionId } from "./motionManifest";
 import {
   AssetRepository,
   BUNDLED_ASSET_BASE_URL,
@@ -19,6 +19,15 @@ function fakeVrm(): VRM {
 }
 
 describe("AssetRepository", () => {
+  it("exposes only per-motion loading after the controller migration", () => {
+    const repository = new AssetRepository(
+      { loadAsync: vi.fn() },
+      "/",
+    );
+
+    expect("loadMotions" in repository).toBe(false);
+  });
+
   it("uses the restricted asset scheme only for packaged file pages", () => {
     expect(BUNDLED_ASSET_BASE_URL).toBe("desktop-pet-asset://runtime/");
     expect(runtimeAssetBaseUrl("file:", "./")).toBe(
@@ -86,45 +95,6 @@ describe("AssetRepository", () => {
     const retriedRepository = new AssetRepository({ loadAsync }, "/");
     await expect(retriedRepository.loadMotion(motionId("dance_a"))).resolves.toBe(animation);
     expect(loadAsync).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps unavailable optional motions out of the compatibility map", async () => {
-    const animation = new VRMAnimation();
-    const definitions = productionMotions();
-    const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
-      if (url.endsWith("Dance A.vrma")) {
-        throw new Error("offline");
-      }
-
-      return { userData: { vrmAnimations: [animation] } };
-    });
-    const repository = new AssetRepository({ loadAsync }, "/base/");
-
-    const motions = await repository.loadMotions();
-
-    expect([...motions.keys()]).toEqual(
-      definitions.filter(({ id }) => id !== "dance_a").map(({ id }) => id),
-    );
-    expect(loadAsync.mock.calls.map(([url]) => url)).toEqual(
-      definitions.map(({ path }) => `/base/${path}`),
-    );
-    expect(repository.motionStatus(motionId("dance_a"))).toBe("unavailable");
-    expect(
-      definitions.every(({ id }) => repository.motionStatus(id) !== "unrequested"),
-    ).toBe(true);
-  });
-
-  it("rejects the compatibility map when a bootstrap motion is unavailable", async () => {
-    const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
-      if (url.endsWith("standing_idle.vrma")) {
-        throw new Error("offline");
-      }
-
-      return { userData: { vrmAnimations: [new VRMAnimation()] } };
-    });
-    const repository = new AssetRepository({ loadAsync }, "/");
-
-    await expect(repository.loadMotions()).rejects.toThrow("bootstrap motion");
   });
 
   it.each([
