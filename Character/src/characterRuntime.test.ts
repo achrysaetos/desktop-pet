@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { AmbientFrame } from "./ambientScheduler";
+import type { PhysiologyFrame } from "./ambientScheduler";
 import {
   BehaviorDirector,
   type BehaviorReaction,
@@ -422,16 +422,15 @@ class FakeDirector implements RuntimeDirector {
     this.pointers.push(pointer);
   }
 
-  public tick(_delta: number, _ambient: AmbientFrame): void {}
+  public tick(_delta: number, _physiology: PhysiologyFrame): void {}
 }
 
 class FakeAmbient implements RuntimeAmbient {
   public configure = vi.fn();
   public dispose = vi.fn();
   public reset = vi.fn();
-  public tick = vi.fn((): AmbientFrame => ({
+  public tick = vi.fn((): PhysiologyFrame => ({
     blinkWeight: 0,
-    unattendedGaze: null,
     vowelWeight: 0,
   }));
 }

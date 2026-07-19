@@ -1,4 +1,7 @@
-import type { AmbientConfiguration, AmbientFrame } from "./ambientScheduler";
+import type {
+  AmbientConfiguration,
+  PhysiologyFrame,
+} from "./ambientScheduler";
 import {
   AdaptiveFrameLoop,
   BROWSER_FRAME_SCHEDULER,
@@ -22,14 +25,14 @@ export interface RuntimeDirector {
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
   dispatchEvent(event: CharacterEvent): boolean;
   setPointer(pointer: NormalizedPointer | null): void;
-  tick(delta: number, ambient: AmbientFrame): void;
+  tick(delta: number, physiology: PhysiologyFrame): void;
   dispose(): void;
 }
 
 export interface RuntimeAmbient {
   configure(configuration: AmbientConfiguration): void;
   reset(): void;
-  tick(): AmbientFrame;
+  tick(): PhysiologyFrame;
   dispose(): void;
 }
 
@@ -315,8 +318,8 @@ export class ProductionCharacterRuntime {
   }
 
   private readonly renderFrame = (delta: number): void => {
-    const ambient = this.options.ambient.tick();
-    this.options.director.tick(delta, ambient);
+    const physiology = this.options.ambient.tick();
+    this.options.director.tick(delta, physiology);
     this.options.playback.update(delta);
     this.options.view.render();
   };

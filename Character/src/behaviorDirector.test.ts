@@ -385,7 +385,6 @@ describe("BehaviorDirector", () => {
     harness.director.setPointer({ x: 1, y: 0 });
     harness.director.tick(0.125, {
       blinkWeight: 0.5,
-      unattendedGaze: null,
       vowelWeight: 0.2,
     });
 
@@ -404,7 +403,6 @@ describe("BehaviorDirector", () => {
     harness.director.setSnapshot(makeSnapshot(2n, { reducedMotion: true }));
     harness.director.tick(0.125, {
       blinkWeight: 0.25,
-      unattendedGaze: { x: 1, y: 1 },
       vowelWeight: 0.2,
     });
     expect(harness.procedural.at(-1)).toMatchObject({

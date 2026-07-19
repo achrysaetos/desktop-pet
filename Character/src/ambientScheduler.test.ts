@@ -24,33 +24,12 @@ describe("AmbientScheduler", () => {
     expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
   });
 
-  it("looks away every 8-16 seconds for 1-2 seconds", () => {
+  it("emits exactly physiology keys and never owns unattended gaze", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);
 
-    clock.now = 7_999;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 8_000;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
-    clock.now = 8_999;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
-    clock.now = 9_000;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 16_999;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 17_000;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
-  });
-
-  it("keeps restrained blinking but disables unattended gaze under reduced motion", () => {
-    const clock = fakeClock();
-    const scheduler = new AmbientScheduler(clock, () => 0);
-    scheduler.configure({ reducedMotion: true, speaking: false });
-
-    clock.now = 4_090;
-    expect(scheduler.tick().blinkWeight).toBe(1);
-    clock.now = 8_000;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
+    expect(scheduler.tick()).toEqual({ blinkWeight: 0, vowelWeight: 0 });
+    expect("unattendedGaze" in scheduler.tick()).toBe(false);
   });
 
   it("emits bounded speech vowel pulses only while speaking", () => {
@@ -68,25 +47,15 @@ describe("AmbientScheduler", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);
 
-    clock.now = 8_050;
-    expect(scheduler.tick()).toMatchObject({
-      blinkWeight: 0,
-      unattendedGaze: { x: 0, y: 0 },
-    });
+    clock.now = 4_090;
+    expect(scheduler.tick().blinkWeight).toBe(1);
 
     scheduler.reset();
-    expect(scheduler.tick()).toMatchObject({
-      blinkWeight: 0,
-      unattendedGaze: null,
-    });
-    clock.now = 12_049;
+    expect(scheduler.tick()).toEqual({ blinkWeight: 0, vowelWeight: 0 });
+    clock.now = 8_089;
     expect(scheduler.tick().blinkWeight).toBe(0);
-    clock.now = 12_095;
+    clock.now = 8_135;
     expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
-    clock.now = 16_049;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 16_050;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
   });
 
   it("stops all ambient output after disposal", () => {
@@ -95,11 +64,7 @@ describe("AmbientScheduler", () => {
     scheduler.dispose();
     clock.now = 8_100;
 
-    expect(scheduler.tick()).toEqual({
-      blinkWeight: 0,
-      unattendedGaze: null,
-      vowelWeight: 0,
-    });
+    expect(scheduler.tick()).toEqual({ blinkWeight: 0, vowelWeight: 0 });
   });
 });
 

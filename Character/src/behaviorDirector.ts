@@ -1,4 +1,4 @@
-import type { AmbientFrame } from "./ambientScheduler";
+import type { PhysiologyFrame } from "./ambientScheduler";
 import type {
   CharacterEvent,
   CharacterSnapshot,
@@ -41,7 +41,8 @@ export interface BehaviorReaction {
   restrained: boolean;
 }
 
-export interface ProceduralBehavior extends AmbientFrame {
+export interface ProceduralBehavior extends PhysiologyFrame {
+  unattendedGaze: NormalizedPointer | null;
   pointer: NormalizedPointer | null;
 }
 
@@ -141,7 +142,7 @@ export class BehaviorDirector {
     }
   }
 
-  public tick(delta: number, ambient: AmbientFrame): void {
+  public tick(delta: number, physiology: PhysiologyFrame): void {
     if (this.disposed) {
       return;
     }
@@ -162,11 +163,9 @@ export class BehaviorDirector {
     }
 
     this.sink.applyProcedural({
-      blinkWeight: ambient.blinkWeight,
-      unattendedGaze: reducedMotion || !this.allowsProceduralGaze
-        ? null
-        : ambient.unattendedGaze,
-      vowelWeight: ambient.vowelWeight,
+      blinkWeight: physiology.blinkWeight,
+      unattendedGaze: null,
+      vowelWeight: physiology.vowelWeight,
       pointer,
     });
   }

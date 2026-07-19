@@ -1,12 +1,9 @@
-import type { NormalizedPointer } from "./protocol";
-
 export interface AmbientClock {
   nowMilliseconds(): number;
 }
 
-export interface AmbientFrame {
+export interface PhysiologyFrame {
   blinkWeight: number;
-  unattendedGaze: NormalizedPointer | null;
   vowelWeight: number;
 }
 
@@ -21,8 +18,6 @@ export class AmbientScheduler {
     speaking: false,
   };
   private nextBlinkAt: number;
-  private nextGazeAt: number;
-  private gaze: { target: NormalizedPointer; endsAt: number } | null = null;
   private disposed = false;
 
   public constructor(
@@ -31,28 +26,23 @@ export class AmbientScheduler {
   ) {
     const now = this.clock.nowMilliseconds();
     this.nextBlinkAt = now + this.randomRange(4_000, 8_000);
-    this.nextGazeAt = now + this.randomRange(8_000, 16_000);
   }
 
   public configure(configuration: AmbientConfiguration): void {
     this.configuration = { ...configuration };
-    if (configuration.reducedMotion) {
-      this.gaze = null;
-    }
   }
 
-  public tick(): AmbientFrame {
+  public tick(): PhysiologyFrame {
     if (this.disposed) {
       return EMPTY_FRAME;
     }
 
     const now = this.clock.nowMilliseconds();
     const blinkWeight = this.blinkWeight(now);
-    const unattendedGaze = this.gazeTarget(now);
     const vowelWeight = this.configuration.speaking
       ? this.randomRange(0.15, 0.3)
       : 0;
-    return { blinkWeight, unattendedGaze, vowelWeight };
+    return { blinkWeight, vowelWeight };
   }
 
   public reset(): void {
@@ -60,14 +50,11 @@ export class AmbientScheduler {
       return;
     }
     const now = this.clock.nowMilliseconds();
-    this.gaze = null;
     this.nextBlinkAt = now + this.randomRange(4_000, 8_000);
-    this.nextGazeAt = now + this.randomRange(8_000, 16_000);
   }
 
   public dispose(): void {
     this.disposed = true;
-    this.gaze = null;
   }
 
   private blinkWeight(now: number): number {
@@ -89,34 +76,6 @@ export class AmbientScheduler {
     return 0;
   }
 
-  private gazeTarget(now: number): NormalizedPointer | null {
-    if (this.configuration.reducedMotion) {
-      if (now >= this.nextGazeAt) {
-        this.nextGazeAt = now + this.randomRange(8_000, 16_000);
-      }
-      return null;
-    }
-
-    if (this.gaze !== null) {
-      if (now < this.gaze.endsAt) {
-        return this.gaze.target;
-      }
-      this.gaze = null;
-      this.nextGazeAt = now + this.randomRange(8_000, 16_000);
-      return null;
-    }
-
-    if (now < this.nextGazeAt) {
-      return null;
-    }
-    const target = { x: this.randomUnit(), y: this.randomUnit() };
-    this.gaze = {
-      target,
-      endsAt: now + this.randomRange(1_000, 2_000),
-    };
-    return target;
-  }
-
   private randomRange(minimum: number, maximum: number): number {
     return minimum + (maximum - minimum) * this.randomUnit();
   }
@@ -126,8 +85,7 @@ export class AmbientScheduler {
   }
 }
 
-const EMPTY_FRAME: AmbientFrame = {
+const EMPTY_FRAME: PhysiologyFrame = {
   blinkWeight: 0,
-  unattendedGaze: null,
   vowelWeight: 0,
 };
