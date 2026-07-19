@@ -1,7 +1,4 @@
-import type {
-  AmbientConfiguration,
-  PhysiologyFrame,
-} from "./ambientScheduler";
+import type { AmbientConfiguration, AmbientFrame } from "./ambientScheduler";
 import {
   AdaptiveFrameLoop,
   BROWSER_FRAME_SCHEDULER,
@@ -13,31 +10,26 @@ import type { CharacterAvatar, CharacterScale } from "./protocol";
 import {
   parseCharacterEvent,
   parseCharacterSnapshot,
-  parsePointerObservation,
+  parsePointer,
   type CharacterEvent,
   type CharacterSnapshot,
   type NormalizedPointer,
 } from "./protocol";
 
 export interface RuntimeDirector {
-  readonly hasActiveBehavior: boolean;
+  readonly hasActiveReaction: boolean;
   setSnapshot(snapshot: CharacterSnapshot): boolean;
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
   dispatchEvent(event: CharacterEvent): boolean;
-  setPointer(
-    pointer: NormalizedPointer | null,
-    directInteraction?: boolean,
-  ): void;
-  suspend(nowMilliseconds: number): void;
-  resume(nowMilliseconds: number): void;
-  tick(delta: number, physiology: PhysiologyFrame): void;
+  setPointer(pointer: NormalizedPointer | null): void;
+  tick(delta: number, ambient: AmbientFrame): void;
   dispose(): void;
 }
 
 export interface RuntimeAmbient {
   configure(configuration: AmbientConfiguration): void;
   reset(): void;
-  tick(): PhysiologyFrame;
+  tick(): AmbientFrame;
   dispose(): void;
 }
 
@@ -106,34 +98,26 @@ export class ProductionCharacterRuntime {
   private disposed = false;
 
   public constructor(private readonly options: ProductionCharacterRuntimeOptions) {
-    const clock = options.frameClock ?? DEFAULT_CLOCK;
     const scheduler = options.frameScheduler
       ?? (typeof window === "undefined"
         ? INERT_FRAME_SCHEDULER
         : BROWSER_FRAME_SCHEDULER);
     this.loop = new AdaptiveFrameLoop({
-      clock,
+      clock: options.frameClock ?? DEFAULT_CLOCK,
       scheduler,
-      hasContinuousActivity: () => options.director.hasActiveBehavior,
+      hasContinuousActivity: () => options.director.hasActiveReaction,
       onFrame: this.renderFrame,
-      onResume: (nowMilliseconds) => {
+      onResume: () => {
         this.options.ambient.reset();
-        this.options.director.resume(nowMilliseconds);
         if (!this.suppressResumeReset) {
           this.options.playback.resetSpringBones();
         }
-      },
-      onSuspend: (nowMilliseconds) => {
-        this.options.director.suspend(nowMilliseconds);
       },
     });
     options.view.canvas.addEventListener("webglcontextlost", this.contextLost);
     options.view.canvas.addEventListener("webglcontextrestored", this.contextRestored);
     options.page.addEventListener("visibilitychange", this.visibilityChanged);
     this.loop.setVisible(!options.page.hidden);
-    if (options.page.hidden) {
-      this.options.director.suspend(clock.nowMilliseconds());
-    }
   }
 
   public get framesPerSecond(): number {
@@ -179,11 +163,6 @@ export class ProductionCharacterRuntime {
     });
     this.options.view.setScale(snapshot.scale);
     this.loop.setPolicy(snapshot.renderPolicy);
-    if (snapshot.renderPolicy === "suspended") {
-      this.options.director.suspend(
-        (this.options.frameClock ?? DEFAULT_CLOCK).nowMilliseconds(),
-      );
-    }
     this.loop.noteActivity();
 
     try {
@@ -217,7 +196,7 @@ export class ProductionCharacterRuntime {
       return false;
     }
     this.hydrated = true;
-    this.options.director.setPointer(this.latestPointer, false);
+    this.options.director.setPointer(this.latestPointer);
     const pending = this.pendingEvent;
     this.pendingEvent = null;
     if (pending !== null) {
@@ -250,15 +229,12 @@ export class ProductionCharacterRuntime {
     if (this.disposed) {
       return false;
     }
-    const observation = parsePointerObservation(value);
-    if (observation === undefined) {
+    const pointer = parsePointer(value);
+    if (pointer === undefined) {
       return false;
     }
-    this.latestPointer = observation.pointer;
-    this.options.director.setPointer(
-      observation.pointer,
-      observation.directInteraction,
-    );
+    this.latestPointer = pointer;
+    this.options.director.setPointer(pointer);
     this.loop.noteActivity();
     return true;
   }
@@ -339,8 +315,8 @@ export class ProductionCharacterRuntime {
   }
 
   private readonly renderFrame = (delta: number): void => {
-    const physiology = this.options.ambient.tick();
-    this.options.director.tick(delta, physiology);
+    const ambient = this.options.ambient.tick();
+    this.options.director.tick(delta, ambient);
     this.options.playback.update(delta);
     this.options.view.render();
   };

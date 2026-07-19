@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { PhysiologyFrame } from "./ambientScheduler";
-import { AttentionController } from "./attentionController";
-import { BEHAVIOR_DEFINITIONS } from "./behaviorDefinitions";
+import type { AmbientFrame } from "./ambientScheduler";
 import {
   BehaviorDirector,
-  type BehaviorClock,
+  type BehaviorReaction,
   type BehaviorSink,
 } from "./behaviorDirector";
 import type {
@@ -40,27 +38,6 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.pointers.at(-1)).toEqual({ x: 0.8, y: 0.9 });
     expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([2n]);
     expect(harness.playback.switchAvatar).toHaveBeenCalledWith("male");
-  });
-
-  it("forwards a direct-interaction edge once and replays only its pointer position", async () => {
-    const harness = createHarness();
-    await harness.runtime.setSnapshot(rawSnapshot("1"));
-
-    expect(harness.runtime.setPointer({
-      x: 0.05,
-      y: 0.9,
-      directInteraction: true,
-    })).toBe(true);
-    expect(harness.director.pointerObservations.at(-1)).toEqual({
-      pointer: { x: 0.05, y: 0.9 },
-      directInteraction: true,
-    });
-
-    await harness.runtime.setSnapshot(rawSnapshot("2"));
-    expect(harness.director.pointerObservations.at(-1)).toEqual({
-      pointer: { x: 0.05, y: 0.9 },
-      directInteraction: false,
-    });
   });
 
   it("reconciles a stale successful avatar switch back to the latest authoritative snapshot", async () => {
@@ -203,164 +180,50 @@ describe("ProductionCharacterRuntime", () => {
 
   it("cancels a one-shot invalidated by an avatar snapshot so later events can run", async () => {
     const reactions: Array<{
-      request: { motion: string; generation: number };
-      completion: (result: "finished" | "unavailable") => void;
+      reaction: BehaviorReaction;
+      completion: () => void;
     }> = [];
     const completed: bigint[] = [];
-    const cancelFullBody = vi.fn();
-    const clock: BehaviorClock & { now: number } = {
-      now: 0,
-      nowMilliseconds() { return this.now; },
-    };
+    const cancelReaction = vi.fn();
     const sink: BehaviorSink = {
-      applyPresentation: vi.fn(),
-      applyPhysiology: vi.fn(),
-      cancelFullBody,
-      playFullBody: (request, completion) => {
-        reactions.push({ request, completion });
+      applyPersistent: vi.fn(),
+      applyProcedural: vi.fn(),
+      cancelReaction,
+      playReaction: (reaction, _generation, completion) => {
+        reactions.push({ reaction, completion });
       },
     };
-    const acknowledge = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "acknowledge")!;
-    const recover = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "recover")!;
-    const director = new BehaviorDirector(
-      sink,
-      new AttentionController(),
-      {
-        clock,
-        random: { reseed: vi.fn(), next: () => 0 },
-        definitions: [
-          BEHAVIOR_DEFINITIONS.find(({ id }) => id === "quietPresence")!,
-          { ...acknowledge, motions: ["nod"] },
-          { ...recover, motions: ["head_shake"] },
-        ],
-        isMotionAvailable: () => true,
-      },
-      (sequence) => completed.push(sequence),
-    );
+    const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
     const harness = createHarness({ runtimeDirector: director });
     await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
     expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
-    clock.now += 350;
-    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
 
     await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
-    expect(cancelFullBody).toHaveBeenCalledOnce();
+    expect(cancelReaction).toHaveBeenCalledOnce();
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
-    clock.now += 350;
-    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
-    expect(reactions.map(({ request }) => request.motion)).toEqual(["nod", "head_shake"]);
+    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual(["nod", "head_shake"]);
 
-    reactions[0]?.completion("finished");
+    reactions[0]?.completion();
     expect(completed).toEqual([]);
-    reactions[1]?.completion("finished");
+    reactions[1]?.completion();
     expect(completed).toEqual([2n]);
   });
 
   it("pauses while the page is hidden and resets spring bones on resume", async () => {
-    const clock = { now: 0, nowMilliseconds: () => clock.now };
-    const harness = createHarness({ frameClock: clock });
+    const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));
     const resetsBefore = harness.playback.resetSpringBones.mock.calls.length;
 
-    clock.now = 2_000;
     harness.page.hidden = true;
     harness.page.dispatchEvent(new Event("visibilitychange"));
-    harness.page.dispatchEvent(new Event("visibilitychange"));
     expect(harness.runtime.framesPerSecond).toBe(0);
-    clock.now = 122_000;
     harness.page.hidden = false;
-    harness.page.dispatchEvent(new Event("visibilitychange"));
     harness.page.dispatchEvent(new Event("visibilitychange"));
 
     expect(harness.runtime.framesPerSecond).toBeGreaterThan(0);
     expect(harness.playback.resetSpringBones.mock.calls.length).toBe(resetsBefore + 1);
     expect(harness.ambient.reset).toHaveBeenCalledTimes(2);
-    expect(harness.director.suspend.mock.calls).toEqual([[2_000]]);
-    expect(harness.director.resume.mock.calls).toEqual([[0], [122_000]]);
   });
-
-  it.each([
-    ["ready", { mode: "ready", isStreaming: false }, 0.35],
-    ["working", { mode: "working", isStreaming: false }, 0.85],
-    ["streaming", { mode: "ready", isStreaming: true }, 0.85],
-  ])(
-    "does not treat active-policy %s lifecycle suspension as visible quiet",
-    async (_label, snapshotOverrides, engagementTarget) => {
-      const clock: BehaviorClock & { now: number } = {
-        now: 0,
-        nowMilliseconds() { return this.now; },
-      };
-      const completions: Array<(result: "finished" | "unavailable") => void> = [];
-      const acknowledge = BEHAVIOR_DEFINITIONS.find(({ id }) => id === "acknowledge")!;
-      const director = new BehaviorDirector(
-        {
-          applyPresentation: vi.fn(),
-          applyPhysiology: vi.fn(),
-          cancelFullBody: vi.fn(),
-          playFullBody: (_request, completion) => completions.push(completion),
-        },
-        new AttentionController(),
-        {
-          clock,
-          random: { reseed: vi.fn(), next: () => 0 },
-          definitions: [
-            BEHAVIOR_DEFINITIONS.find(({ id }) => id === "quietPresence")!,
-            {
-              ...acknowledge,
-              motions: ["nod"],
-              effects: {
-                energy: -0.1,
-                restlessness: -0.1,
-                engagement: 0.1,
-                valence: 0.4,
-              },
-            },
-          ],
-          isMotionAvailable: () => true,
-        },
-      );
-      const harness = createHarness({ frameClock: clock, runtimeDirector: director });
-      await harness.runtime.setSnapshot(rawSnapshot("1", {
-        ...snapshotOverrides,
-        renderPolicy: "active",
-      }));
-      expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
-      clock.now = 350;
-      director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
-      expect(completions).toHaveLength(1);
-      completions[0]!("finished");
-      const beforeSuspend = director.lifeState;
-      expect(beforeSuspend.energy).toBeCloseTo(0.455, 10);
-      expect(beforeSuspend.restlessness).toBeCloseTo(0.05, 10);
-
-      clock.now = 1_000;
-      harness.page.hidden = true;
-      harness.page.dispatchEvent(new Event("visibilitychange"));
-      harness.page.dispatchEvent(new Event("visibilitychange"));
-      clock.now = 121_000;
-      harness.page.hidden = false;
-      harness.page.dispatchEvent(new Event("visibilitychange"));
-      harness.page.dispatchEvent(new Event("visibilitychange"));
-      const afterResume = director.lifeState;
-
-      expect({
-        energy: afterResume.energy,
-        restlessness: afterResume.restlessness,
-      }).toEqual({
-        energy: beforeSuspend.energy,
-        restlessness: beforeSuspend.restlessness,
-      });
-      expect(afterResume.engagement).toBeCloseTo(
-        engagementTarget +
-          (beforeSuspend.engagement - engagementTarget) * Math.exp(-0.2 * 60),
-        10,
-      );
-      expect(afterResume.valence).toBeCloseTo(
-        beforeSuspend.valence * Math.exp(-0.04 * 60),
-        10,
-      );
-    },
-  );
 
   it("resets ambient phases once when a WebGL context is restored", async () => {
     const harness = createHarness();
@@ -386,13 +249,13 @@ describe("ProductionCharacterRuntime", () => {
     clock.now = 1_000;
     expect(harness.runtime.framesPerSecond).toBe(15);
 
-    director.activeBehavior = true;
+    director.activeReaction = true;
     harness.runtime.noteAnimationTransition();
     expect(harness.runtime.framesPerSecond).toBe(60);
     clock.now = 2_000;
     expect(harness.runtime.framesPerSecond).toBe(30);
 
-    director.activeBehavior = false;
+    director.activeReaction = false;
     expect(harness.runtime.framesPerSecond).toBe(15);
   });
 
@@ -533,17 +396,11 @@ class FakeDirector implements RuntimeDirector {
   public replays: CharacterSnapshot[] = [];
   public events: CharacterEvent[] = [];
   public pointers: Array<NormalizedPointer | null> = [];
-  public pointerObservations: Array<{
-    pointer: NormalizedPointer | null;
-    directInteraction: boolean;
-  }> = [];
   public dispose = vi.fn();
-  public resume = vi.fn();
-  public suspend = vi.fn();
-  public activeBehavior = false;
+  public activeReaction = false;
 
-  public get hasActiveBehavior(): boolean {
-    return this.activeBehavior;
+  public get hasActiveReaction(): boolean {
+    return this.activeReaction;
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
@@ -561,23 +418,20 @@ class FakeDirector implements RuntimeDirector {
     return true;
   }
 
-  public setPointer(
-    pointer: NormalizedPointer | null,
-    directInteraction = false,
-  ): void {
+  public setPointer(pointer: NormalizedPointer | null): void {
     this.pointers.push(pointer);
-    this.pointerObservations.push({ pointer, directInteraction });
   }
 
-  public tick(_delta: number, _physiology: PhysiologyFrame): void {}
+  public tick(_delta: number, _ambient: AmbientFrame): void {}
 }
 
 class FakeAmbient implements RuntimeAmbient {
   public configure = vi.fn();
   public dispose = vi.fn();
   public reset = vi.fn();
-  public tick = vi.fn((): PhysiologyFrame => ({
+  public tick = vi.fn((): AmbientFrame => ({
     blinkWeight: 0,
+    unattendedGaze: null,
     vowelWeight: 0,
   }));
 }
@@ -591,7 +445,7 @@ function rawSnapshot(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
-    protocolVersion: 3,
+    protocolVersion: 2,
     revision,
     mode: "ready",
     isStreaming: false,
@@ -602,20 +456,13 @@ function rawSnapshot(
     scale: "medium",
     panelSide: null,
     dancing: false,
-    temperament: {
-      vitality: 0.41,
-      curiosity: 0.47,
-      sociability: 0.53,
-      expressiveness: 0.59,
-      seed: "7",
-    },
     ...overrides,
   };
 }
 
 function rawEvent(sequence: string, kind: string): Record<string, unknown> {
   return {
-    protocolVersion: 3,
+    protocolVersion: 2,
     sequence,
     importance: "normal",
     kind,

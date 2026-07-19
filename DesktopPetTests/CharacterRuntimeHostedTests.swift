@@ -114,8 +114,7 @@ final class CharacterRuntimeHostedTests: XCTestCase {
             avatar: avatar,
             scale: .medium,
             panelSide: nil,
-            dancing: dancing,
-            temperament: hostedTemperament
+            dancing: dancing
         )
     }
 
@@ -151,14 +150,6 @@ final class CharacterRuntimeHostedTests: XCTestCase {
         )
     }
 }
-
-private let hostedTemperament = CharacterTemperament(
-    vitality: 0.41,
-    curiosity: 0.47,
-    sociability: 0.53,
-    expressiveness: 0.59,
-    seed: 7
-)
 
 private struct RenderedPixelStatistics {
     let sampleCount: Int

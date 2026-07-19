@@ -3,8 +3,20 @@ import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 
-import { loadValidatedManifest, manifestAssetPaths } from "./character-assets.mjs";
-
+const EXPECTED_MODELS = ["models/female.vrm", "models/male.vrm"];
+const EXPECTED_MOTIONS = [
+  "motions/arms_hip_hop_dance.vrma",
+  "motions/snake_hip_hop_dance.vrma",
+  "motions/standing_idle.vrma",
+  "motions/talking.vrma",
+  "motions/thoughtful_head_nod.vrma",
+  "motions/thoughtful_head_shake.vrma",
+];
+const EXPECTED_STATIC_FILES = new Set([
+  "production.html",
+  ...EXPECTED_MODELS,
+  ...EXPECTED_MOTIONS,
+]);
 const CHARACTER_SCRIPT = /^assets\/character(?:-[A-Za-z0-9_-]+)?\.js$/;
 const PRODUCTION_STYLE = /^assets\/production(?:-[A-Za-z0-9_-]+)?\.css$/;
 const TEXT_EXTENSIONS = new Set([".css", ".html", ".js", ".json", ".txt"]);
@@ -31,15 +43,9 @@ export const REQUIRED_CSP_DIRECTIVES = [
 export async function verifyProductionBuild(
   outputDirectory,
   publicDirectory = fileURLToPath(new URL("../public/", import.meta.url)),
-  manifestPath = fileURLToPath(new URL("../motion-manifest.json", import.meta.url)),
 ) {
   const output = resolve(outputDirectory);
   const publicRoot = resolve(publicDirectory);
-  const manifest = await loadValidatedManifest({ manifestPath, publicRoot });
-  const expectedModels = manifest.avatars.map(({ path }) => path).sort();
-  const expectedMotions = manifest.motions.map(({ path }) => path).sort();
-  const expectedAssetPaths = manifestAssetPaths(manifest);
-  const expectedStaticFiles = new Set(["production.html", ...expectedAssetPaths]);
   const files = await listCharacterBuildFiles(output);
   const errors = [];
 
@@ -49,7 +55,7 @@ export async function verifyProductionBuild(
 
   for (const path of files) {
     if (
-      !expectedStaticFiles.has(path) &&
+      !EXPECTED_STATIC_FILES.has(path) &&
       !CHARACTER_SCRIPT.test(path) &&
       !PRODUCTION_STYLE.test(path)
     ) {
@@ -64,19 +70,18 @@ export async function verifyProductionBuild(
   }
 
   const actualModels = files.filter((path) => path.startsWith("models/"));
-  const motionDirectories = new Set(expectedMotions.map((path) => path.split("/", 1)[0]));
-  const actualMotions = files.filter((path) => motionDirectories.has(path.split("/", 1)[0]));
+  const actualMotions = files.filter((path) => path.startsWith("motions/"));
   const characterScripts = files.filter((path) => CHARACTER_SCRIPT.test(path));
   const productionStyles = files.filter((path) => PRODUCTION_STYLE.test(path));
-  compareExactPaths("models", actualModels, expectedModels, errors);
-  compareExactPaths("motions", actualMotions, expectedMotions, errors);
+  compareExactPaths("models", actualModels, EXPECTED_MODELS, errors);
+  compareExactPaths("motions", actualMotions, EXPECTED_MOTIONS, errors);
   if (characterScripts.length !== 1) {
     errors.push("assets: expected exactly one character JavaScript file");
   }
   if (productionStyles.length !== 1) {
     errors.push("assets: expected exactly one production CSS file");
   }
-  for (const path of expectedAssetPaths) {
+  for (const path of [...EXPECTED_MODELS, ...EXPECTED_MOTIONS]) {
     if (!files.includes(path)) {
       continue;
     }
@@ -307,8 +312,6 @@ export async function listCharacterBuildFiles(root) {
         await visit(path);
       } else if (entry.isFile()) {
         result.push(relative(root, path).split(sep).join("/"));
-      } else {
-        throw new Error(`Production character bundle contains a nonregular file: ${path}`);
       }
     }
   }

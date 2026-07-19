@@ -15,16 +15,8 @@ export type CharacterAvatar = "female" | "male";
 export type CharacterScale = "small" | "medium" | "large";
 export type PanelSide = "left" | "right" | null;
 
-export interface CharacterTemperament {
-  vitality: number;
-  curiosity: number;
-  sociability: number;
-  expressiveness: number;
-  seed: bigint;
-}
-
 export interface CharacterSnapshot {
-  protocolVersion: 3;
+  protocolVersion: 2;
   revision: bigint;
   mode: CharacterMode;
   isStreaming: boolean;
@@ -35,7 +27,6 @@ export interface CharacterSnapshot {
   scale: CharacterScale;
   panelSide: PanelSide;
   dancing: boolean;
-  temperament: CharacterTemperament;
 }
 
 export type EventImportance = "ambient" | "normal" | "attention" | "critical";
@@ -46,7 +37,7 @@ export type TurnCompletion =
   | "celebrationSnake";
 
 interface EventBase {
-  protocolVersion: 3;
+  protocolVersion: 2;
   sequence: bigint;
   importance: EventImportance;
 }
@@ -59,11 +50,6 @@ export type CharacterEvent =
 export interface NormalizedPointer {
   x: number;
   y: number;
-}
-
-export interface PointerObservation {
-  pointer: NormalizedPointer | null;
-  directInteraction: boolean;
 }
 
 const MODES: readonly CharacterMode[] = [
@@ -111,9 +97,8 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
       "scale",
       "panelSide",
       "dancing",
-      "temperament",
     ]) ||
-    value.protocolVersion !== 3 ||
+    value.protocolVersion !== 2 ||
     !isDecimalId(value.revision) ||
     !isOneOf(value.mode, MODES) ||
     typeof value.isStreaming !== "boolean" ||
@@ -127,13 +112,9 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
   ) {
     return null;
   }
-  const temperament = parseTemperament(value.temperament);
-  if (temperament === null) {
-    return null;
-  }
 
   return {
-    protocolVersion: 3,
+    protocolVersion: 2,
     revision: BigInt(value.revision),
     mode: value.mode,
     isStreaming: value.isStreaming,
@@ -144,14 +125,13 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     scale: value.scale,
     panelSide: value.panelSide,
     dancing: value.dancing,
-    temperament,
   };
 }
 
 export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   if (
     !isRecord(value) ||
-    value.protocolVersion !== 3 ||
+    value.protocolVersion !== 2 ||
     !isDecimalId(value.sequence) ||
     !isOneOf(value.importance, IMPORTANCES)
   ) {
@@ -159,7 +139,7 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   }
 
   const base = {
-    protocolVersion: 3 as const,
+    protocolVersion: 2 as const,
     sequence: BigInt(value.sequence),
     importance: value.importance,
   };
@@ -211,32 +191,6 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   }
 }
 
-function parseTemperament(value: unknown): CharacterTemperament | null {
-  if (
-    !hasExactKeys(value, [
-      "vitality",
-      "curiosity",
-      "sociability",
-      "expressiveness",
-      "seed",
-    ]) ||
-    !isNormalizedCoordinate(value.vitality) ||
-    !isNormalizedCoordinate(value.curiosity) ||
-    !isNormalizedCoordinate(value.sociability) ||
-    !isNormalizedCoordinate(value.expressiveness) ||
-    !isDecimalId(value.seed)
-  ) {
-    return null;
-  }
-  return {
-    vitality: value.vitality,
-    curiosity: value.curiosity,
-    sociability: value.sociability,
-    expressiveness: value.expressiveness,
-    seed: BigInt(value.seed),
-  };
-}
-
 export function parsePointer(value: unknown): NormalizedPointer | null | undefined {
   if (value === null) {
     return null;
@@ -249,29 +203,6 @@ export function parsePointer(value: unknown): NormalizedPointer | null | undefin
     return undefined;
   }
   return { x: value.x, y: value.y };
-}
-
-export function parsePointerObservation(
-  value: unknown,
-): PointerObservation | undefined {
-  if (value === null) {
-    return { pointer: null, directInteraction: false };
-  }
-  const isLegacy = hasExactKeys(value, ["x", "y"]);
-  const isEnvelope = hasExactKeys(value, ["x", "y", "directInteraction"]);
-  const directInteraction = isEnvelope ? value.directInteraction : false;
-  if (
-    (!isLegacy && !isEnvelope) ||
-    !isNormalizedCoordinate(value.x) ||
-    !isNormalizedCoordinate(value.y) ||
-    typeof directInteraction !== "boolean"
-  ) {
-    return undefined;
-  }
-  return {
-    pointer: { x: value.x, y: value.y },
-    directInteraction,
-  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

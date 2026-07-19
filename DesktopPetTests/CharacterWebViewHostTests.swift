@@ -44,8 +44,7 @@ final class CharacterWebViewHostTests: XCTestCase {
             renderPolicy: .active,
             avatar: .male,
             scale: .large,
-            panelSide: .left,
-            temperament: webHostTemperament(seed: 7)
+            panelSide: .left
         )
         let event = CharacterEvent(
             sequence: 998_877,
@@ -63,7 +62,7 @@ final class CharacterWebViewHostTests: XCTestCase {
             timeoutMilliseconds: 1_234
         )
         let pointerInvocation = CharacterBridgeInvocation.command(
-            .pointer(pointer, directInteraction: true),
+            .pointer(pointer),
             timeoutMilliseconds: 1_234
         )
 
@@ -88,10 +87,6 @@ final class CharacterWebViewHostTests: XCTestCase {
         )
         XCTAssertFalse(
             eventInvocation.body.contains("998877")
-        )
-        XCTAssertEqual(
-            pointerInvocation.arguments["pointer"] as? NSDictionary,
-            ["x": 0.2, "y": 0.8, "directInteraction": true] as NSDictionary
         )
         XCTAssertEqual(
             CharacterBridgeInvocation.dispose.body,
@@ -188,52 +183,6 @@ final class CharacterWebViewHostTests: XCTestCase {
         XCTAssertNil(original.navigationDelegate)
         XCTAssertNil(original.uiDelegate)
         host.dispose()
-    }
-
-    func testWebProcessRecoveryReplaysLatestTemperamentWithoutHistoricalEvent()
-        async throws
-    {
-        let fixture = try makeBridgeFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.pageURL) }
-        let host = fixture.host
-        defer { host.dispose() }
-        let pageLoaded = await waitUntilPageLoaded(in: host)
-        XCTAssertTrue(pageLoaded)
-        host.replaceSnapshot(snapshot(revision: 1, temperamentSeed: 7))
-        host.handleTrustedRendererMessage(.ready(runtimeID: "runtime-1"))
-        let initiallyReady = await waitUntil { host.status == .ready }
-        XCTAssertTrue(initiallyReady)
-
-        host.enqueue(
-            CharacterEvent(sequence: 1, importance: .normal, kind: .requestArrived)
-        )
-        let eventDispatched = await waitUntil {
-            await self.eventCallCount(in: host) == 1
-        }
-        XCTAssertTrue(eventDispatched)
-        host.replaceSnapshot(snapshot(revision: 2, temperamentSeed: 11))
-        let latestApplied = await waitUntil {
-            await self.latestSnapshotSeed(in: host) == "11"
-                && !host.hasPendingBridgeTask
-        }
-        XCTAssertTrue(latestApplied)
-
-        let originalWebView = host.webView
-        host.webViewWebContentProcessDidTerminate(originalWebView)
-        let replacementLoaded = await waitUntil {
-            guard host.webView !== originalWebView else { return false }
-            return await self.waitUntilPageLoaded(in: host)
-        }
-        XCTAssertTrue(replacementLoaded)
-        host.handleTrustedRendererMessage(.ready(runtimeID: "runtime-2"))
-        let replayed = await waitUntil {
-            guard host.status == .ready else { return false }
-            return await self.latestSnapshotSeed(in: host) == "11"
-        }
-
-        XCTAssertTrue(replayed)
-        let recoveredEventCount = await eventCallCount(in: host)
-        XCTAssertEqual(recoveredEventCount, 0)
     }
 
     func testBridgeResultDecodingRequiresExactTaggedEnvelope() {
@@ -569,18 +518,10 @@ final class CharacterWebViewHostTests: XCTestCase {
         <html><body><script>
         globalThis.snapshotResolvers = [];
         globalThis.snapshotCallCount = 0;
-        globalThis.latestSnapshotSeed = null;
-        globalThis.eventCallCount = 0;
         globalThis.desktopPetCharacter = {
-          setSnapshot: async (snapshot) => {
-            globalThis.latestSnapshotSeed = snapshot.temperament.seed;
-            \(snapshotBody)
-          },
+          setSnapshot: async () => { \(snapshotBody) },
           setPointer: async () => true,
-          dispatchEvent: async () => {
-            globalThis.eventCallCount += 1;
-            return true;
-          },
+          dispatchEvent: async () => true,
           dispose: async () => { \(disposeBody) }
         };
         </script></body></html>
@@ -617,26 +558,6 @@ final class CharacterWebViewHostTests: XCTestCase {
             contentWorld: .page
         )
         return (result as? NSNumber)?.intValue
-    }
-
-    private func eventCallCount(in host: CharacterWebViewHost) async -> Int? {
-        let result = try? await host.webView.callAsyncJavaScript(
-            "return globalThis.eventCallCount;",
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
-        )
-        return (result as? NSNumber)?.intValue
-    }
-
-    private func latestSnapshotSeed(in host: CharacterWebViewHost) async -> String? {
-        let result = try? await host.webView.callAsyncJavaScript(
-            "return globalThis.latestSnapshotSeed;",
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
-        )
-        return result as? String
     }
 
     private func snapshotResolverCount(in webView: WKWebView) async -> Int? {
@@ -685,10 +606,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         return false
     }
 
-    private func snapshot(
-        revision: UInt64,
-        temperamentSeed: UInt64 = 7
-    ) -> CharacterSnapshot {
+    private func snapshot(revision: UInt64) -> CharacterSnapshot {
         CharacterSnapshot(
             revision: revision,
             mode: .ready,
@@ -698,20 +616,9 @@ final class CharacterWebViewHostTests: XCTestCase {
             renderPolicy: .active,
             avatar: .female,
             scale: .medium,
-            panelSide: nil,
-            temperament: webHostTemperament(seed: temperamentSeed)
+            panelSide: nil
         )
     }
-}
-
-private func webHostTemperament(seed: UInt64) -> CharacterTemperament {
-    CharacterTemperament(
-        vitality: 0.41,
-        curiosity: 0.47,
-        sociability: 0.53,
-        expressiveness: 0.59,
-        seed: seed
-    )
 }
 
 @MainActor

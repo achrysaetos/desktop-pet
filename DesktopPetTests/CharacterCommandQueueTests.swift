@@ -19,7 +19,7 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertFalse(queue.isUsable)
         queue.commandCompleted(succeeded: true)
         XCTAssertTrue(queue.isUsable)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
         queue.commandCompleted(succeeded: true)
         XCTAssertNil(queue.nextCommand())
     }
@@ -43,7 +43,7 @@ final class CharacterCommandQueueTests: XCTestCase {
         queue.commandCompleted(succeeded: true)
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 5)))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
         queue.commandCompleted(succeeded: true)
         XCTAssertNil(queue.nextCommand())
     }
@@ -57,7 +57,7 @@ final class CharacterCommandQueueTests: XCTestCase {
         queue.rendererBecameReady()
         XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
         queue.commandCompleted(succeeded: true)
 
         queue.rendererBecameUnavailable()
@@ -65,30 +65,7 @@ final class CharacterCommandQueueTests: XCTestCase {
 
         XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
-    }
-
-    func testNewRuntimeReplaysLatestTemperamentWithoutHistoricalEvent() {
-        var queue = CharacterCommandQueue()
-        let first = snapshot(revision: 20, temperament: temperament(seed: 7))
-        let latest = snapshot(revision: 21, temperament: temperament(seed: 11))
-        queue.replaceSnapshot(first)
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(first, initial: true))
-        queue.commandCompleted(succeeded: true)
-        queue.enqueue(event(sequence: 22))
-        XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 22)))
-        queue.commandCompleted(succeeded: true)
-        queue.replaceSnapshot(latest)
-        XCTAssertEqual(queue.nextCommand(), .snapshot(latest, initial: false))
-        queue.commandCompleted(succeeded: true)
-
-        queue.rendererBecameUnavailable()
-        queue.rendererBecameReady()
-
-        XCTAssertEqual(queue.nextCommand(), .snapshot(latest, initial: true))
-        queue.commandCompleted(succeeded: true)
-        XCTAssertNil(queue.nextCommand())
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
     }
 
     func testEventsLeadPointersButCannotStarveThem() throws {
@@ -105,43 +82,9 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 20)))
         queue.enqueue(event(sequence: 21))
         queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
+        XCTAssertEqual(queue.nextCommand(), .pointer(pointer))
         queue.commandCompleted(succeeded: true)
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 21)))
-    }
-
-    func testDirectInteractionIsConsumedOnceAndNeverReplayedToANewRuntime() throws {
-        var queue = CharacterCommandQueue()
-        let current = snapshot(revision: 13)
-        let pointer = try XCTUnwrap(CharacterPointer(x: 0.05, y: 0.9))
-        queue.replaceSnapshot(current)
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
-        queue.commandCompleted(succeeded: true)
-
-        queue.replacePointer(pointer, directInteraction: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: true))
-        queue.commandCompleted(succeeded: true)
-        XCTAssertNil(queue.nextCommand())
-
-        queue.rendererBecameUnavailable()
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
-        queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
-    }
-
-    func testPreReadyDirectInteractionRetainsPositionWithoutReplayingPress() throws {
-        var queue = CharacterCommandQueue()
-        let current = snapshot(revision: 14)
-        let pointer = try XCTUnwrap(CharacterPointer(x: 0.8, y: 0.2))
-        queue.replaceSnapshot(current)
-        queue.replacePointer(pointer, directInteraction: true)
-
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
-        queue.commandCompleted(succeeded: true)
-        XCTAssertEqual(queue.nextCommand(), .pointer(pointer, directInteraction: false))
     }
 
     func testNewerSnapshotDiscardsEventBoundToSupersededSnapshot() {
@@ -202,12 +145,8 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertNil(queue.nextCommand())
     }
 
-    private func snapshot(
-        revision: UInt64,
-        temperament: CharacterTemperament? = nil
-    ) -> CharacterSnapshot {
-        let temperament = temperament ?? self.temperament(seed: 7)
-        return CharacterSnapshot(
+    private func snapshot(revision: UInt64) -> CharacterSnapshot {
+        CharacterSnapshot(
             revision: revision,
             mode: .ready,
             isStreaming: false,
@@ -216,8 +155,7 @@ final class CharacterCommandQueueTests: XCTestCase {
             renderPolicy: .active,
             avatar: .female,
             scale: .medium,
-            panelSide: nil,
-            temperament: temperament
+            panelSide: nil
         )
     }
 
@@ -230,16 +168,6 @@ final class CharacterCommandQueueTests: XCTestCase {
             sequence: sequence,
             importance: importance,
             kind: kind
-        )
-    }
-
-    private func temperament(seed: UInt64) -> CharacterTemperament {
-        CharacterTemperament(
-            vitality: 0.41,
-            curiosity: 0.47,
-            sociability: 0.53,
-            expressiveness: 0.59,
-            seed: seed
         )
     }
 }

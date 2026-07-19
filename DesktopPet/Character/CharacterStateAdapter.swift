@@ -7,7 +7,6 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
     var scale: CharacterScale
     var panelSide: CharacterPanelSide?
     var dancing: Bool
-    var temperament: CharacterTemperament
 
     init(
         reducedMotion: Bool,
@@ -15,8 +14,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         avatar: CharacterAvatar,
         scale: CharacterScale,
         panelSide: CharacterPanelSide?,
-        dancing: Bool = false,
-        temperament: CharacterTemperament
+        dancing: Bool = false
     ) {
         self.reducedMotion = reducedMotion
         self.renderPolicy = renderPolicy
@@ -24,7 +22,6 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         self.scale = scale
         self.panelSide = panelSide
         self.dancing = dancing
-        self.temperament = temperament
     }
 
     static let `default` = CharacterSnapshotConfiguration(
@@ -33,14 +30,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         avatar: .female,
         scale: .medium,
         panelSide: nil,
-        dancing: false,
-        temperament: CharacterTemperament(
-            vitality: 0.41,
-            curiosity: 0.47,
-            sociability: 0.53,
-            expressiveness: 0.59,
-            seed: 7
-        )
+        dancing: false
     )
 }
 
@@ -109,7 +99,6 @@ final class CharacterStateAdapter {
         let scale: CharacterScale
         let panelSide: CharacterPanelSide?
         let dancing: Bool
-        let temperament: CharacterTemperament
     }
 
     private struct TrackedTurn {
@@ -394,8 +383,7 @@ final class CharacterStateAdapter {
             avatar: latestConfiguration.avatar,
             scale: latestConfiguration.scale,
             panelSide: latestConfiguration.panelSide,
-            dancing: latestConfiguration.dancing,
-            temperament: latestConfiguration.temperament
+            dancing: latestConfiguration.dancing
         )
         if snapshotContent != nil, snapshotContent != content {
             snapshotRevision &+= 1
@@ -412,8 +400,7 @@ final class CharacterStateAdapter {
             avatar: content.avatar,
             scale: content.scale,
             panelSide: content.panelSide,
-            dancing: content.dancing,
-            temperament: content.temperament
+            dancing: content.dancing
         )
         self.snapshot = snapshot
         onSnapshot(snapshot)

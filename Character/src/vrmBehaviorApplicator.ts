@@ -1,125 +1,86 @@
 import { Vector3 } from "three";
 import type { VRM } from "@pixiv/three-vrm";
 
-import type { PhysiologyFrame } from "./ambientScheduler";
-import type { MotionPlaybackResult } from "./animationController";
-import type { ResolvedAttention } from "./attentionController";
 import type {
-  BehaviorPresentation,
+  BehaviorReaction,
   BehaviorSink,
+  PersistentBehavior,
+  ProceduralBehavior,
 } from "./behaviorDirector";
-import type { MotionId } from "./motionManifest";
+import {
+  PERSISTENT_MOTION_ID,
+  persistentMotionFor,
+  type MotionId,
+} from "./catalog";
+import type { NormalizedPointer } from "./protocol";
 
 export interface BehaviorMotionPort {
-  requestMotion(
+  requestMotion(id: MotionId): void;
+  playReaction(
     id: MotionId,
-    onFinished?: () => void,
-  ): Promise<MotionPlaybackResult>;
-  cancelFullBody(generation: number): void;
+    generation: number,
+    completion: () => void,
+  ): void;
+  cancelReaction(generation: number): void;
 }
 
-const DEFAULT_ATTENTION: ResolvedAttention = {
-  target: "ambient",
-  point: null,
-  stableDuringPerform: false,
-  blinkRequested: false,
-};
-
-const DEFAULT_PRESENTATION: BehaviorPresentation = {
+const DEFAULT_PERSISTENT: PersistentBehavior = {
   motion: "standing_idle",
   expression: "neutral",
   expressionWeight: 1,
-  attention: DEFAULT_ATTENTION,
+  gaze: "ambient",
+  placeholder: false,
   speaking: false,
+  panelSide: null,
 };
-
-const DEFAULT_PHYSIOLOGY: PhysiologyFrame = {
+const DEFAULT_PROCEDURAL: ProceduralBehavior = {
   blinkWeight: 0,
+  unattendedGaze: null,
   vowelWeight: 0,
+  pointer: null,
 };
 
 export class VrmBehaviorApplicator implements BehaviorSink {
-  private presentation = DEFAULT_PRESENTATION;
-  private physiology = DEFAULT_PHYSIOLOGY;
-  private physiologyAttention = DEFAULT_ATTENTION;
-  private blinkRequested = false;
-  private activeGeneration: number | null = null;
-  private minimumGeneration = 0;
+  private persistent = DEFAULT_PERSISTENT;
+  private procedural = DEFAULT_PROCEDURAL;
 
   public constructor(private readonly motionPort: BehaviorMotionPort) {}
 
-  public applyPresentation(presentation: BehaviorPresentation): void {
-    this.presentation = copyPresentation(presentation);
-    this.blinkRequested ||= presentation.attention.blinkRequested;
-    void this.motionPort.requestMotion(presentation.motion).catch(() => undefined);
+  public applyPersistent(behavior: PersistentBehavior): void {
+    this.persistent = { ...behavior };
+    this.motionPort.requestMotion(persistentMotionFor(behavior.motion));
   }
 
-  public applyPhysiology(
-    frame: PhysiologyFrame,
-    attention: ResolvedAttention,
-  ): void {
-    this.physiology = { ...frame };
-    this.physiologyAttention = copyAttention(attention);
-    this.blinkRequested ||= attention.blinkRequested;
-  }
-
-  public playFullBody(
-    request: { motion: MotionId; generation: number },
-    completion: (result: "finished" | "unavailable") => void,
-  ): void {
-    if (request.generation < this.minimumGeneration) {
-      return;
-    }
-    const generation = request.generation;
-    this.activeGeneration = generation;
-    const onFinished = (): void => {
-      if (this.activeGeneration !== generation || generation < this.minimumGeneration) {
-        return;
-      }
-      this.activeGeneration = null;
-      completion("finished");
+  public applyProcedural(behavior: ProceduralBehavior): void {
+    this.procedural = {
+      ...behavior,
+      pointer: behavior.pointer === null ? null : { ...behavior.pointer },
+      unattendedGaze: behavior.unattendedGaze === null
+        ? null
+        : { ...behavior.unattendedGaze },
     };
-    const settleUnavailable = (): void => {
-      if (this.activeGeneration !== generation || generation < this.minimumGeneration) {
-        return;
-      }
-      this.activeGeneration = null;
-      completion("unavailable");
-    };
-    void this.motionPort.requestMotion(request.motion, onFinished).then((result) => {
-      if (this.activeGeneration !== generation || generation < this.minimumGeneration) {
-        return;
-      }
-      if (result === "unavailable") {
-        settleUnavailable();
-      } else if (result === "superseded") {
-        this.activeGeneration = null;
-      }
-    }, settleUnavailable);
   }
 
-  public cancelFullBody(generation: number): void {
-    this.minimumGeneration = Math.max(this.minimumGeneration, generation);
-    this.activeGeneration = null;
-    this.motionPort.cancelFullBody(generation);
+  public playReaction(
+    reaction: BehaviorReaction,
+    generation: number,
+    completion: () => void,
+  ): void {
+    this.motionPort.playReaction(reaction.motion, generation, completion);
+  }
+
+  public cancelReaction(generation: number): void {
+    this.motionPort.cancelReaction(generation);
+    this.motionPort.requestMotion(PERSISTENT_MOTION_ID);
   }
 
   public applyTo(vrm: VRM): void {
     const expressions = vrm.expressionManager;
     if (expressions !== undefined) {
       expressions.resetValues();
-      applyStateExpression(expressions, this.presentation);
-      expressions.setValue(
-        "blink",
-        this.blinkRequested
-          ? 1
-          : this.physiology.blinkWeight,
-      );
-      expressions.setValue(
-        "aa",
-        this.presentation.speaking ? this.physiology.vowelWeight : 0,
-      );
-      this.blinkRequested = false;
+      applyStateExpression(expressions, this.persistent);
+      expressions.setValue("blink", this.procedural.blinkWeight);
+      expressions.setValue("aa", this.procedural.vowelWeight);
     }
 
     const lookAt = vrm.lookAt;
@@ -127,9 +88,7 @@ export class VrmBehaviorApplicator implements BehaviorSink {
       return;
     }
     lookAt.autoUpdate = false;
-    const target = this.presentation.attention.stableDuringPerform
-      ? this.presentation.attention.point
-      : this.physiologyAttention.point ?? this.presentation.attention.point;
+    const target = gazeTarget(this.persistent, this.procedural);
     if (target === null) {
       lookAt.reset();
       return;
@@ -150,42 +109,46 @@ interface ExpressionWriter {
 
 function applyStateExpression(
   expressions: ExpressionWriter,
-  presentation: BehaviorPresentation,
+  persistent: PersistentBehavior,
 ): void {
-  switch (presentation.expression) {
-    case "happy":
-      expressions.setValue("happy", presentation.expressionWeight);
-      break;
+  switch (persistent.expression) {
     case "sad":
-      expressions.setValue("sad", presentation.expressionWeight);
+      expressions.setValue("sad", persistent.expressionWeight);
       break;
     case "surprised":
-      expressions.setValue("surprised", presentation.expressionWeight);
+      expressions.setValue("surprised", persistent.expressionWeight);
       break;
     case "subdued":
-      expressions.setValue("relaxed", 0.15 * presentation.expressionWeight);
+      expressions.setValue("relaxed", 0.15 * persistent.expressionWeight);
       break;
     case "searching":
-      expressions.setValue("surprised", 0.15 * presentation.expressionWeight);
+      expressions.setValue("surprised", 0.15 * persistent.expressionWeight);
       break;
     case "focused":
-      expressions.setValue("relaxed", 0.1 * presentation.expressionWeight);
+      expressions.setValue("relaxed", 0.1 * persistent.expressionWeight);
       break;
     case "neutral":
       break;
   }
 }
 
-function copyPresentation(presentation: BehaviorPresentation): BehaviorPresentation {
-  return {
-    ...presentation,
-    attention: copyAttention(presentation.attention),
-  };
-}
-
-function copyAttention(attention: ResolvedAttention): ResolvedAttention {
-  return {
-    ...attention,
-    point: attention.point === null ? null : { ...attention.point },
-  };
+function gazeTarget(
+  persistent: PersistentBehavior,
+  procedural: ProceduralBehavior,
+): NormalizedPointer | null {
+  switch (persistent.gaze) {
+    case "panel":
+      return {
+        x: persistent.panelSide === "left" ? 0.25 : 0.75,
+        y: 0.45,
+      };
+    case "user":
+      return { x: 0.5, y: 0.35 };
+    case "focused":
+      return { x: 0.5, y: 0.45 };
+    case "searching":
+      return { x: 0.65, y: 0.42 };
+    case "ambient":
+      return procedural.pointer ?? procedural.unattendedGaze;
+  }
 }

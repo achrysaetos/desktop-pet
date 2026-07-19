@@ -85,23 +85,9 @@ select {
 }
 
 button {
-  display: grid;
-  gap: 0.15rem;
   flex: 0 0 auto;
-  padding: 0.4rem 0.7rem;
-  text-align: left;
+  padding-inline: 0.7rem;
   cursor: pointer;
-}
-
-.motion-label {
-  font-size: 0.78rem;
-  font-weight: 650;
-}
-
-.motion-metadata {
-  color: rgb(255 255 255 / 56%);
-  font-size: 0.62rem;
-  white-space: nowrap;
 }
 
 button:hover:not(:disabled),
@@ -116,20 +102,11 @@ select:disabled {
   opacity: 0.48;
 }
 
-#status,
-#diagnostics {
+#status {
   grid-column: 1 / -1;
   min-height: 1.1rem;
   color: rgb(255 255 255 / 72%);
   font-size: 0.76rem;
-}
-
-#diagnostics {
-  overflow: hidden;
-  color: rgb(190 222 255 / 82%);
-  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 @media (max-width: 42rem) {
@@ -137,8 +114,7 @@ select:disabled {
     grid-template-columns: 1fr;
   }
 
-  #status,
-  #diagnostics {
+  #status {
     grid-column: 1;
   }
 }

@@ -13,14 +13,13 @@ final class CharacterProtocolTests: XCTestCase {
             avatar: .female,
             scale: .medium,
             panelSide: .left,
-            dancing: true,
-            temperament: temperament
+            dancing: true
         )
         let snapshotObject = try jsonObject(snapshot)
         XCTAssertEqual(
             snapshotObject,
             [
-                "protocolVersion": 3,
+                "protocolVersion": 2,
                 "revision": "18446744073709551615",
                 "mode": "needsApproval",
                 "isStreaming": true,
@@ -31,13 +30,6 @@ final class CharacterProtocolTests: XCTestCase {
                 "scale": "medium",
                 "panelSide": "left",
                 "dancing": true,
-                "temperament": [
-                    "vitality": 0.41,
-                    "curiosity": 0.47,
-                    "sociability": 0.53,
-                    "expressiveness": 0.59,
-                    "seed": "7",
-                ],
             ] as NSDictionary
         )
 
@@ -49,7 +41,7 @@ final class CharacterProtocolTests: XCTestCase {
                     kind: .turnCompleted(.celebrationArms)
                 ),
                 [
-                    "protocolVersion": 3,
+                    "protocolVersion": 2,
                     "sequence": "7",
                     "importance": "normal",
                     "kind": "turnCompleted",
@@ -59,7 +51,7 @@ final class CharacterProtocolTests: XCTestCase {
             (
                 CharacterEvent(sequence: 8, importance: .normal, kind: .turnInterrupted),
                 [
-                    "protocolVersion": 3,
+                    "protocolVersion": 2,
                     "sequence": "8",
                     "importance": "normal",
                     "kind": "turnInterrupted",
@@ -68,7 +60,7 @@ final class CharacterProtocolTests: XCTestCase {
             (
                 CharacterEvent(sequence: 9, importance: .critical, kind: .turnFailed),
                 [
-                    "protocolVersion": 3,
+                    "protocolVersion": 2,
                     "sequence": "9",
                     "importance": "critical",
                     "kind": "turnFailed",
@@ -77,7 +69,7 @@ final class CharacterProtocolTests: XCTestCase {
             (
                 CharacterEvent(sequence: 10, importance: .attention, kind: .requestArrived),
                 [
-                    "protocolVersion": 3,
+                    "protocolVersion": 2,
                     "sequence": "10",
                     "importance": "attention",
                     "kind": "requestArrived",
@@ -90,7 +82,7 @@ final class CharacterProtocolTests: XCTestCase {
                     kind: .explicitCelebration(.snake)
                 ),
                 [
-                    "protocolVersion": 3,
+                    "protocolVersion": 2,
                     "sequence": "18446744073709551615",
                     "importance": "ambient",
                     "kind": "explicitCelebration",
@@ -121,9 +113,9 @@ final class CharacterProtocolTests: XCTestCase {
         XCTAssertNil(CharacterPointer(x: 0.5, y: .infinity))
     }
 
-    func testSnapshotDecodingRequiresProtocolV3AndExactTemperamentShape() throws {
+    func testSnapshotDecodingRejectsProtocolV1AndNonExactDancingShapes() throws {
         let valid: [String: Any] = [
-            "protocolVersion": 3,
+            "protocolVersion": 2,
             "revision": "1",
             "mode": "ready",
             "isStreaming": false,
@@ -134,69 +126,19 @@ final class CharacterProtocolTests: XCTestCase {
             "scale": "medium",
             "panelSide": NSNull(),
             "dancing": true,
-            "temperament": temperamentPropertyList,
         ]
-        XCTAssertEqual(try decodeSnapshot(valid).temperament, temperament)
+        XCTAssertNoThrow(try decodeSnapshot(valid))
 
-        var protocolV2 = valid
-        protocolV2["protocolVersion"] = 2
+        var protocolV1 = valid
+        protocolV1["protocolVersion"] = 1
         var missingDancing = valid
         missingDancing.removeValue(forKey: "dancing")
         var invalidDancing = valid
         invalidDancing["dancing"] = "true"
         var extraKey = valid
         extraKey["dance"] = "arms"
-        var missingTemperament = valid
-        missingTemperament.removeValue(forKey: "temperament")
-        var extraTemperamentKey = valid
-        extraTemperamentKey["temperament"] = temperamentPropertyList.merging(
-            ["mood": "secret"],
-            uniquingKeysWith: { current, _ in current }
-        )
-        var missingTemperamentKey = valid
-        var incompleteTemperament = temperamentPropertyList
-        incompleteTemperament.removeValue(forKey: "sociability")
-        missingTemperamentKey["temperament"] = incompleteTemperament
-        var nullTemperament = valid
-        nullTemperament["temperament"] = NSNull()
-        var arrayTemperament = valid
-        arrayTemperament["temperament"] = [temperamentPropertyList]
-        var outOfRangeTemperament = valid
-        outOfRangeTemperament["temperament"] = temperamentPropertyList.merging(
-            ["vitality": 1.01],
-            uniquingKeysWith: { _, replacement in replacement }
-        )
-        var nonCanonicalSeed = valid
-        nonCanonicalSeed["temperament"] = temperamentPropertyList.merging(
-            ["seed": "07"],
-            uniquingKeysWith: { _, replacement in replacement }
-        )
-        var numericSeed = valid
-        numericSeed["temperament"] = temperamentPropertyList.merging(
-            ["seed": 7],
-            uniquingKeysWith: { _, replacement in replacement }
-        )
-        var overflowSeed = valid
-        overflowSeed["temperament"] = temperamentPropertyList.merging(
-            ["seed": "18446744073709551616"],
-            uniquingKeysWith: { _, replacement in replacement }
-        )
 
-        for value in [
-            protocolV2,
-            missingDancing,
-            invalidDancing,
-            extraKey,
-            missingTemperament,
-            extraTemperamentKey,
-            missingTemperamentKey,
-            nullTemperament,
-            arrayTemperament,
-            outOfRangeTemperament,
-            nonCanonicalSeed,
-            numericSeed,
-            overflowSeed,
-        ] {
+        for value in [protocolV1, missingDancing, invalidDancing, extraKey] {
             XCTAssertThrowsError(try decodeSnapshot(value))
         }
     }
@@ -206,7 +148,7 @@ final class CharacterProtocolTests: XCTestCase {
             CharacterRendererMessageValidator.validate([
                 "kind": "ready",
                 "runtimeID": "runtime-1",
-                "protocolVersion": 3,
+                "protocolVersion": 2,
             ]),
             .success(.ready(runtimeID: "runtime-1"))
         )
@@ -214,7 +156,7 @@ final class CharacterProtocolTests: XCTestCase {
             CharacterRendererMessageValidator.validate([
                 "kind": "ready",
                 "runtimeID": "runtime-javascript",
-                "protocolVersion": NSNumber(value: 3),
+                "protocolVersion": NSNumber(value: 2),
             ]),
             .success(.ready(runtimeID: "runtime-javascript"))
         )
@@ -245,7 +187,7 @@ final class CharacterProtocolTests: XCTestCase {
         let rejected: [Any] = [
             ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": 1],
             ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": NSNumber(value: true)],
-            ["kind": "ready", "runtimeID": "", "protocolVersion": 3],
+            ["kind": "ready", "runtimeID": "", "protocolVersion": 2],
             ["kind": "contextLost", "extra": "secret"],
             ["kind": "loadFailed", "category": "rawError", "diagnostic": "x"],
             ["kind": "loadFailed", "category": "asset", "diagnostic": String(repeating: "x", count: 129)],
@@ -268,22 +210,4 @@ final class CharacterProtocolTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: value)
         return try JSONDecoder().decode(CharacterSnapshot.self, from: data)
     }
-}
-
-private let temperament = CharacterTemperament(
-    vitality: 0.41,
-    curiosity: 0.47,
-    sociability: 0.53,
-    expressiveness: 0.59,
-    seed: 7
-)
-
-private var temperamentPropertyList: [String: Any] {
-    [
-        "vitality": 0.41,
-        "curiosity": 0.47,
-        "sociability": 0.53,
-        "expressiveness": 0.59,
-        "seed": "7",
-    ]
 }

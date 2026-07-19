@@ -34,8 +34,8 @@ describe("production bundle verifier", () => {
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
     expect(result.models).toBe(2);
-    expect(result.motions).toBe(52);
-    expect(result.files).toBe(57);
+    expect(result.motions).toBe(6);
+    expect(result.files).toBe(11);
   });
 
   it("accepts the stable executable names used by the packaged app", async () => {
@@ -55,7 +55,7 @@ describe("production bundle verifier", () => {
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
-    expect(result).toEqual({ files: 57, models: 2, motions: 52 });
+    expect(result).toEqual({ files: 11, models: 2, motions: 6 });
   });
 
   it.each([
@@ -159,15 +159,6 @@ describe("production bundle verifier", () => {
     await expect(
       verifyProductionBuild(fixture.output, fixture.publicRoot),
     ).rejects.toThrow("unexpected file");
-  });
-
-  it("rejects .DS_Store", async () => {
-    const fixture = await createFixture();
-    await writeFile(join(fixture.output, ".DS_Store"), "incidental");
-
-    await expect(
-      verifyProductionBuild(fixture.output, fixture.publicRoot),
-    ).rejects.toThrow(".DS_Store: unexpected file");
   });
 });
 
