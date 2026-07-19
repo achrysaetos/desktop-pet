@@ -51,7 +51,7 @@ export class VrmBehaviorApplicator implements BehaviorSink {
   public applyPresentation(presentation: BehaviorPresentation): void {
     this.presentation = copyPresentation(presentation);
     this.blinkRequested ||= presentation.attention.blinkRequested;
-    void this.motionPort.requestMotion(presentation.motion);
+    void this.motionPort.requestMotion(presentation.motion).catch(() => undefined);
   }
 
   public applyPhysiology(
@@ -79,17 +79,23 @@ export class VrmBehaviorApplicator implements BehaviorSink {
       this.activeGeneration = null;
       completion("finished");
     };
+    const settleUnavailable = (): void => {
+      if (this.activeGeneration !== generation || generation < this.minimumGeneration) {
+        return;
+      }
+      this.activeGeneration = null;
+      completion("unavailable");
+    };
     void this.motionPort.requestMotion(request.motion, onFinished).then((result) => {
       if (this.activeGeneration !== generation || generation < this.minimumGeneration) {
         return;
       }
       if (result === "unavailable") {
-        this.activeGeneration = null;
-        completion("unavailable");
+        settleUnavailable();
       } else if (result === "superseded") {
         this.activeGeneration = null;
       }
-    });
+    }, settleUnavailable);
   }
 
   public cancelFullBody(generation: number): void {

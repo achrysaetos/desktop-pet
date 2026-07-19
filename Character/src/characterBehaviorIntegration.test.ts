@@ -95,6 +95,47 @@ describe("character behavior integration", () => {
     expect(controller.snapshot.motion).toBe("standing_idle");
     expect(director.hasActiveReaction).toBe(true);
   });
+
+  it("settles an event when the playback adapter rejects instead of wedging perform", async () => {
+    const motionPort: BehaviorMotionPort = {
+      cancelFullBody: vi.fn(),
+      requestMotion: vi.fn(async () => {
+        throw new Error("adapter rejected");
+      }),
+    };
+    const clock: BehaviorClock & { now: number } = {
+      now: 0,
+      nowMilliseconds() { return this.now; },
+    };
+    const completed: bigint[] = [];
+    const director = new BehaviorDirector(
+      new VrmBehaviorApplicator(motionPort),
+      new AttentionController(),
+      {
+        clock,
+        random: new SeededBehaviorRandom(7n),
+        definitions: BEHAVIOR_DEFINITIONS.filter(({ id }) =>
+          id === "quietPresence" || id === "acknowledge"),
+        isMotionAvailable: () => true,
+      },
+      (sequence) => completed.push(sequence),
+    );
+    director.setSnapshot(snapshot(1n));
+    director.dispatchEvent({
+      protocolVersion: 3,
+      sequence: 1n,
+      importance: "normal",
+      kind: "turnCompleted",
+      completion: "standard",
+    });
+
+    clock.now += 350;
+    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
+
+    await vi.waitFor(() => expect(completed).toEqual([1n]));
+    expect(director.readDebugState().activeBehavior).toBe("quietPresence");
+    expect(motionPort.requestMotion).toHaveBeenCalledTimes(6);
+  });
 });
 
 function snapshot(revision: bigint): CharacterSnapshot {

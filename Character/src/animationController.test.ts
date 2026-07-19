@@ -701,6 +701,32 @@ describe("AnimationController", () => {
     ).toHaveLength(1);
   });
 
+  it("transfers completion ownership when the running one-shot is requested again", async () => {
+    const harness = createHarness();
+    harness.durations.set("v2_thinking", 0.6);
+    const obsoleteCompletion = vi.fn();
+    const currentCompletion = vi.fn();
+    await harness.controller.initialize("female");
+
+    await harness.controller.requestMotion("v2_thinking", obsoleteCompletion);
+    harness.controller.update(0.25);
+    const action = harness.mixers[0]!.existingAction(
+      harness.clips.get("v2_thinking")!,
+    )!;
+    const playbackTime = action.time;
+
+    await expect(
+      harness.controller.requestMotion("v2_thinking", currentCompletion),
+    ).resolves.toBe("started");
+
+    expect(action.time).toBe(playbackTime);
+    harness.controller.update(0.4);
+
+    expect(obsoleteCompletion).not.toHaveBeenCalled();
+    expect(currentCompletion).toHaveBeenCalledOnce();
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+  });
+
   it("gives concurrent same-ID lazy requests to the latest owner and creates one action", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");

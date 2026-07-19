@@ -59,6 +59,7 @@ interface PlaybackBundle {
   mixer: AnimationMixer;
   clips: Map<MotionId, AnimationClip>;
   actions: Map<MotionId, AnimationAction>;
+  unavailableMotions: Set<MotionId>;
   finishedListener: (event: { action: AnimationAction }) => void;
 }
 
@@ -197,6 +198,9 @@ export class AnimationController {
 
     const avatarGeneration = this.avatarGeneration;
     const requestGeneration = ++this.motionRequestGeneration;
+    if (this.bundle.unavailableMotions.has(id)) {
+      return Promise.resolve("unavailable");
+    }
     if (this.bundle.actions.has(id)) {
       return Promise.resolve(
         this.acceptMotion(id, onFinished, avatarGeneration, requestGeneration),
@@ -250,6 +254,10 @@ export class AnimationController {
     onFinished?: () => void,
     onStarted?: () => void,
   ): MotionPlaybackResult {
+    const bundle = this.bundle;
+    if (bundle === null || this.state.motion === null) {
+      return "superseded";
+    }
     const loop = motionDefinition(id).loop;
     if (this.fade !== null) {
       if (id === this.fade.targetId) {
@@ -280,6 +288,22 @@ export class AnimationController {
     }
 
     if (id === this.state.motion) {
+      const action = bundle.actions.get(id);
+      if (
+        loop === "once" &&
+        onFinished !== undefined &&
+        action !== undefined &&
+        this.oneShot?.action === action
+      ) {
+        this.playbackGeneration += 1;
+        this.queuedReturn = null;
+        this.oneShot = {
+          action,
+          generation: this.playbackGeneration,
+          returnTo: this.persistentMotion,
+          onFinished,
+        };
+      }
       onStarted?.();
       return "started";
     }
@@ -440,6 +464,7 @@ export class AnimationController {
     const mixer = this.options.adapters.createMixer(vrm.scene);
     const clips = new Map<MotionId, AnimationClip>();
     const actions = new Map<MotionId, AnimationAction>();
+    const unavailableMotions = new Set<MotionId>();
 
     try {
       const clip = this.createValidatedClip(
@@ -473,7 +498,7 @@ export class AnimationController {
       }
     };
     mixer.addEventListener("finished", finishedListener);
-    return { vrm, mixer, clips, actions, finishedListener };
+    return { vrm, mixer, clips, actions, unavailableMotions, finishedListener };
   }
 
   private async ensureAction(
@@ -494,6 +519,9 @@ export class AnimationController {
     if (existing !== undefined) {
       return existing;
     }
+    if (bundle.unavailableMotions.has(id)) {
+      return null;
+    }
 
     const animation = await this.options.assets.loadMotion(id);
     if (
@@ -511,17 +539,27 @@ export class AnimationController {
       return actionAfterLoad;
     }
 
-    const clip = this.createValidatedClip(id, animation, bundle.vrm);
-    let action: AnimationAction;
+    let clip: AnimationClip | null = null;
     try {
-      action = bundle.mixer.clipAction(clip);
-    } catch (error) {
-      bundle.mixer.uncacheClip(clip);
-      throw error;
+      clip = this.createValidatedClip(id, animation, bundle.vrm);
+      const action = bundle.mixer.clipAction(clip);
+      bundle.clips.set(id, clip);
+      bundle.actions.set(id, action);
+      return action;
+    } catch {
+      if (clip !== null) {
+        bundle.mixer.uncacheClip(clip);
+      }
+      if (
+        !this.disposed &&
+        avatarGeneration === this.avatarGeneration &&
+        requestGeneration === this.motionRequestGeneration &&
+        this.bundle === bundle
+      ) {
+        bundle.unavailableMotions.add(id);
+      }
+      return null;
     }
-    bundle.clips.set(id, clip);
-    bundle.actions.set(id, action);
-    return action;
   }
 
   private createValidatedClip(

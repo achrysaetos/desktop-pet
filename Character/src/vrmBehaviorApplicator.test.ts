@@ -61,6 +61,23 @@ describe("VrmBehaviorApplicator", () => {
     expect(supersededCompletion).not.toHaveBeenCalled();
   });
 
+  it("defensively maps a rejected full-body request to unavailable", async () => {
+    const port = motionPort({
+      requestMotion: vi.fn(async () => {
+        throw new Error("unexpected playback rejection");
+      }),
+    });
+    const completion = vi.fn();
+    const applicator = new VrmBehaviorApplicator(port);
+
+    applicator.playFullBody({ motion: "nod", generation: 6 }, completion);
+
+    await vi.waitFor(() => {
+      expect(completion).toHaveBeenCalledOnce();
+    });
+    expect(completion).toHaveBeenCalledWith("unavailable");
+  });
+
   it("invalidates obsolete async completions when full-body playback is canceled", async () => {
     let onFinished: (() => void) | undefined;
     const port = motionPort({
