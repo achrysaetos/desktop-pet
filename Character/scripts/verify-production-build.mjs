@@ -3,15 +3,13 @@ import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 
-const EXPECTED_MODELS = ["models/female.vrm", "models/male.vrm"];
-const EXPECTED_MOTIONS = [
-  "motions/arms_hip_hop_dance.vrma",
-  "motions/snake_hip_hop_dance.vrma",
-  "motions/standing_idle.vrma",
-  "motions/talking.vrma",
-  "motions/thoughtful_head_nod.vrma",
-  "motions/thoughtful_head_shake.vrma",
-];
+const manifest = JSON.parse(
+  await readFile(new URL("../asset-manifest.json", import.meta.url), "utf8"),
+);
+const EXPECTED_MODELS = manifest.avatars.map(({ path }) => path);
+const EXPECTED_MOTIONS = manifest.motions
+  .filter(({ availability }) => availability === "production")
+  .map(({ path }) => path);
 const EXPECTED_STATIC_FILES = new Set([
   "production.html",
   ...EXPECTED_MODELS,
@@ -70,7 +68,7 @@ export async function verifyProductionBuild(
   }
 
   const actualModels = files.filter((path) => path.startsWith("models/"));
-  const actualMotions = files.filter((path) => path.startsWith("motions/"));
+  const actualMotions = files.filter((path) => EXPECTED_MOTIONS.includes(path));
   const characterScripts = files.filter((path) => CHARACTER_SCRIPT.test(path));
   const productionStyles = files.filter((path) => PRODUCTION_STYLE.test(path));
   compareExactPaths("models", actualModels, EXPECTED_MODELS, errors);

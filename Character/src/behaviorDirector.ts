@@ -1,17 +1,19 @@
 import type { AmbientFrame } from "./ambientScheduler";
+import type { OneShotLifecycle } from "./animationController";
+import {
+  MOTION_POOLS,
+  SEMANTIC_EVENT_POOL,
+  semanticPriority,
+  type MotionPoolId,
+} from "./behaviorPolicy";
+import type { OneShotMotionId } from "./catalog";
 import type {
   CharacterEvent,
   CharacterSnapshot,
   NormalizedPointer,
 } from "./protocol";
+import { selectWeightedMotion } from "./weightedMotionSelector";
 
-export type BehaviorMotion =
-  | "standing_idle"
-  | "talking"
-  | "nod"
-  | "head_shake"
-  | "arms_dance"
-  | "snake_dance";
 export type BehaviorExpression =
   | "subdued"
   | "searching"
@@ -19,26 +21,17 @@ export type BehaviorExpression =
   | "focused"
   | "surprised"
   | "sad";
-export type BehaviorGaze =
-  | "ambient"
-  | "panel"
-  | "user"
-  | "focused"
-  | "searching";
+export type BehaviorGaze = "ambient" | "user" | "focused" | "searching";
 
 export interface PersistentBehavior {
-  motion: "standing_idle" | "talking";
   expression: BehaviorExpression;
   expressionWeight: number;
   gaze: BehaviorGaze;
-  placeholder: boolean;
   speaking: boolean;
-  panelSide: CharacterSnapshot["panelSide"];
 }
 
 export interface BehaviorReaction {
-  motion: Exclude<BehaviorMotion, "standing_idle" | "talking">;
-  restrained: boolean;
+  motion: OneShotMotionId;
 }
 
 export interface ProceduralBehavior extends AmbientFrame {
@@ -50,46 +43,61 @@ export interface BehaviorSink {
   applyProcedural(behavior: ProceduralBehavior): void;
   playReaction(
     reaction: BehaviorReaction,
-    generation: number,
-    completion: () => void,
-  ): void;
-  cancelReaction(generation: number): void;
+    lifecycle: OneShotLifecycle,
+  ): boolean;
+  cancelReaction(): void;
 }
 
-interface QueuedReaction {
-  event: CharacterEvent;
+export interface BehaviorClock {
+  nowMilliseconds(): number;
+}
+
+export interface BehaviorDirectorOptions {
+  clock: BehaviorClock;
+  random: () => number;
+}
+
+type ReactionClass = "ambient" | "semantic" | "dance";
+
+interface ActiveReaction {
+  generation: number;
+  class: ReactionClass;
+  pool: MotionPoolId | null;
+  event: CharacterEvent | null;
+  motion: OneShotMotionId;
+}
+
+type SemanticReactionKind = keyof typeof SEMANTIC_EVENT_POOL;
+type SemanticReactionEvent = CharacterEvent & { kind: SemanticReactionKind };
+
+interface PendingSemantic {
+  event: SemanticReactionEvent;
   priority: number;
-}
-
-interface ActiveReaction extends QueuedReaction {
-  generation: number;
-}
-
-interface ActiveContinuousDance {
-  dance: "arms" | "snake";
-  generation: number;
 }
 
 export class BehaviorDirector {
   private snapshot: CharacterSnapshot | null = null;
-  private highestSequence: bigint | null = null;
   private active: ActiveReaction | null = null;
-  private activeContinuousDance: ActiveContinuousDance | null = null;
-  private pending: QueuedReaction | null = null;
-  private nextContinuousDance: ActiveContinuousDance["dance"] = "arms";
+  private pending: PendingSemantic | null = null;
   private generation = 0;
+  private readonly lastStartedByPool = new Map<MotionPoolId, OneShotMotionId>();
   private pointerTarget: NormalizedPointer | null = null;
+  private pointerGreetingAvailableAt = 0;
+  private restlessnessEligibleSince: number | null = null;
+  private restlessnessDeadline: number | null = null;
+  private longWorkStartedAt: number | null = null;
+  private longWorkConsumedEpoch: bigint | null = null;
   private easedPointer: NormalizedPointer = { x: 0.5, y: 0.5 };
   private allowsProceduralGaze = true;
   private disposed = false;
 
   public constructor(
     private readonly sink: BehaviorSink,
-    private readonly onReactionCompleted?: (sequence: bigint) => void,
+    private readonly options: BehaviorDirectorOptions,
   ) {}
 
   public get hasActiveReaction(): boolean {
-    return this.active !== null || this.activeContinuousDance !== null;
+    return this.active !== null;
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
@@ -117,27 +125,56 @@ export class BehaviorDirector {
   }
 
   public dispatchEvent(event: CharacterEvent): boolean {
-    if (
-      this.disposed ||
-      (this.highestSequence !== null && event.sequence <= this.highestSequence)
-    ) {
+    if (this.disposed || this.snapshot === null) {
       return false;
     }
-    this.highestSequence = event.sequence;
+    if (
+      event.contextEpoch !== this.snapshot.contextEpoch ||
+      this.snapshot.reducedMotion ||
+      this.snapshot.renderPolicy === "suspended"
+    ) {
+      return true;
+    }
 
-    const queued = { event, priority: eventPriority(event) };
+    if (event.kind === "turnInterrupted") {
+      this.pending = null;
+      this.cancelActiveReaction();
+      this.reconcileContinuousDance();
+      return true;
+    }
+
+    const pool = SEMANTIC_EVENT_POOL[event.kind];
+    if (MOTION_POOLS[pool].length === 0) {
+      return true;
+    }
+
+    const pending: PendingSemantic = {
+      event: { ...event, kind: event.kind },
+      priority: semanticPriority(event.kind),
+    };
     if (this.active === null) {
-      this.cancelContinuousDance();
-      this.startReaction(queued);
-    } else if (this.pending === null || queued.priority >= this.pending.priority) {
-      this.pending = queued;
+      this.startSemantic(pending);
+    } else if (this.active.class === "semantic") {
+      if (this.pending === null || pending.priority >= this.pending.priority) {
+        this.pending = pending;
+      }
+    } else {
+      this.cancelActiveReaction();
+      this.startSemantic(pending);
     }
     return true;
   }
 
   public setPointer(pointer: NormalizedPointer | null): void {
-    if (!this.disposed) {
-      this.pointerTarget = pointer;
+    if (this.disposed) {
+      return;
+    }
+    const previous = this.pointerTarget;
+    this.pointerTarget = pointer;
+    const now = this.options.clock.nowMilliseconds();
+    this.reconcileRestlessness(now);
+    if (previous === null && pointer !== null) {
+      this.tryStartAmbient("pointerEntry");
     }
   }
 
@@ -145,6 +182,10 @@ export class BehaviorDirector {
     if (this.disposed) {
       return;
     }
+
+    const now = this.options.clock.nowMilliseconds();
+    this.evaluateRestlessness(now);
+    this.evaluateLongWork(now);
 
     const reducedMotion = this.snapshot?.reducedMotion ?? false;
     let pointer: NormalizedPointer | null = null;
@@ -177,12 +218,7 @@ export class BehaviorDirector {
     }
     this.disposed = true;
     this.pending = null;
-    this.generation += 1;
-    if (this.active !== null || this.activeContinuousDance !== null) {
-      this.sink.cancelReaction(this.generation);
-      this.active = null;
-      this.activeContinuousDance = null;
-    }
+    this.cancelActiveReaction();
   }
 
   private applySnapshot(
@@ -190,143 +226,256 @@ export class BehaviorDirector {
     forcePersistent: boolean,
   ): void {
     const previous = this.snapshot;
+    const epochChanged = previous !== null &&
+      previous.contextEpoch !== snapshot.contextEpoch;
     const persistent = persistentBehavior(snapshot);
     const behaviorChanged = forcePersistent || previous === null ||
       !samePersistentBehavior(persistentBehavior(previous), persistent);
-    const invalidatesReaction = previous !== null &&
-      (forcePersistent || reactionInvalidatedBy(previous, snapshot));
-    if (invalidatesReaction) {
-      this.cancelReactionGeneration();
-    }
-    if (snapshot.dancing && previous?.dancing !== true) {
-      this.nextContinuousDance = "arms";
-    }
+    const invalidatesReaction = previous !== null && (
+      forcePersistent ||
+      previous.contextEpoch !== snapshot.contextEpoch ||
+      previous.avatar !== snapshot.avatar ||
+      (!previous.reducedMotion && snapshot.reducedMotion)
+    );
+
     this.snapshot = snapshot;
+    if (epochChanged) {
+      this.restlessnessEligibleSince = null;
+      this.restlessnessDeadline = null;
+      this.longWorkStartedAt = null;
+      this.longWorkConsumedEpoch = null;
+    }
+    if (invalidatesReaction) {
+      this.pending = null;
+      this.cancelActiveReaction();
+    } else if (
+      snapshot.renderPolicy === "suspended" &&
+      previous?.renderPolicy !== "suspended"
+    ) {
+      this.pending = null;
+    }
+    if (!snapshot.dancing && this.active?.class === "dance") {
+      this.cancelActiveReaction();
+    }
+
     this.allowsProceduralGaze = persistent.gaze === "ambient";
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
     }
     this.reconcileContinuousDance();
+    const now = this.options.clock.nowMilliseconds();
+    this.reconcileRestlessness(now);
+    this.reconcileLongWork(now);
   }
 
-  private cancelReactionGeneration(): void {
-    this.pending = null;
-    if (this.active === null && this.activeContinuousDance === null) {
+  private startSemantic(pending: PendingSemantic): void {
+    if (!this.isStillValid(pending.event)) {
+      this.reconcileContinuousDance();
       return;
     }
-
-    this.generation += 1;
-    this.active = null;
-    this.activeContinuousDance = null;
-    this.sink.cancelReaction(this.generation);
-  }
-
-  private startReaction(queued: QueuedReaction): void {
-    const generation = ++this.generation;
-    this.active = { ...queued, generation };
-    const reaction = reactionForEvent(
-      queued.event,
-      this.snapshot?.reducedMotion ?? false,
+    const pool = SEMANTIC_EVENT_POOL[pending.event.kind];
+    const motion = selectWeightedMotion(
+      MOTION_POOLS[pool],
+      this.lastStartedByPool.get(pool) ?? null,
+      this.options.random,
     );
-    this.sink.playReaction(reaction, generation, () => {
-      if (
-        this.disposed ||
-        this.active === null ||
-        this.active.generation !== generation
-      ) {
-        return;
-      }
-      const completedSequence = this.active.event.sequence;
-      this.active = null;
-      this.onReactionCompleted?.(completedSequence);
-      const pending = this.pending;
-      this.pending = null;
-      if (pending !== null) {
-        this.startReaction(pending);
-      } else {
-        this.reconcileContinuousDance();
-      }
-    });
+    this.startReaction("semantic", pool, pending.event, motion);
   }
 
-  private reconcileContinuousDance(): void {
-    const shouldDance = this.snapshot?.dancing === true && !this.snapshot.reducedMotion;
-    if (!shouldDance) {
-      this.cancelContinuousDance();
+  private tryStartAmbient(pool: "pointerEntry" | "restlessness" | "longWork"): void {
+    if (
+      this.active !== null ||
+      this.pending !== null ||
+      !this.isAmbientPolicyEligible()
+    ) {
       return;
     }
     if (
+      (pool === "pointerEntry" && (
+        this.snapshot?.mode !== "ready" ||
+        this.options.clock.nowMilliseconds() < this.pointerGreetingAvailableAt
+      )) ||
+      (pool === "restlessness" && !this.isRestlessnessEligible()) ||
+      (pool === "longWork" && !this.isSilentWorking())
+    ) {
+      return;
+    }
+
+    const motion = selectWeightedMotion(
+      MOTION_POOLS[pool],
+      this.lastStartedByPool.get(pool) ?? null,
+      this.options.random,
+    );
+    this.startReaction("ambient", pool, null, motion);
+  }
+
+  private startReaction(
+    reactionClass: ReactionClass,
+    pool: MotionPoolId | null,
+    event: CharacterEvent | null,
+    motion: OneShotMotionId,
+  ): void {
+    this.restlessnessEligibleSince = null;
+    this.restlessnessDeadline = null;
+    const generation = ++this.generation;
+    this.active = {
+      generation,
+      class: reactionClass,
+      pool,
+      event,
+      motion,
+    };
+    const accepted = this.sink.playReaction(
+      { motion },
+      {
+        started: () => {
+          if (this.active?.generation !== generation || pool === null) {
+            return;
+          }
+          this.lastStartedByPool.set(pool, motion);
+          if (pool === "pointerEntry") {
+            this.pointerGreetingAvailableAt =
+              this.options.clock.nowMilliseconds() + 120_000;
+          }
+        },
+        completed: () => this.settleReaction(generation),
+        cancelled: () => this.settleReaction(generation),
+      },
+    );
+    if (!accepted && this.active?.generation === generation) {
+      this.active = null;
+      if (reactionClass === "semantic") {
+        this.reconcileContinuousDance();
+      }
+    }
+  }
+
+  private settleReaction(generation: number): void {
+    if (this.disposed || this.active?.generation !== generation) {
+      return;
+    }
+    this.active = null;
+
+    const pending = this.pending;
+    this.pending = null;
+    if (pending !== null && this.isStillValid(pending.event)) {
+      this.startSemantic(pending);
+    } else {
+      this.reconcileContinuousDance();
+    }
+  }
+
+  private evaluateRestlessness(now: number): void {
+    this.reconcileRestlessness(now);
+    if (this.restlessnessEligibleSince === null) {
+      return;
+    }
+    this.restlessnessDeadline ??= this.restlessnessEligibleSince + 240_000 +
+      120_000 * this.options.random();
+    if (now < this.restlessnessDeadline) {
+      return;
+    }
+
+    this.restlessnessEligibleSince = null;
+    this.restlessnessDeadline = null;
+    this.tryStartAmbient("restlessness");
+  }
+
+  private reconcileRestlessness(now: number): void {
+    if (!this.isRestlessnessEligible()) {
+      this.restlessnessEligibleSince = null;
+      this.restlessnessDeadline = null;
+      return;
+    }
+    this.restlessnessEligibleSince ??= now;
+  }
+
+  private evaluateLongWork(now: number): void {
+    this.reconcileLongWork(now);
+    if (
+      this.snapshot === null ||
+      this.longWorkStartedAt === null ||
+      this.longWorkConsumedEpoch === this.snapshot.contextEpoch ||
+      now - this.longWorkStartedAt < 25_000
+    ) {
+      return;
+    }
+
+    this.longWorkConsumedEpoch = this.snapshot.contextEpoch;
+    this.longWorkStartedAt = null;
+    this.tryStartAmbient("longWork");
+  }
+
+  private reconcileLongWork(now: number): void {
+    if (!this.isSilentWorking()) {
+      this.longWorkStartedAt = null;
+      return;
+    }
+    if (this.longWorkConsumedEpoch !== this.snapshot?.contextEpoch) {
+      this.longWorkStartedAt ??= now;
+    }
+  }
+
+  private isRestlessnessEligible(): boolean {
+    return this.isAmbientPolicyEligible() &&
+      this.snapshot?.mode === "ready" &&
+      this.pointerTarget === null &&
+      this.active === null &&
+      this.pending === null;
+  }
+
+  private isSilentWorking(): boolean {
+    return this.isAmbientPolicyEligible() &&
+      this.snapshot?.mode === "working" &&
+      !this.snapshot.isStreaming;
+  }
+
+  private isAmbientPolicyEligible(): boolean {
+    return this.snapshot !== null &&
+      !this.snapshot.reducedMotion &&
+      !this.snapshot.dancing &&
+      this.snapshot.renderPolicy !== "suspended";
+  }
+
+  private isStillValid(event: CharacterEvent): boolean {
+    return this.snapshot !== null &&
+      event.contextEpoch === this.snapshot.contextEpoch &&
+      !this.snapshot.reducedMotion &&
+      this.snapshot.renderPolicy !== "suspended";
+  }
+
+  private reconcileContinuousDance(): void {
+    if (
+      this.snapshot?.dancing !== true ||
+      this.snapshot.reducedMotion ||
+      this.snapshot.renderPolicy === "suspended" ||
       this.active !== null ||
-      this.activeContinuousDance !== null ||
       this.pending !== null
     ) {
       return;
     }
 
-    const dance = this.nextContinuousDance;
-    const generation = ++this.generation;
-    this.activeContinuousDance = { dance, generation };
-    this.sink.playReaction(
-      {
-        motion: dance === "arms" ? "arms_dance" : "snake_dance",
-        restrained: false,
-      },
-      generation,
-      () => {
-        if (
-          this.disposed ||
-          this.activeContinuousDance?.generation !== generation
-        ) {
-          return;
-        }
-        this.activeContinuousDance = null;
-        this.nextContinuousDance = dance === "arms" ? "snake" : "arms";
-        this.reconcileContinuousDance();
-      },
-    );
+    this.startReaction("dance", null, null, "arms_dance");
   }
 
-  private cancelContinuousDance(): void {
-    if (this.activeContinuousDance === null) {
+  private cancelActiveReaction(): void {
+    if (this.active === null) {
       return;
     }
     this.generation += 1;
-    this.activeContinuousDance = null;
-    this.sink.cancelReaction(this.generation);
+    this.active = null;
+    this.sink.cancelReaction();
   }
-}
-
-function reactionInvalidatedBy(
-  previous: CharacterSnapshot,
-  next: CharacterSnapshot,
-): boolean {
-  if (
-    previous.avatar !== next.avatar ||
-    previous.reducedMotion !== next.reducedMotion
-  ) {
-    return true;
-  }
-
-  return !samePersistentBehavior(
-    persistentBehavior(previous),
-    persistentBehavior(next),
-  );
 }
 
 function samePersistentBehavior(
   before: PersistentBehavior,
   after: PersistentBehavior,
 ): boolean {
-  return before.motion === after.motion &&
-    before.expression === after.expression &&
+  return before.expression === after.expression &&
     before.expressionWeight === after.expressionWeight &&
     before.gaze === after.gaze &&
-    before.placeholder === after.placeholder &&
-    before.speaking === after.speaking &&
-    (
-      before.gaze !== "panel" ||
-      before.panelSide === after.panelSide
-    );
+    before.speaking === after.speaking;
 }
 
 export function pointerEasingFactor(delta: number): number {
@@ -337,7 +486,6 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
   let expression: BehaviorExpression = "neutral";
   let gaze: BehaviorGaze = "ambient";
   let expressionWeight = 1;
-  let placeholder = false;
 
   switch (snapshot.mode) {
     case "offline":
@@ -348,18 +496,14 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
       gaze = "searching";
       break;
     case "needsFolder":
-      gaze = "panel";
+      gaze = "user";
       break;
     case "working":
       expression = "focused";
       gaze = "focused";
-      placeholder = !snapshot.isStreaming;
       break;
     case "needsApproval":
     case "needsAttention":
-      expression = "surprised";
-      gaze = "panel";
-      break;
     case "needsInput":
       expression = "surprised";
       gaze = "user";
@@ -374,56 +518,9 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
   }
 
   return {
-    motion: snapshot.isStreaming ? "talking" : "standing_idle",
     expression,
     expressionWeight,
     gaze,
-    placeholder,
     speaking: snapshot.isStreaming,
-    panelSide: snapshot.panelSide,
   };
-}
-
-function reactionForEvent(
-  event: CharacterEvent,
-  reducedMotion: boolean,
-): BehaviorReaction {
-  let motion: BehaviorReaction["motion"];
-  switch (event.kind) {
-    case "turnCompleted":
-      motion = event.completion === "celebrationArms"
-        ? "arms_dance"
-        : event.completion === "celebrationSnake"
-          ? "snake_dance"
-          : "nod";
-      break;
-    case "turnInterrupted":
-    case "turnFailed":
-      motion = "head_shake";
-      break;
-    case "requestArrived":
-      motion = "nod";
-      break;
-    case "explicitCelebration":
-      motion = event.dance === "arms" ? "arms_dance" : "snake_dance";
-      break;
-  }
-
-  if (reducedMotion && motion !== "nod") {
-    motion = "nod";
-  }
-  return { motion, restrained: reducedMotion };
-}
-
-function eventPriority(event: CharacterEvent): number {
-  switch (event.importance) {
-    case "ambient":
-      return 0;
-    case "normal":
-      return 1;
-    case "attention":
-      return 2;
-    case "critical":
-      return 3;
-  }
 }

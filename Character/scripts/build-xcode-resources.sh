@@ -10,6 +10,8 @@ SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
 CHARACTER_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd)"
 EMBEDDED_DIRECTORY="$CHARACTER_DIRECTORY/Embedded"
 PUBLIC_DIRECTORY="$CHARACTER_DIRECTORY/public"
+MANIFEST_PATH="$CHARACTER_DIRECTORY/asset-manifest.json"
+CATALOG_ASSETS_PATH="$CHARACTER_DIRECTORY/generated/catalog-assets.sh"
 RESOURCES_DIRECTORY="$1"
 
 if [[ "$RESOURCES_DIRECTORY" != */Character || "$RESOURCES_DIRECTORY" == "/Character" ]]; then
@@ -26,16 +28,22 @@ embedded_files=(
   "assets/character.js"
   "assets/production.css"
 )
-catalog_files=(
-  "models/female.vrm"
-  "models/male.vrm"
-  "motions/arms_hip_hop_dance.vrma"
-  "motions/snake_hip_hop_dance.vrma"
-  "motions/standing_idle.vrma"
-  "motions/talking.vrma"
-  "motions/thoughtful_head_nod.vrma"
-  "motions/thoughtful_head_shake.vrma"
-)
+
+for required_file in "$MANIFEST_PATH" "$CATALOG_ASSETS_PATH"; do
+  if [[ -L "$required_file" || ! -f "$required_file" ]]; then
+    echo "Invalid Character catalog metadata: $required_file" >&2
+    exit 1
+  fi
+done
+
+source "$CATALOG_ASSETS_PATH"
+actual_manifest_hash="$(/usr/bin/shasum -a 256 "$MANIFEST_PATH")"
+actual_manifest_hash="${actual_manifest_hash%% *}"
+if [[ "$actual_manifest_hash" != "$manifest_sha256" ]]; then
+  echo "Character catalog manifest hash mismatch. Run: cd Character && npm run sync:assets" >&2
+  exit 1
+fi
+
 expected_files=("${embedded_files[@]}" "${catalog_files[@]}")
 
 for relative_path in "${embedded_files[@]}"; do
@@ -52,10 +60,26 @@ for relative_path in "${catalog_files[@]}"; do
 done
 
 rm -rf "$RESOURCES_DIRECTORY"
-mkdir -p \
-  "$RESOURCES_DIRECTORY/assets" \
-  "$RESOURCES_DIRECTORY/models" \
-  "$RESOURCES_DIRECTORY/motions"
+expected_directories=("assets")
+for relative_path in "${catalog_files[@]}"; do
+  directory="${relative_path%/*}"
+  if [[ "$directory" == "$relative_path" ]]; then
+    continue
+  fi
+  already_expected=false
+  for expected_directory in "${expected_directories[@]}"; do
+    if [[ "$directory" == "$expected_directory" ]]; then
+      already_expected=true
+      break
+    fi
+  done
+  if [[ "$already_expected" == false ]]; then
+    expected_directories+=("$directory")
+  fi
+done
+for relative_path in "${expected_directories[@]}"; do
+  mkdir -p "$RESOURCES_DIRECTORY/$relative_path"
+done
 
 for relative_path in "${embedded_files[@]}"; do
   cp "$EMBEDDED_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"
@@ -72,7 +96,6 @@ for relative_path in "${catalog_files[@]}"; do
   fi
 done
 
-expected_directories=("assets" "models" "motions")
 actual_inventory="$(
   cd "$RESOURCES_DIRECTORY"
   find . -mindepth 1 -print | sed 's#^\./##' | LC_ALL=C sort

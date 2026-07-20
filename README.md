@@ -36,7 +36,7 @@ xcodebuild test \
 
 ## Folder and task management
 
-Desktop Pet persists only the selected normalized folder, selected task ID, collapsed state, and versioned character preferences. Character preferences contain avatar, size, normalized display placement, interaction/motion settings, and celebration timing; they contain no task content. The control panel remains anchored beside the character and has no independently persisted position. The app does not persist prompts, responses, credentials, environment variables, or protocol traffic.
+Desktop Pet persists only the selected normalized folder, selected task ID, collapsed state, and versioned character preferences. Character preferences persist avatar, size, normalized display placement, and interaction/motion settings. Behavioral selection history and timing are runtime-only and no task content is persisted. The control panel remains anchored beside the character and has no independently persisted position. The app does not persist prompts, responses, credentials, environment variables, or protocol traffic.
 
 At startup it connects to app-server and validates the saved folder. A saved task is resumed; if that task is specifically stale or unavailable, a fresh task is started in the same folder. Authentication, transport, configuration, and other resume failures remain visible errors and do not silently create a replacement.
 
@@ -116,7 +116,20 @@ npm run check
 
 Production uses only local, hash-verified assets under `Character/public`. The WebView receives semantic state such as `working`, `streaming`, or `needsApproval`; prompt text, response text, paths, tool arguments, approval details, credentials, raw errors, and Codex protocol traffic never cross the bridge. Navigation, popups, downloads, capture, file selection, authentication prompts, and remote executable references are denied. The immutable VRM binaries retain their inert license/source metadata, including source URLs, but CSP and file-scoped WebKit access prevent runtime network use.
 
-Motion behavior is catalog-driven. `standing_idle.vrma` is the temporary focused/thinking placeholder. The talking asset remains disabled as a persistent loop until a manual seam review passes, so streaming currently uses standing idle plus restrained procedural vowel expressions. Replace or approve motions by changing the catalog policy and its integrity tests, not by adding state-specific branches.
+The character normally loops Standard Idle. Pointer entry, prolonged ready quiet,
+prolonged silent work, requests, completion, failure, and explicit exceptional
+success may trigger bounded weighted one-shots. Reduced Motion suppresses these
+reactions. Manual Dancing remains an explicit separate mode.
+
+Hand Raising, Victory, and Snake Hip Hop Dance are quarantined after the
+two-avatar audition exposed camera clipping. Until an approved replacement
+exists, request events are consumed quietly: they do not sample a fallback
+motion or preempt body work already in progress. Exceptional success samples
+only Fist Pump or Clapping, and Manual Dancing repeats Arms Hip Hop Dance.
+
+Motion behavior is catalog-driven. Replace or approve motions through the asset
+manifest, behavior policy, and their integrity tests, not by adding
+state-specific branches.
 
 If WebGL, the page, or the Web content process fails, the native fallback and status menu remain usable. Choose **Retry Character** for a new bounded recovery attempt; **Open Panel**, **Click Through**, **Pause Animations**, **Reduce Motion**, **Reset Position**, and **Quit** remain native and independent of the renderer.
 
@@ -127,6 +140,6 @@ If WebGL, the page, or the Web content process fails, the native fallback and st
 3. Start a harmless turn, steer it, and confirm it completes without creating a second turn.
 4. Resume a recent CLI, VS Code, or app-server task.
 5. Select a model and Auto-review; confirm the UI returns to inherited settings after the next successful start.
-6. Exercise Ready, Working, streaming, actionable request, Connecting, Offline, and Error states; confirm the character reacts without exposing task content.
+6. Exercise Ready, Working, streaming, actionable request, Connecting, Offline, and Error states; confirm state handling remains usable without exposing task content. Requests intentionally produce no body reaction while their motion pool is quarantined.
 7. Verify click, drag, hover gaze, right-click, status-menu recovery from Click Through, avatar/size persistence, and panel anchoring.
 8. Resume an externally active task and confirm Desktop Pet exposes neither Stop nor Steer.

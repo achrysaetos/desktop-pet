@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AmbientFrame } from "./ambientScheduler";
+import type { FrameScheduler } from "./adaptiveFrameLoop";
 import {
   BehaviorDirector,
   type BehaviorReaction,
@@ -144,6 +145,27 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.setPointer({ x: Number.NaN, y: 0.5 })).toBe(false);
   });
 
+  it("retains same-epoch events and lets the director consume cross-epoch events", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1", { contextEpoch: "7" }));
+
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", "7"))).toBe(true);
+    await harness.runtime.setSnapshot(rawSnapshot("2", { contextEpoch: "7" }));
+    expect(harness.runtime.dispatchEvent(rawEvent("2", "turnCompleted", "7"))).toBe(true);
+
+    await harness.runtime.setSnapshot(rawSnapshot("3", { contextEpoch: "8" }));
+    expect(harness.runtime.dispatchEvent(rawEvent("3", "turnFailed", "7"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("4", "turnFailed", "9"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("5", "turnFailed", "8"))).toBe(true);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([
+      1n,
+      2n,
+      3n,
+      4n,
+      5n,
+    ]);
+  });
+
   it("stops on context loss and permits exactly one same-revision replay after restore", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("7"));
@@ -181,32 +203,38 @@ describe("ProductionCharacterRuntime", () => {
   it("cancels a one-shot invalidated by an avatar snapshot so later events can run", async () => {
     const reactions: Array<{
       reaction: BehaviorReaction;
-      completion: () => void;
+      lifecycle: Parameters<BehaviorSink["playReaction"]>[1];
     }> = [];
-    const completed: bigint[] = [];
     const cancelReaction = vi.fn();
     const sink: BehaviorSink = {
       applyPersistent: vi.fn(),
       applyProcedural: vi.fn(),
       cancelReaction,
-      playReaction: (reaction, _generation, completion) => {
-        reactions.push({ reaction, completion });
+      playReaction: (reaction, lifecycle) => {
+        reactions.push({ reaction, lifecycle });
+        return true;
       },
     };
-    const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
+    const director = new BehaviorDirector(sink, {
+      clock: { nowMilliseconds: () => 0 },
+      random: () => 0,
+    });
     const harness = createHarness({ runtimeDirector: director });
     await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
-    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "turnCompleted"))).toBe(true);
 
     await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
     expect(cancelReaction).toHaveBeenCalledOnce();
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
-    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual(["nod", "head_shake"]);
+    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "acknowledging",
+      "head_shake",
+    ]);
 
-    reactions[0]?.completion();
-    expect(completed).toEqual([]);
-    reactions[1]?.completion();
-    expect(completed).toEqual([2n]);
+    reactions[0]?.lifecycle.completed();
+    expect(director.hasActiveReaction).toBe(true);
+    reactions[1]?.lifecycle.completed();
+    expect(director.hasActiveReaction).toBe(false);
   });
 
   it("pauses while the page is hidden and resets spring bones on resume", async () => {
@@ -259,6 +287,31 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.framesPerSecond).toBe(15);
   });
 
+  it("advances ambient body clocks while the idle render policy is ticking", async () => {
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
+    const scheduler = new FakeFrameScheduler(clock);
+    const reactions: BehaviorReaction[] = [];
+    const director = new BehaviorDirector({
+      applyPersistent: vi.fn(),
+      applyProcedural: vi.fn(),
+      cancelReaction: vi.fn(),
+      playReaction: (reaction) => {
+        reactions.push(reaction);
+        return true;
+      },
+    }, { clock, random: () => 0 });
+    const harness = createHarness({
+      frameClock: clock,
+      frameScheduler: scheduler,
+      runtimeDirector: director,
+    });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { renderPolicy: "idle" }));
+
+    scheduler.fire(240_000);
+
+    expect(reactions.at(-1)?.motion).toBe("weight_shift");
+  });
+
   it("disposes all owned resources and listeners exactly once", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));
@@ -279,6 +332,7 @@ describe("ProductionCharacterRuntime", () => {
 function createHarness(options: {
   deferInitialization?: boolean;
   frameClock?: { nowMilliseconds(): number };
+  frameScheduler?: FrameScheduler;
   runtimeDirector?: RuntimeDirector;
   runtimePlayback?: RuntimePlayback;
 } = {}) {
@@ -314,6 +368,7 @@ function createHarness(options: {
     ambient,
     director: options.runtimeDirector ?? director,
     frameClock: options.frameClock,
+    frameScheduler: options.frameScheduler,
     nativeNotify: native,
     page,
     playback: options.runtimePlayback ?? playback,
@@ -440,13 +495,43 @@ class FakeVisibilitySource extends EventTarget {
   public hidden = false;
 }
 
+class FakeFrameScheduler implements FrameScheduler {
+  private nextId = 0;
+  private callbacks = new Map<number, FrameRequestCallback>();
+
+  public constructor(private readonly clock: { now: number }) {}
+
+  public request(callback: FrameRequestCallback): number {
+    const id = ++this.nextId;
+    this.callbacks.set(id, callback);
+    return id;
+  }
+
+  public cancel(id: number): void {
+    this.callbacks.delete(id);
+  }
+
+  public fire(time: number): void {
+    this.clock.now = time;
+    const entry = this.callbacks.entries().next().value as
+      | [number, FrameRequestCallback]
+      | undefined;
+    if (entry === undefined) {
+      throw new Error("No pending frame");
+    }
+    this.callbacks.delete(entry[0]);
+    entry[1](time);
+  }
+}
+
 function rawSnapshot(
   revision: string,
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
+    contextEpoch: "1",
     mode: "ready",
     isStreaming: false,
     hasActiveTool: false,
@@ -454,17 +539,20 @@ function rawSnapshot(
     renderPolicy: "active",
     avatar: "female",
     scale: "medium",
-    panelSide: null,
     dancing: false,
     ...overrides,
   };
 }
 
-function rawEvent(sequence: string, kind: string): Record<string, unknown> {
+function rawEvent(
+  sequence: string,
+  kind: string,
+  contextEpoch = "1",
+): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
-    importance: "normal",
+    contextEpoch,
     kind,
   };
 }

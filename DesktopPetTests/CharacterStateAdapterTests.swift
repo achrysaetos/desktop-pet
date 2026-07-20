@@ -9,7 +9,6 @@ final class CharacterStateAdapterTests: XCTestCase {
         var snapshots: [CharacterSnapshot] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
             onSnapshot: { snapshots.append($0) },
             onEvent: { events.append($0) }
         )
@@ -42,92 +41,119 @@ final class CharacterStateAdapterTests: XCTestCase {
 
         XCTAssertEqual(events.count, 1)
         XCTAssertEqual(events[0].sequence, 0)
-        XCTAssertEqual(events[0].importance, .attention)
+        XCTAssertEqual(events[0].contextEpoch, snapshots.last?.contextEpoch)
         XCTAssertEqual(events[0].kind, .requestArrived)
     }
 
-    func testCompletionPolicyTracksOwnershipDurationCooldownAndAlternation() {
-        let scheduler = ManualCharacterDebounceScheduler()
-        var now = Date(timeIntervalSince1970: 1_000)
+    func testContextEpochAdvancesForTaskAndTurnAndCompletionIsAlwaysOrdinary() {
+        var snapshots: [CharacterSnapshot] = []
         var events: [CharacterEvent] = []
-        var persisted: [CharacterCelebrationState] = []
         let adapter = CharacterStateAdapter(
-            scheduler: scheduler,
-            now: { now },
-            celebrationState: CharacterCelebrationState(
-                lastCelebrationTime: nil,
-                nextDance: .arms
-            ),
-            persistCelebrationState: { persisted.append($0) },
-            onSnapshot: { _ in },
+            scheduler: ManualCharacterDebounceScheduler(),
+            onSnapshot: { snapshots.append($0) },
+            onEvent: { events.append($0) }
+        )
+        adapter.hydrate(presentation: state(), configuration: .default)
+        adapter.update(
+            presentation: state(health: .working, turnID: "turn-1", petOwnsTurn: true),
+            configuration: .default
+        )
+        let turnEpoch = snapshots.last!.contextEpoch
+        adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
+        XCTAssertEqual(events.last?.kind, .turnCompleted)
+        XCTAssertEqual(events.last?.contextEpoch, turnEpoch)
+
+        adapter.update(
+            presentation: state(health: .working, taskID: "task-2", turnID: "turn-2"),
+            configuration: .default
+        )
+        XCTAssertGreaterThan(snapshots.last!.contextEpoch, turnEpoch)
+        XCTAssertEqual(snapshots.last!.contextEpoch, turnEpoch + 1)
+    }
+
+    func testExceptionalSuccessIsExplicitAndUsesCurrentContext() {
+        var snapshots: [CharacterSnapshot] = []
+        var events: [CharacterEvent] = []
+        let adapter = CharacterStateAdapter(
+            scheduler: ManualCharacterDebounceScheduler(),
+            onSnapshot: { snapshots.append($0) },
             onEvent: { events.append($0) }
         )
         adapter.hydrate(presentation: state(), configuration: .default)
 
-        adapter.update(
-            presentation: state(health: .working, turnID: "pet-1", petOwnsTurn: true),
-            configuration: .default
+        adapter.exceptionalSuccess()
+
+        XCTAssertEqual(events, [
+            CharacterEvent(
+                sequence: 0,
+                contextEpoch: snapshots.last!.contextEpoch,
+                kind: .exceptionalSuccess
+            ),
+        ])
+    }
+
+    func testRequestAndTerminalDedupeResetWithinEachNewTurnEpoch() {
+        var events: [CharacterEvent] = []
+        var snapshots: [CharacterSnapshot] = []
+        let adapter = CharacterStateAdapter(
+            scheduler: ManualCharacterDebounceScheduler(),
+            onSnapshot: { snapshots.append($0) },
+            onEvent: { events.append($0) }
         )
-        now.addTimeInterval(20)
-        adapter.update(
-            presentation: state(turnStatus: .completed),
-            configuration: .default
-        )
-        adapter.update(
-            presentation: state(turnStatus: .completed),
-            configuration: .default
-        )
-        XCTAssertEqual(events.map(\.kind), [.turnCompleted(.celebrationArms)])
-        XCTAssertEqual(persisted.last?.lastCelebrationTime, now)
-        XCTAssertEqual(persisted.last?.nextDance, .snake)
+        let approval = PetPresentationRequest(id: .integer(9), kind: .fileApproval)
+        adapter.hydrate(presentation: state(), configuration: .default)
 
         adapter.update(
-            presentation: state(health: .working, turnID: "pet-2", petOwnsTurn: true),
+            presentation: state(health: .working, turnID: "turn-1", requests: [approval]),
             configuration: .default
         )
-        now.addTimeInterval(20)
-        adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
-        XCTAssertEqual(events.last?.kind, .turnCompleted(.standard))
+        let firstEpoch = snapshots.last!.contextEpoch
+        adapter.update(
+            presentation: state(health: .working, turnID: "turn-1", requests: [approval]),
+            configuration: .default
+        )
+        adapter.update(
+            presentation: state(turnStatus: .failed, requests: [approval]),
+            configuration: .default
+        )
+        adapter.update(
+            presentation: state(turnStatus: .failed, requests: [approval]),
+            configuration: .default
+        )
 
         adapter.update(
-            presentation: state(health: .working, turnID: "external-1", petOwnsTurn: false),
+            presentation: state(health: .working, turnID: "turn-2", requests: [approval]),
             configuration: .default
         )
-        now.addTimeInterval(30)
-        adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
-        XCTAssertEqual(events.last?.kind, .turnCompleted(.external))
-
-        now.addTimeInterval(901)
+        let secondEpoch = snapshots.last!.contextEpoch
         adapter.update(
-            presentation: state(health: .working, turnID: "pet-3", petOwnsTurn: true),
+            presentation: state(turnStatus: .failed, requests: [approval]),
             configuration: .default
         )
-        now.addTimeInterval(20)
-        adapter.update(presentation: state(turnStatus: .completed), configuration: .default)
-        XCTAssertEqual(events.last?.kind, .turnCompleted(.celebrationSnake))
-        XCTAssertEqual(persisted.last?.nextDance, .arms)
+
+        XCTAssertGreaterThan(secondEpoch, firstEpoch)
+        XCTAssertEqual(events.map(\.kind), [
+            .requestArrived, .turnFailed, .requestArrived, .turnFailed,
+        ])
+        XCTAssertEqual(events.map(\.contextEpoch), [
+            firstEpoch, firstEpoch, secondEpoch, secondEpoch,
+        ])
     }
 
     func testTerminalEventIsPublishedAfterItsAuthoritativeSnapshotConfiguration() {
-        let scheduler = ManualCharacterDebounceScheduler()
         var callbacks: [String] = []
         let adapter = CharacterStateAdapter(
-            scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
+            scheduler: ManualCharacterDebounceScheduler(),
             onSnapshot: { snapshot in
-                callbacks.append("snapshot:\(snapshot.panelSide?.rawValue ?? "none")")
+                callbacks.append("snapshot:\(snapshot.contextEpoch):\(snapshot.dancing)")
             },
             onEvent: { event in
-                callbacks.append("event:\(event.kind)")
+                callbacks.append("event:\(event.contextEpoch):\(event.kind.rawValue)")
             }
         )
         adapter.hydrate(presentation: state(), configuration: .default)
         adapter.update(
-            presentation: state(
-                health: .working,
-                turnID: "turn-1",
-                petOwnsTurn: true
-            ),
+            presentation: state(health: .working, turnID: "turn-1", petOwnsTurn: true),
             configuration: .default
         )
         callbacks.removeAll()
@@ -136,62 +162,47 @@ final class CharacterStateAdapterTests: XCTestCase {
             presentation: state(
                 health: .needsAttention,
                 turnStatus: .completed,
-                requests: [
-                    PetPresentationRequest(id: .integer(1), kind: .fileApproval),
-                ]
+                requests: [PetPresentationRequest(id: .integer(1), kind: .fileApproval)]
             ),
             configuration: CharacterSnapshotConfiguration(
                 reducedMotion: false,
                 renderPolicy: .active,
                 avatar: .female,
                 scale: .medium,
-                panelSide: .right,
                 dancing: true
             )
         )
 
-        XCTAssertEqual(callbacks.count, 3)
-        XCTAssertEqual(callbacks[0], "snapshot:right")
-        XCTAssertTrue(callbacks[1].hasPrefix("event:turnCompleted"))
-        XCTAssertEqual(callbacks[2], "event:requestArrived")
-        XCTAssertTrue(adapter.snapshot?.dancing == true)
+        let epoch = adapter.snapshot!.contextEpoch
+        XCTAssertEqual(callbacks, [
+            "snapshot:\(epoch):true",
+            "event:\(epoch):turnCompleted",
+            "event:\(epoch):requestArrived",
+        ])
     }
 
-    func testTerminalKindsAndTaskReplacementAreDeduplicated() {
-        let scheduler = ManualCharacterDebounceScheduler()
+    func testTerminalKindsRemainDistinct() {
         var events: [CharacterEvent] = []
         let adapter = CharacterStateAdapter(
-            scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
+            scheduler: ManualCharacterDebounceScheduler(),
             onSnapshot: { _ in },
             onEvent: { events.append($0) }
         )
         adapter.hydrate(presentation: state(), configuration: .default)
 
-        adapter.update(
-            presentation: state(health: .working, turnID: "turn-1", petOwnsTurn: true),
-            configuration: .default
-        )
-        adapter.update(presentation: state(turnStatus: .interrupted), configuration: .default)
-        adapter.update(presentation: state(turnStatus: .interrupted), configuration: .default)
+        for (turnID, status) in [
+            ("turn-1", PetPresentationTurnStatus.completed),
+            ("turn-2", .interrupted),
+            ("turn-3", .failed),
+        ] {
+            adapter.update(
+                presentation: state(health: .working, turnID: turnID),
+                configuration: .default
+            )
+            adapter.update(presentation: state(turnStatus: status), configuration: .default)
+        }
 
-        adapter.update(
-            presentation: state(health: .working, turnID: "turn-2", petOwnsTurn: true),
-            configuration: .default
-        )
-        adapter.update(presentation: state(turnStatus: .failed), configuration: .default)
-
-        adapter.update(
-            presentation: state(
-                taskID: "task-2",
-                turnStatus: .completed,
-                requests: [PetPresentationRequest(id: .integer(9), kind: .fileApproval)]
-            ),
-            configuration: .default
-        )
-
-        XCTAssertEqual(events.map(\.kind), [.turnInterrupted, .turnFailed])
-        XCTAssertEqual(events.map(\.importance), [.normal, .critical])
+        XCTAssertEqual(events.map(\.kind), [.turnCompleted, .turnInterrupted, .turnFailed])
     }
 
     func testStreamingDebounceIsGenerationSafeAndReducedMotionIsOnlyAModifier() {
@@ -199,7 +210,6 @@ final class CharacterStateAdapterTests: XCTestCase {
         var snapshots: [CharacterSnapshot] = []
         let adapter = CharacterStateAdapter(
             scheduler: scheduler,
-            now: { Date(timeIntervalSince1970: 100) },
             onSnapshot: { snapshots.append($0) },
             onEvent: { _ in }
         )
@@ -213,6 +223,12 @@ final class CharacterStateAdapterTests: XCTestCase {
             configuration: .default
         )
 
+        let modified = CharacterSnapshotConfiguration(
+            reducedMotion: true,
+            renderPolicy: .idle,
+            avatar: .male,
+            scale: .large
+        )
         adapter.update(
             presentation: state(
                 health: .working,
@@ -220,13 +236,7 @@ final class CharacterStateAdapterTests: XCTestCase {
                 petOwnsTurn: true,
                 responseRevision: 1
             ),
-            configuration: CharacterSnapshotConfiguration(
-                reducedMotion: true,
-                renderPolicy: .idle,
-                avatar: .male,
-                scale: .large,
-                panelSide: .right
-            )
+            configuration: modified
         )
         adapter.update(
             presentation: state(
@@ -235,13 +245,7 @@ final class CharacterStateAdapterTests: XCTestCase {
                 petOwnsTurn: true,
                 responseRevision: 2
             ),
-            configuration: CharacterSnapshotConfiguration(
-                reducedMotion: true,
-                renderPolicy: .idle,
-                avatar: .male,
-                scale: .large,
-                panelSide: .right
-            )
+            configuration: modified
         )
 
         XCTAssertEqual(scheduler.delays, [0.7, 0.7])

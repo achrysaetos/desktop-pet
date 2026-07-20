@@ -12,15 +12,14 @@ interface DesktopPetCharacterApi {
 }
 
 type NativeEnvelope =
-  | { kind: "ready"; runtimeID: string; protocolVersion: 2 }
+  | { kind: "ready"; runtimeID: string; protocolVersion: 3 }
   | {
       kind: "loadFailed";
       category: "asset" | "bootstrap" | "protocol" | "runtime" | "webgl" | "unknown";
       diagnostic: string;
     }
   | { kind: "contextLost" }
-  | { kind: "contextRestored" }
-  | { kind: "reactionCompleted"; sequence: string };
+  | { kind: "contextRestored" };
 
 declare global {
   var desktopPetCharacter: DesktopPetCharacterApi;
@@ -47,7 +46,7 @@ function postNative(message: NativeEnvelope): void {
 const nativeNotify: NativeNotifier = (callback, detail) => {
   switch (callback) {
     case "ready":
-      postNative({ kind: "ready", runtimeID, protocolVersion: 2 });
+      postNative({ kind: "ready", runtimeID, protocolVersion: 3 });
       break;
     case "loadFailed":
       postNative({
@@ -61,11 +60,6 @@ const nativeNotify: NativeNotifier = (callback, detail) => {
       break;
     case "contextRestored":
       postNative({ kind: "contextRestored" });
-      break;
-    case "reactionCompleted":
-      if (detail !== undefined) {
-        postNative({ kind: "reactionCompleted", sequence: detail });
-      }
       break;
   }
 };
@@ -107,5 +101,5 @@ globalThis.desktopPetCharacter = {
 };
 
 if (runtime !== null) {
-  postNative({ kind: "ready", runtimeID, protocolVersion: 2 });
+  postNative({ kind: "ready", runtimeID, protocolVersion: 3 });
 }

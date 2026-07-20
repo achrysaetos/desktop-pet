@@ -87,53 +87,71 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextCommand(), .event(event(sequence: 21)))
     }
 
-    func testNewerSnapshotDiscardsEventBoundToSupersededSnapshot() {
-        var queue = CharacterCommandQueue()
-        queue.replaceSnapshot(snapshot(revision: 30))
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(snapshot(revision: 30), initial: true))
-        queue.commandCompleted(succeeded: true)
+    func testRevisionOnlySnapshotChangeRetainsSameEpochEvent() {
+        var queue = readyQueue(snapshot(revision: 30, contextEpoch: 7))
+        let retained = event(sequence: 31, contextEpoch: 7)
 
-        queue.enqueue(event(sequence: 31))
-        queue.replaceSnapshot(snapshot(revision: 32))
+        queue.enqueue(retained)
+        queue.replaceSnapshot(snapshot(revision: 32, contextEpoch: 7))
 
-        XCTAssertEqual(queue.nextCommand(), .snapshot(snapshot(revision: 32), initial: false))
+        XCTAssertEqual(
+            queue.nextCommand(),
+            .snapshot(snapshot(revision: 32, contextEpoch: 7), initial: false)
+        )
         queue.commandCompleted(succeeded: true)
+        XCTAssertEqual(queue.nextCommand(), .event(retained))
+    }
+
+    func testEpochChangeDiscardsPendingEventAndRejectsMismatchedEnqueue() {
+        var queue = readyQueue(snapshot(revision: 30, contextEpoch: 7))
+        queue.enqueue(event(sequence: 31, contextEpoch: 7))
+
+        queue.replaceSnapshot(snapshot(revision: 32, contextEpoch: 8))
+
+        XCTAssertEqual(
+            queue.nextCommand(),
+            .snapshot(snapshot(revision: 32, contextEpoch: 8), initial: false)
+        )
+        queue.commandCompleted(succeeded: true)
+        queue.enqueue(event(sequence: 33, contextEpoch: 7))
         XCTAssertNil(queue.nextCommand())
     }
 
-    func testPendingEventKeepsHigherImportanceAndNewerWinsTies() {
-        var queue = CharacterCommandQueue()
-        let current = snapshot(revision: 40)
-        queue.replaceSnapshot(current)
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
-        queue.commandCompleted(succeeded: true)
+    func testPendingEventUsesFixedKindPriorityAndNewerWinsTies() {
+        var queue = readyQueue(snapshot(revision: 40))
 
-        let failure = event(sequence: 41, importance: .critical, kind: .turnFailed)
+        let failure = event(sequence: 41, kind: .turnFailed)
         queue.enqueue(failure)
-        queue.enqueue(event(sequence: 42, importance: .attention, kind: .requestArrived))
+        queue.enqueue(event(sequence: 42, kind: .requestArrived))
         XCTAssertEqual(queue.nextCommand(), .event(failure))
         queue.commandCompleted(succeeded: true)
 
-        let first = event(sequence: 43, importance: .normal)
-        let newer = event(sequence: 44, importance: .normal)
+        let first = event(sequence: 43, kind: .turnCompleted)
+        let newer = event(sequence: 44, kind: .turnCompleted)
         queue.enqueue(first)
         queue.enqueue(newer)
         XCTAssertEqual(queue.nextCommand(), .event(newer))
+        queue.commandCompleted(succeeded: true)
+
+        let interruption = event(sequence: 49, kind: .turnInterrupted)
+        for candidate in [
+            event(sequence: 45, kind: .turnCompleted),
+            event(sequence: 46, kind: .exceptionalSuccess),
+            event(sequence: 47, kind: .requestArrived),
+            event(sequence: 48, kind: .turnFailed),
+            interruption,
+        ] {
+            queue.enqueue(candidate)
+        }
+        XCTAssertEqual(queue.nextCommand(), .event(interruption))
     }
 
     func testSnapshotResyncAndContextRestoreAreExplicitAndDisposeIsIdempotent() {
-        var queue = CharacterCommandQueue()
-        let current = snapshot(revision: 8)
-        queue.replaceSnapshot(current)
-        queue.rendererBecameReady()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: true))
-        queue.commandCompleted(succeeded: true)
+        var queue = readyQueue(snapshot(revision: 8))
 
         queue.requestSnapshotResync()
         queue.requestSnapshotResync()
-        XCTAssertEqual(queue.nextCommand(), .snapshot(current, initial: false))
+        XCTAssertEqual(queue.nextCommand(), .snapshot(snapshot(revision: 8), initial: false))
         queue.commandCompleted(succeeded: true)
         XCTAssertNil(queue.nextCommand())
 
@@ -145,28 +163,40 @@ final class CharacterCommandQueueTests: XCTestCase {
         XCTAssertNil(queue.nextCommand())
     }
 
-    private func snapshot(revision: UInt64) -> CharacterSnapshot {
+    private func readyQueue(_ snapshot: CharacterSnapshot) -> CharacterCommandQueue {
+        var queue = CharacterCommandQueue()
+        queue.replaceSnapshot(snapshot)
+        queue.rendererBecameReady()
+        XCTAssertEqual(queue.nextCommand(), .snapshot(snapshot, initial: true))
+        queue.commandCompleted(succeeded: true)
+        return queue
+    }
+
+    private func snapshot(
+        revision: UInt64,
+        contextEpoch: UInt64 = 1
+    ) -> CharacterSnapshot {
         CharacterSnapshot(
             revision: revision,
+            contextEpoch: contextEpoch,
             mode: .ready,
             isStreaming: false,
             hasActiveTool: false,
             reducedMotion: false,
             renderPolicy: .active,
             avatar: .female,
-            scale: .medium,
-            panelSide: nil
+            scale: .medium
         )
     }
 
     private func event(
         sequence: UInt64,
-        importance: CharacterEventImportance = .normal,
-        kind: CharacterEventKind = .turnCompleted(.standard)
+        contextEpoch: UInt64 = 1,
+        kind: CharacterEventKind = .turnCompleted
     ) -> CharacterEvent {
         CharacterEvent(
             sequence: sequence,
-            importance: importance,
+            contextEpoch: contextEpoch,
             kind: kind
         )
     }

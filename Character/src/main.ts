@@ -1,10 +1,15 @@
 import "./styles.css";
 
-import { AnimationController, type ControllerSnapshot } from "./animationController";
+import {
+  AnimationController,
+  type ControllerSnapshot,
+  type OneShotLifecycle,
+} from "./animationController";
 import { AssetRepository, createAssetLoader } from "./assetRepository";
 import {
   AVATARS,
   MOTIONS,
+  motionDefinition,
   type AvatarId,
   type MotionId,
 } from "./catalog";
@@ -15,6 +20,11 @@ const viewport = requiredElement("viewport", HTMLDivElement);
 const avatarSelect = requiredElement("avatar", HTMLSelectElement);
 const motionContainer = requiredElement("motions", HTMLDivElement);
 const status = requiredElement("status", HTMLOutputElement);
+const AUDITION_LIFECYCLE: OneShotLifecycle = {
+  started: () => undefined,
+  completed: () => undefined,
+  cancelled: () => undefined,
+};
 
 for (const avatar of AVATARS) {
   const option = document.createElement("option");
@@ -55,7 +65,14 @@ const controller = new AnimationController({
 });
 
 for (const [id, button] of motionButtons) {
-  button.addEventListener("click", () => controller.requestMotion(id));
+  button.addEventListener("click", () => {
+    const definition = motionDefinition(id);
+    if (definition.role === "persistent") {
+      controller.requestMotion(id);
+    } else {
+      controller.requestMotion(id, AUDITION_LIFECYCLE);
+    }
+  });
 }
 
 avatarSelect.addEventListener("change", () => {

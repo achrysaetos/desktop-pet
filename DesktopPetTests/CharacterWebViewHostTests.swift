@@ -37,18 +37,18 @@ final class CharacterWebViewHostTests: XCTestCase {
     func testBridgeScriptsAreFixedAndCarryDataOnlyThroughArguments() throws {
         let snapshot = CharacterSnapshot(
             revision: 918_273,
+            contextEpoch: 44,
             mode: .working,
             isStreaming: true,
             hasActiveTool: true,
             reducedMotion: false,
             renderPolicy: .active,
             avatar: .male,
-            scale: .large,
-            panelSide: .left
+            scale: .large
         )
         let event = CharacterEvent(
             sequence: 998_877,
-            importance: .attention,
+            contextEpoch: 44,
             kind: .requestArrived
         )
         let pointer = try XCTUnwrap(CharacterPointer(x: 0.2, y: 0.8))
@@ -121,6 +121,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         source.isPageWorld = true
         source.hasCurrentRuntime = false
         XCTAssertFalse(source.isTrusted(for: .contextLost))
+        XCTAssertFalse(source.isTrusted(for: .contextRestored))
         XCTAssertTrue(source.isTrusted(for: .ready(runtimeID: "runtime")))
         XCTAssertTrue(
             source.isTrusted(for: .loadFailed(category: .asset, diagnostic: "missing"))
@@ -609,14 +610,14 @@ final class CharacterWebViewHostTests: XCTestCase {
     private func snapshot(revision: UInt64) -> CharacterSnapshot {
         CharacterSnapshot(
             revision: revision,
+            contextEpoch: 1,
             mode: .ready,
             isStreaming: false,
             hasActiveTool: false,
             reducedMotion: false,
             renderPolicy: .active,
             avatar: .female,
-            scale: .medium,
-            panelSide: nil
+            scale: .medium
         )
     }
 }

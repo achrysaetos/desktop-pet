@@ -1,37 +1,26 @@
 import { Vector3 } from "three";
 import type { VRM } from "@pixiv/three-vrm";
 
+import type { OneShotLifecycle } from "./animationController";
 import type {
   BehaviorReaction,
   BehaviorSink,
   PersistentBehavior,
   ProceduralBehavior,
 } from "./behaviorDirector";
-import {
-  PERSISTENT_MOTION_ID,
-  persistentMotionFor,
-  type MotionId,
-} from "./catalog";
+import type { OneShotMotionId } from "./catalog";
 import type { NormalizedPointer } from "./protocol";
 
 export interface BehaviorMotionPort {
-  requestMotion(id: MotionId): void;
-  playReaction(
-    id: MotionId,
-    generation: number,
-    completion: () => void,
-  ): void;
-  cancelReaction(generation: number): void;
+  playReaction(id: OneShotMotionId, lifecycle: OneShotLifecycle): boolean;
+  cancelReaction(): void;
 }
 
 const DEFAULT_PERSISTENT: PersistentBehavior = {
-  motion: "standing_idle",
   expression: "neutral",
   expressionWeight: 1,
   gaze: "ambient",
-  placeholder: false,
   speaking: false,
-  panelSide: null,
 };
 const DEFAULT_PROCEDURAL: ProceduralBehavior = {
   blinkWeight: 0,
@@ -48,7 +37,6 @@ export class VrmBehaviorApplicator implements BehaviorSink {
 
   public applyPersistent(behavior: PersistentBehavior): void {
     this.persistent = { ...behavior };
-    this.motionPort.requestMotion(persistentMotionFor(behavior.motion));
   }
 
   public applyProcedural(behavior: ProceduralBehavior): void {
@@ -63,15 +51,13 @@ export class VrmBehaviorApplicator implements BehaviorSink {
 
   public playReaction(
     reaction: BehaviorReaction,
-    generation: number,
-    completion: () => void,
-  ): void {
-    this.motionPort.playReaction(reaction.motion, generation, completion);
+    lifecycle: OneShotLifecycle,
+  ): boolean {
+    return this.motionPort.playReaction(reaction.motion, lifecycle);
   }
 
-  public cancelReaction(generation: number): void {
-    this.motionPort.cancelReaction(generation);
-    this.motionPort.requestMotion(PERSISTENT_MOTION_ID);
+  public cancelReaction(): void {
+    this.motionPort.cancelReaction();
   }
 
   public applyTo(vrm: VRM): void {
@@ -137,11 +123,6 @@ function gazeTarget(
   procedural: ProceduralBehavior,
 ): NormalizedPointer | null {
   switch (persistent.gaze) {
-    case "panel":
-      return {
-        x: persistent.panelSide === "left" ? 0.25 : 0.75,
-        y: 0.45,
-      };
     case "user":
       return { x: 0.5, y: 0.35 };
     case "focused":

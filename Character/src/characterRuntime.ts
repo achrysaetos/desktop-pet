@@ -57,8 +57,7 @@ export type NativeCallback =
   | "ready"
   | "loadFailed"
   | "contextLost"
-  | "contextRestored"
-  | "reactionCompleted";
+  | "contextRestored";
 
 export type NativeNotifier = (callback: NativeCallback, detail?: string) => void;
 
@@ -149,6 +148,12 @@ export class ProductionCharacterRuntime {
       }
     }
 
+    if (
+      this.latestSnapshot !== null &&
+      snapshot.contextEpoch !== this.latestSnapshot.contextEpoch
+    ) {
+      this.pendingEvent = null;
+    }
     this.currentRevision = snapshot.revision;
     this.latestSnapshot = snapshot;
     if (
@@ -212,6 +217,7 @@ export class ProductionCharacterRuntime {
     const event = parseCharacterEvent(value);
     if (
       event === null ||
+      this.latestSnapshot === null ||
       (this.highestSequence !== null && event.sequence <= this.highestSequence)
     ) {
       return false;

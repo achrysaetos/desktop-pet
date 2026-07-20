@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import manifest from "../asset-manifest.json" with { type: "json" };
+import { productionAssetPaths } from "./sync-asset-manifest.mjs";
 import { verifyProductionBuild } from "./verify-production-build.mjs";
 
 const temporaryDirectories = [];
@@ -33,9 +35,7 @@ describe("production bundle verifier", () => {
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
-    expect(result.models).toBe(2);
-    expect(result.motions).toBe(6);
-    expect(result.files).toBe(11);
+    expect(result).toEqual({ files: 33, models: 2, motions: 28 });
   });
 
   it("accepts the stable executable names used by the packaged app", async () => {
@@ -55,7 +55,7 @@ describe("production bundle verifier", () => {
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
-    expect(result).toEqual({ files: 11, models: 2, motions: 6 });
+    expect(result).toEqual({ files: 33, models: 2, motions: 28 });
   });
 
   it.each([
@@ -170,8 +170,14 @@ async function createFixture() {
   await mkdir(join(output, "assets"), { recursive: true });
   await mkdir(publicRoot, { recursive: true });
   const repositoryPublic = new URL("../public/", import.meta.url);
-  await cp(repositoryPublic, publicRoot, { recursive: true });
-  await cp(publicRoot, output, { recursive: true });
+  for (const relativePath of productionAssetPaths(manifest)) {
+    const publicPath = join(publicRoot, relativePath);
+    const outputPath = join(output, relativePath);
+    await mkdir(join(publicPath, ".."), { recursive: true });
+    await mkdir(join(outputPath, ".."), { recursive: true });
+    await cp(new URL(relativePath, repositoryPublic), publicPath);
+    await cp(publicPath, outputPath);
+  }
   await writeFile(
     join(output, "production.html"),
     withPolicy('<link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>'),

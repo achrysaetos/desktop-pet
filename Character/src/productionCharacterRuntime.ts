@@ -22,11 +22,8 @@ export function createProductionCharacterRuntime(
   const repository = new AssetRepository(createAssetLoader(), baseUrl);
   let controller: AnimationController;
   const motionPort: BehaviorMotionPort = {
-    requestMotion: (id) => controller.requestMotion(id),
-    playReaction: (id, _generation, completion) => {
-      controller.requestMotion(id, completion);
-    },
-    cancelReaction: (_generation) => undefined,
+    playReaction: (id, lifecycle) => controller.requestMotion(id, lifecycle),
+    cancelReaction: () => controller.cancelOneShot(),
   };
   const applicator = new VrmBehaviorApplicator(motionPort);
   const ambient = new AmbientScheduler(
@@ -34,8 +31,9 @@ export function createProductionCharacterRuntime(
     Math.random,
   );
   let runtime: ProductionCharacterRuntime | null = null;
-  const director = new BehaviorDirector(applicator, (sequence) => {
-    nativeNotify("reactionCompleted", sequence.toString());
+  const director = new BehaviorDirector(applicator, {
+    clock: { nowMilliseconds: () => performance.now() },
+    random: Math.random,
   });
   controller = new AnimationController({
     scene: renderer.scene,

@@ -13,11 +13,11 @@ export type CharacterMode =
 export type RenderPolicy = "active" | "idle" | "suspended";
 export type CharacterAvatar = "female" | "male";
 export type CharacterScale = "small" | "medium" | "large";
-export type PanelSide = "left" | "right" | null;
 
 export interface CharacterSnapshot {
-  protocolVersion: 2;
+  protocolVersion: 3;
   revision: bigint;
+  contextEpoch: bigint;
   mode: CharacterMode;
   isStreaming: boolean;
   hasActiveTool: boolean;
@@ -25,27 +25,22 @@ export interface CharacterSnapshot {
   renderPolicy: RenderPolicy;
   avatar: CharacterAvatar;
   scale: CharacterScale;
-  panelSide: PanelSide;
   dancing: boolean;
 }
 
-export type EventImportance = "ambient" | "normal" | "attention" | "critical";
-export type TurnCompletion =
-  | "external"
-  | "standard"
-  | "celebrationArms"
-  | "celebrationSnake";
+export type CharacterEventKind =
+  | "turnCompleted"
+  | "turnFailed"
+  | "turnInterrupted"
+  | "requestArrived"
+  | "exceptionalSuccess";
 
-interface EventBase {
-  protocolVersion: 2;
+export interface CharacterEvent {
+  protocolVersion: 3;
   sequence: bigint;
-  importance: EventImportance;
+  contextEpoch: bigint;
+  kind: CharacterEventKind;
 }
-
-export type CharacterEvent =
-  | (EventBase & { kind: "turnCompleted"; completion: TurnCompletion })
-  | (EventBase & { kind: "turnInterrupted" | "turnFailed" | "requestArrived" })
-  | (EventBase & { kind: "explicitCelebration"; dance: "arms" | "snake" });
 
 export interface NormalizedPointer {
   x: number;
@@ -67,18 +62,12 @@ const MODES: readonly CharacterMode[] = [
 const RENDER_POLICIES: readonly RenderPolicy[] = ["active", "idle", "suspended"];
 const AVATARS: readonly CharacterAvatar[] = ["female", "male"];
 const SCALES: readonly CharacterScale[] = ["small", "medium", "large"];
-const PANEL_SIDES: readonly Exclude<PanelSide, null>[] = ["left", "right"];
-const IMPORTANCES: readonly EventImportance[] = [
-  "ambient",
-  "normal",
-  "attention",
-  "critical",
-];
-const COMPLETIONS: readonly TurnCompletion[] = [
-  "external",
-  "standard",
-  "celebrationArms",
-  "celebrationSnake",
+const EVENT_KINDS: readonly CharacterEventKind[] = [
+  "turnCompleted",
+  "turnFailed",
+  "turnInterrupted",
+  "requestArrived",
+  "exceptionalSuccess",
 ];
 const DECIMAL_ID = /^(?:0|[1-9][0-9]*)$/;
 const MAX_UINT64 = 18_446_744_073_709_551_615n;
@@ -88,6 +77,7 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     !hasExactKeys(value, [
       "protocolVersion",
       "revision",
+      "contextEpoch",
       "mode",
       "isStreaming",
       "hasActiveTool",
@@ -95,11 +85,11 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
       "renderPolicy",
       "avatar",
       "scale",
-      "panelSide",
       "dancing",
     ]) ||
-    value.protocolVersion !== 2 ||
+    value.protocolVersion !== 3 ||
     !isDecimalId(value.revision) ||
+    !isDecimalId(value.contextEpoch) ||
     !isOneOf(value.mode, MODES) ||
     typeof value.isStreaming !== "boolean" ||
     typeof value.hasActiveTool !== "boolean" ||
@@ -107,15 +97,15 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     !isOneOf(value.renderPolicy, RENDER_POLICIES) ||
     !isOneOf(value.avatar, AVATARS) ||
     !isOneOf(value.scale, SCALES) ||
-    !(value.panelSide === null || isOneOf(value.panelSide, PANEL_SIDES)) ||
     typeof value.dancing !== "boolean"
   ) {
     return null;
   }
 
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision: BigInt(value.revision),
+    contextEpoch: BigInt(value.contextEpoch),
     mode: value.mode,
     isStreaming: value.isStreaming,
     hasActiveTool: value.hasActiveTool,
@@ -123,72 +113,32 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     renderPolicy: value.renderPolicy,
     avatar: value.avatar,
     scale: value.scale,
-    panelSide: value.panelSide,
     dancing: value.dancing,
   };
 }
 
 export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   if (
-    !isRecord(value) ||
-    value.protocolVersion !== 2 ||
+    !hasExactKeys(value, [
+      "protocolVersion",
+      "sequence",
+      "contextEpoch",
+      "kind",
+    ]) ||
+    value.protocolVersion !== 3 ||
     !isDecimalId(value.sequence) ||
-    !isOneOf(value.importance, IMPORTANCES)
+    !isDecimalId(value.contextEpoch) ||
+    !isOneOf(value.kind, EVENT_KINDS)
   ) {
     return null;
   }
 
-  const base = {
-    protocolVersion: 2 as const,
+  return {
+    protocolVersion: 3,
     sequence: BigInt(value.sequence),
-    importance: value.importance,
+    contextEpoch: BigInt(value.contextEpoch),
+    kind: value.kind,
   };
-  switch (value.kind) {
-    case "turnCompleted":
-      if (
-        !hasExactKeys(value, [
-          "protocolVersion",
-          "sequence",
-          "importance",
-          "kind",
-          "completion",
-        ]) ||
-        !isOneOf(value.completion, COMPLETIONS)
-      ) {
-        return null;
-      }
-      return { ...base, kind: value.kind, completion: value.completion };
-    case "turnInterrupted":
-    case "turnFailed":
-    case "requestArrived":
-      if (
-        !hasExactKeys(value, [
-          "protocolVersion",
-          "sequence",
-          "importance",
-          "kind",
-        ])
-      ) {
-        return null;
-      }
-      return { ...base, kind: value.kind };
-    case "explicitCelebration":
-      if (
-        !hasExactKeys(value, [
-          "protocolVersion",
-          "sequence",
-          "importance",
-          "kind",
-          "dance",
-        ]) ||
-        (value.dance !== "arms" && value.dance !== "snake")
-      ) {
-        return null;
-      }
-      return { ...base, kind: value.kind, dance: value.dance };
-    default:
-      return null;
-  }
 }
 
 export function parsePointer(value: unknown): NormalizedPointer | null | undefined {

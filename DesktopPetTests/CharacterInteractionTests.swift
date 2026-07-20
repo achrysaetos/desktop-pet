@@ -181,7 +181,6 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
-                panelSide: .left,
                 systemReducedMotion: true,
                 renderPolicy: .suspended,
                 dancing: true
@@ -191,7 +190,6 @@ final class CharacterInteractionTests: XCTestCase {
                 renderPolicy: .suspended,
                 avatar: .male,
                 scale: .large,
-                panelSide: .left,
                 dancing: true
             )
         )
@@ -201,7 +199,6 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
-                panelSide: nil,
                 systemReducedMotion: false,
                 renderPolicy: .idle,
                 dancing: false
@@ -211,7 +208,6 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertTrue(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
-                panelSide: nil,
                 systemReducedMotion: false,
                 renderPolicy: .idle,
                 dancing: false
