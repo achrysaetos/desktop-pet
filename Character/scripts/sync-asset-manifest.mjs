@@ -5,6 +5,7 @@ import path from "node:path";
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const characterDirectory = path.resolve(scriptDirectory, "..");
 const manifestPath = path.join(characterDirectory, "asset-manifest.json");
+const publicDirectory = path.join(characterDirectory, "public");
 const outputPath = path.join(characterDirectory, "src", "catalog.generated.ts");
 const idPattern = /^[a-z][a-z0-9_]*$/;
 const pathPattern = /^[A-Za-z0-9 _./-]+$/;
@@ -133,14 +134,17 @@ export function validateManifest(manifest) {
   return errors;
 }
 
-export function loadManifest() {
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+export function loadManifest({
+  manifestPath: sourceManifestPath = manifestPath,
+  publicDirectory: sourcePublicDirectory = publicDirectory,
+} = {}) {
+  const manifest = JSON.parse(readFileSync(sourceManifestPath, "utf8"));
   const errors = validateManifest(manifest);
   for (const [kind, records] of [["avatar", manifest.avatars], ["motion", manifest.motions]]) {
     if (!Array.isArray(records)) continue;
     records.forEach((record) => {
       if (typeof record?.path !== "string") return;
-      const sourcePath = path.join(characterDirectory, "public", record.path);
+      const sourcePath = path.join(sourcePublicDirectory, record.path);
       if (!existsSync(sourcePath) || !lstatSync(sourcePath).isFile() || lstatSync(sourcePath).isSymbolicLink()) {
         errors.push(`${kind} source must be a regular nonsymlink file: ${record.path}`);
       }
@@ -163,16 +167,19 @@ export function renderCatalog(manifest) {
 }
 
 function main() {
+  const arguments_ = process.argv.slice(2);
+  const checkMode = arguments_.length === 1 && arguments_[0] === "--check";
+  if (arguments_.length !== 0 && !checkMode) {
+    throw new Error("Usage: node scripts/sync-asset-manifest.mjs [--check]");
+  }
+
   const catalog = renderCatalog(loadManifest());
-  if (process.argv[2] === "--check") {
+  if (checkMode) {
     if (!existsSync(outputPath) || readFileSync(outputPath, "utf8") !== catalog) {
       console.error("catalog.generated.ts is out of date; run npm run sync:assets");
       process.exitCode = 1;
     }
     return;
-  }
-  if (process.argv.length > 2) {
-    throw new Error("Usage: node scripts/sync-asset-manifest.mjs [--check]");
   }
   writeFileSync(outputPath, catalog);
 }

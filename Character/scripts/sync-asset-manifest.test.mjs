@@ -1,6 +1,14 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import manifest from "../asset-manifest.json" with { type: "json" };
-import { renderCatalog, validateManifest } from "./sync-asset-manifest.mjs";
+import { loadManifest, renderCatalog, validateManifest } from "./sync-asset-manifest.mjs";
+
+const characterDirectory = fileURLToPath(new URL("..", import.meta.url));
+const syncScript = join(characterDirectory, "scripts", "sync-asset-manifest.mjs");
 
 const productionIds = [
   "standing_idle", "standing_greeting", "quick_formal_bow", "thankful",
@@ -49,4 +57,94 @@ describe("asset manifest", () => {
       'motions[0] role "persistent" must use loop "repeat"',
     ]);
   });
+
+  it("reports duplicate IDs and paths", () => {
+    const duplicateId = structuredClone(manifest);
+    duplicateId.motions[1].id = "standing_idle";
+    const duplicatePath = structuredClone(manifest);
+    duplicatePath.motions[1].path = "motions-v2/Standard Idle.vrma";
+
+    expect(validateManifest(duplicateId)).toContain(
+      'duplicate motion id: "standing_idle" at index 1',
+    );
+    expect(validateManifest(duplicatePath)).toContain(
+      'duplicate motion path: "motions-v2/Standard Idle.vrma" at index 1',
+    );
+  });
+
+  it("rejects an invalid production persistent set", () => {
+    const invalidPersistentSet = structuredClone(manifest);
+    invalidPersistentSet.motions[0].id = "alternate_idle";
+
+    expect(validateManifest(invalidPersistentSet)).toContain(
+      "production persistent motions must be exactly standing_idle",
+    );
+  });
+
+  it("rejects nonproduction persistent motions", () => {
+    const nonproductionPersistent = structuredClone(manifest);
+    nonproductionPersistent.motions[0].availability = "quarantined";
+
+    expect(validateManifest(nonproductionPersistent)).toEqual(expect.arrayContaining([
+      "motions[0] persistent motions must be production",
+      "production persistent motions must be exactly standing_idle",
+    ]));
+  });
+
+  it.each(["directory", "symlink"])("loadManifest rejects a %s source", async (kind) => {
+    const fixture = await createManifestFixture(kind);
+
+    try {
+      expect(() => loadManifest(fixture.options)).toThrow(
+        `avatar source must be a regular nonsymlink file: ${fixture.invalidPath}`,
+      );
+    } finally {
+      await rm(fixture.directory, { force: true, recursive: true });
+    }
+  });
+
+  it.each([
+    { arguments: ["unexpected"] },
+    { arguments: ["--check", "unexpected"] },
+    { arguments: ["--unexpected"] },
+  ])("rejects unsupported CLI arguments: $arguments", ({ arguments: arguments_ }) => {
+    const result = spawnSync(process.execPath, [syncScript, ...arguments_], {
+      cwd: characterDirectory,
+      encoding: "utf8",
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      "Usage: node scripts/sync-asset-manifest.mjs [--check]",
+    );
+  });
 });
+
+async function createManifestFixture(kind) {
+  const directory = await mkdtemp(join(tmpdir(), "asset-manifest-"));
+  const publicDirectory = join(directory, "public");
+  const fixtureManifest = structuredClone(manifest);
+  const invalidPath = "models/invalid.vrm";
+  fixtureManifest.avatars[0].path = invalidPath;
+
+  for (const record of [...fixtureManifest.avatars, ...fixtureManifest.motions]) {
+    const sourcePath = join(publicDirectory, record.path);
+    await mkdir(dirname(sourcePath), { recursive: true });
+    if (record.path !== invalidPath) {
+      await writeFile(sourcePath, "fixture");
+    }
+  }
+
+  const invalidSourcePath = join(publicDirectory, invalidPath);
+  if (kind === "directory") {
+    await mkdir(invalidSourcePath);
+  } else {
+    const targetPath = join(dirname(invalidSourcePath), "target.vrm");
+    await writeFile(targetPath, "fixture");
+    await symlink("target.vrm", invalidSourcePath);
+  }
+
+  const manifestPath = join(directory, "asset-manifest.json");
+  await writeFile(manifestPath, JSON.stringify(fixtureManifest));
+  return { directory, invalidPath, options: { manifestPath, publicDirectory } };
+}
