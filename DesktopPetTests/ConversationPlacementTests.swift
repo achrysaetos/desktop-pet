@@ -13,7 +13,7 @@ final class ConversationPlacementTests: XCTestCase {
                     panelFrame: NSRect(x: 400, y: 200, width: 100, height: 100)
                 )
             ),
-            CharacterPointer(x: 1, y: 0.5)
+            CharacterPanelTarget(x: 1, y: 0.5)
         )
         XCTAssertEqual(
             try XCTUnwrap(
@@ -22,7 +22,7 @@ final class ConversationPlacementTests: XCTestCase {
                     panelFrame: NSRect(x: 150, y: 400, width: 100, height: 100)
                 )
             ),
-            CharacterPointer(x: 0.5, y: 0)
+            CharacterPanelTarget(x: 0.5, y: 0)
         )
         XCTAssertEqual(
             try XCTUnwrap(
@@ -31,7 +31,7 @@ final class ConversationPlacementTests: XCTestCase {
                     panelFrame: NSRect(x: 400, y: 325, width: 100, height: 100)
                 )
             ),
-            CharacterPointer(x: 1, y: 0)
+            CharacterPanelTarget(x: 1, y: 0)
         )
     }
 
@@ -43,7 +43,7 @@ final class ConversationPlacementTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(target, CharacterPointer(x: 0.5, y: 1))
+        XCTAssertEqual(target, CharacterPanelTarget(x: 0.5, y: 1))
     }
 
     func testPanelTargetRejectsEmptyNonfiniteCoincidentAndDegenerateFrames() {

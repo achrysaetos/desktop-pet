@@ -100,8 +100,7 @@ final class CharacterCoordinator: NSObject {
     private let bundle: Bundle
 
     private var preferences: CharacterPreferences
-    private var panelSide: CharacterPanelSide?
-    private var panelTarget: CharacterPointer?
+    private var panelTarget: CharacterPanelTarget?
     private var rendererStatus: CharacterWebViewHostStatus = .loading
     private var webViewHost: CharacterWebViewHost?
     private var hostRecreationFailed = false
@@ -156,20 +155,16 @@ final class CharacterCoordinator: NSObject {
 
     static func snapshotConfiguration(
         preferences: CharacterPreferences,
-        panelSide: CharacterPanelSide?,
-        panelTarget: CharacterPointer? = nil,
+        panelTarget: CharacterPanelTarget? = nil,
         systemReducedMotion: Bool,
-        renderPolicy: CharacterRenderPolicy,
-        dancing: Bool
+        renderPolicy: CharacterRenderPolicy
     ) -> CharacterSnapshotConfiguration {
         CharacterSnapshotConfiguration(
             reducedMotion: preferences.forceReducedMotion || systemReducedMotion,
             renderPolicy: renderPolicy,
             avatar: preferences.avatar,
             scale: preferences.scale,
-            panelSide: panelSide,
-            panelTarget: panelTarget,
-            dancing: dancing
+            panelTarget: panelTarget
         )
     }
 
@@ -248,7 +243,7 @@ final class CharacterCoordinator: NSObject {
                 if hasAttention {
                     self.conversationController?.collapse()
                     self.defersPanelPlacementPublication = true
-                    self.positionPetPanel(publishConfiguration: false)
+                    self.positionPetPanel()
                     self.petPanelController.presentForPendingRequest()
                     self.defersPanelPlacementPublication = false
                 }
@@ -265,10 +260,7 @@ final class CharacterCoordinator: NSObject {
             .sink { [weak self] collapsed in
                 guard let self, !self.disposed else { return }
                 self.conversationController?.setSettingsPresented(!collapsed)
-                if collapsed {
-                    self.panelSide = nil
-                    self.publishCurrentConfiguration()
-                } else {
+                if !collapsed {
                     self.positionPetPanel()
                 }
             }
@@ -366,11 +358,9 @@ final class CharacterCoordinator: NSObject {
         ).policy
         return Self.snapshotConfiguration(
             preferences: preferences,
-            panelSide: panelSide,
             panelTarget: panelTarget,
             systemReducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            renderPolicy: renderPolicy,
-            dancing: dancing
+            renderPolicy: renderPolicy
         )
     }
 
@@ -495,8 +485,7 @@ final class CharacterCoordinator: NSObject {
     }
 
     private func positionPetPanel(
-        on knownScreen: CharacterScreenGeometry? = nil,
-        publishConfiguration: Bool = true
+        on knownScreen: CharacterScreenGeometry? = nil
     ) {
         let screens = NSScreen.screens.map(\.characterGeometry)
         let screen = knownScreen ?? CharacterPlacement.resolveScreen(
@@ -510,12 +499,6 @@ final class CharacterCoordinator: NSObject {
             characterFrame: characterPanel.frame,
             visibleFrame: screen.visibleFrame
         )
-        if panelSide != nil {
-            panelSide = nil
-            if publishConfiguration {
-                publishCurrentConfiguration()
-            }
-        }
     }
 
     private func positionConversationPanel(
@@ -573,6 +556,12 @@ final class CharacterCoordinator: NSObject {
         publishCurrentState()
     }
 
+    private func setDancing(_ enabled: Bool) {
+        guard dancing != enabled else { return }
+        dancing = enabled
+        publishSettingsState()
+    }
+
     private func selectAvatar(_ avatar: CharacterAvatar) {
         guard preferences.avatar != avatar else { return }
         preferences.avatar = avatar
@@ -585,12 +574,6 @@ final class CharacterCoordinator: NSObject {
         preferences.scale = scale
         persistPreferences()
         repositionCharacter()
-        publishCurrentState()
-    }
-
-    private func setDancing(_ enabled: Bool) {
-        guard dancing != enabled else { return }
-        dancing = enabled
         publishCurrentState()
     }
 
@@ -693,11 +676,18 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didPointAt point: NSPoint?,
+        directInteraction: Bool
     ) {
         applyRenderLifecycle(.pointerPresenceChanged(point != nil))
         webViewHost?.replacePointer(
-            point.flatMap { CharacterPointer(x: $0.x, y: $0.y) }
+            point.flatMap {
+                CharacterPointer(
+                    x: $0.x,
+                    y: $0.y,
+                    directInteraction: directInteraction
+                )
+            }
         )
     }
 

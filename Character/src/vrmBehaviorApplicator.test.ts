@@ -34,7 +34,7 @@ describe("VrmBehaviorApplicator", () => {
       gaze: "panel",
       placeholder: false,
       speaking: true,
-      panelSide: "right",
+      panelTarget: { x: 0.75, y: 0.25 },
     });
     applicator.applyProcedural({
       blinkWeight: 0.5,
@@ -93,7 +93,7 @@ describe("VrmBehaviorApplicator", () => {
       gaze: "panel",
       placeholder: false,
       speaking: false,
-      panelSide: "right",
+      panelTarget: { x: 0.75, y: 0.45 },
     });
     applicator.applyProcedural({
       blinkWeight: 0,
@@ -128,7 +128,7 @@ describe("VrmBehaviorApplicator", () => {
       gaze: "searching",
       placeholder: false,
       speaking: false,
-      panelSide: null,
+      panelTarget: null,
     });
     applicator.applyProcedural({
       blinkWeight: 0,

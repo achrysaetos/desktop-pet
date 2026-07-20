@@ -12,7 +12,7 @@ import {
   persistentMotionFor,
   type MotionId,
 } from "./catalog";
-import type { NormalizedPointer } from "./protocol";
+import type { NormalizedTarget } from "./protocol";
 
 export interface BehaviorMotionPort {
   requestMotion(id: MotionId): void;
@@ -31,7 +31,7 @@ const DEFAULT_PERSISTENT: PersistentBehavior = {
   gaze: "ambient",
   placeholder: false,
   speaking: false,
-  panelSide: null,
+  panelTarget: null,
 };
 const DEFAULT_PROCEDURAL: ProceduralBehavior = {
   blinkWeight: 0,
@@ -47,7 +47,12 @@ export class VrmBehaviorApplicator implements BehaviorSink {
   public constructor(private readonly motionPort: BehaviorMotionPort) {}
 
   public applyPersistent(behavior: PersistentBehavior): void {
-    this.persistent = { ...behavior };
+    this.persistent = {
+      ...behavior,
+      panelTarget: behavior.panelTarget === null
+        ? null
+        : { ...behavior.panelTarget },
+    };
     this.motionPort.requestMotion(persistentMotionFor(behavior.motion));
   }
 
@@ -135,13 +140,10 @@ function applyStateExpression(
 function gazeTarget(
   persistent: PersistentBehavior,
   procedural: ProceduralBehavior,
-): NormalizedPointer | null {
+): NormalizedTarget | null {
   switch (persistent.gaze) {
     case "panel":
-      return {
-        x: persistent.panelSide === "left" ? 0.25 : 0.75,
-        y: 0.45,
-      };
+      return persistent.panelTarget;
     case "user":
       return { x: 0.5, y: 0.35 };
     case "focused":

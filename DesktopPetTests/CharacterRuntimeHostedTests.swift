@@ -43,7 +43,7 @@ final class CharacterRuntimeHostedTests: XCTestCase {
         )
 
         let originalWebView = host.webView
-        host.replaceSnapshot(snapshot(revision: 2, avatar: .male, dancing: true))
+        host.replaceSnapshot(snapshot(revision: 2, avatar: .male))
 
         let maleSnapshotApplied = await waitUntil {
             host.status == .ready && !host.hasPendingBridgeTask
@@ -101,8 +101,7 @@ final class CharacterRuntimeHostedTests: XCTestCase {
 
     private func snapshot(
         revision: UInt64,
-        avatar: CharacterAvatar,
-        dancing: Bool = false
+        avatar: CharacterAvatar
     ) -> CharacterSnapshot {
         CharacterSnapshot(
             revision: revision,
@@ -112,9 +111,7 @@ final class CharacterRuntimeHostedTests: XCTestCase {
             reducedMotion: false,
             renderPolicy: .active,
             avatar: avatar,
-            scale: .medium,
-            panelSide: nil,
-            dancing: dancing
+            scale: .medium
         )
     }
 

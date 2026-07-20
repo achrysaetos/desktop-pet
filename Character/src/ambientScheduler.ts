@@ -1,4 +1,4 @@
-import type { NormalizedPointer } from "./protocol";
+import type { NormalizedTarget } from "./protocol";
 
 export interface AmbientClock {
   nowMilliseconds(): number;
@@ -6,7 +6,7 @@ export interface AmbientClock {
 
 export interface AmbientFrame {
   blinkWeight: number;
-  unattendedGaze: NormalizedPointer | null;
+  unattendedGaze: NormalizedTarget | null;
   vowelWeight: number;
 }
 
@@ -22,7 +22,7 @@ export class AmbientScheduler {
   };
   private nextBlinkAt: number;
   private nextGazeAt: number;
-  private gaze: { target: NormalizedPointer; endsAt: number } | null = null;
+  private gaze: { target: NormalizedTarget; endsAt: number } | null = null;
   private disposed = false;
 
   public constructor(
@@ -89,7 +89,7 @@ export class AmbientScheduler {
     return 0;
   }
 
-  private gazeTarget(now: number): NormalizedPointer | null {
+  private gazeTarget(now: number): NormalizedTarget | null {
     if (this.configuration.reducedMotion) {
       if (now >= this.nextGazeAt) {
         this.nextGazeAt = now + this.randomRange(8_000, 16_000);

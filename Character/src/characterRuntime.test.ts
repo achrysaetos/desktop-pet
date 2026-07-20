@@ -26,8 +26,8 @@ describe("ProductionCharacterRuntime", () => {
     const first = harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
     const second = harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
 
-    expect(harness.runtime.setPointer({ x: 0.1, y: 0.2 })).toBe(true);
-    expect(harness.runtime.setPointer({ x: 0.8, y: 0.9 })).toBe(true);
+    expect(harness.runtime.setPointer({ x: 0.1, y: 0.2, directInteraction: false })).toBe(true);
+    expect(harness.runtime.setPointer({ x: 0.8, y: 0.9, directInteraction: true })).toBe(true);
     expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
     harness.resolveInitialization();
@@ -35,9 +35,74 @@ describe("ProductionCharacterRuntime", () => {
     await expect(first).resolves.toBe(true);
     await expect(second).resolves.toBe(true);
     expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([2n]);
-    expect(harness.director.pointers.at(-1)).toEqual({ x: 0.8, y: 0.9 });
+    expect(harness.director.pointers.at(-1)).toEqual({
+      x: 0.8,
+      y: 0.9,
+      directInteraction: true,
+    });
     expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([2n]);
     expect(harness.playback.switchAvatar).toHaveBeenCalledWith("male");
+  });
+
+  it("preserves a pending semantic event across newer same-epoch snapshots", async () => {
+    const harness = createHarness({ deferInitialization: true });
+    const first = harness.runtime.setSnapshot(rawSnapshot("1"));
+    expect(harness.runtime.dispatchEvent(rawEvent("8", "requestArrived"))).toBe(true);
+    const second = harness.runtime.setSnapshot(rawSnapshot("2", { mode: "working" }));
+
+    harness.resolveInitialization();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([8n]);
+  });
+
+  it("clears epoch-bound state and accepts reset counters when the epoch advances", async () => {
+    const harness = createHarness({ deferInitialization: true });
+    const oldSnapshot = harness.runtime.setSnapshot(rawSnapshot("9"));
+    expect(harness.runtime.setPointer({
+      x: 0.2,
+      y: 0.3,
+      directInteraction: true,
+    })).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("8", "turnFailed"))).toBe(true);
+
+    const newSnapshot = harness.runtime.setSnapshot(rawSnapshot("0", {
+      contextEpoch: "1",
+    }));
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", {
+      contextEpoch: "1",
+    }))).toBe(true);
+    harness.resolveInitialization();
+
+    await expect(Promise.all([oldSnapshot, newSnapshot])).resolves.toEqual([true, true]);
+    expect(harness.director.snapshots.map(({ revision, contextEpoch }) => ({
+      revision,
+      contextEpoch,
+    }))).toEqual([{ revision: 0n, contextEpoch: 1n }]);
+    expect(harness.director.events.map(({ sequence, contextEpoch }) => ({
+      sequence,
+      contextEpoch,
+    }))).toEqual([{ sequence: 1n, contextEpoch: 1n }]);
+    expect(harness.director.pointers.at(-1)).toBeNull();
+  });
+
+  it("rejects events from any epoch other than the hydrated snapshot epoch", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1", { contextEpoch: "4" }));
+
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", {
+      contextEpoch: "3",
+    }))).toBe(false);
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", {
+      contextEpoch: "5",
+    }))).toBe(false);
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "exceptionalSuccess", {
+      contextEpoch: "4",
+    }))).toBe(true);
+
+    expect(harness.director.events.map(({ kind }) => kind)).toEqual([
+      "exceptionalSuccess",
+    ]);
   });
 
   it("reconciles a stale successful avatar switch back to the latest authoritative snapshot", async () => {
@@ -141,7 +206,11 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.dispatchEvent(rawEvent("8", "requestArrived"))).toBe(true);
     expect(harness.runtime.dispatchEvent(rawEvent("8", "turnFailed"))).toBe(false);
     expect(harness.runtime.dispatchEvent(rawEvent("7", "turnFailed"))).toBe(false);
-    expect(harness.runtime.setPointer({ x: Number.NaN, y: 0.5 })).toBe(false);
+    expect(harness.runtime.setPointer({
+      x: Number.NaN,
+      y: 0.5,
+      directInteraction: false,
+    })).toBe(false);
   });
 
   it("stops on context loss and permits exactly one same-revision replay after restore", async () => {
@@ -164,6 +233,64 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.replays).toHaveLength(1);
     expect(harness.runtime.dispatchEvent(rawEvent("9", "turnFailed"))).toBe(false);
     expect(harness.runtime.dispatchEvent(rawEvent("10", "turnFailed"))).toBe(true);
+  });
+
+  it("does not replay a delivered direct pointer after WebGL recovery", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("7"));
+    const directPointer = {
+      x: 0.25,
+      y: 0.75,
+      directInteraction: true,
+    } as const;
+    expect(harness.runtime.setPointer(directPointer)).toBe(true);
+    expect(harness.director.pointers.at(-1)).toEqual(directPointer);
+    const recoveryCallsStart = harness.director.pointers.length;
+
+    harness.view.canvas.dispatchEvent(
+      new Event("webglcontextlost", { cancelable: true }),
+    );
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    await expect(harness.runtime.setSnapshot(rawSnapshot("7"))).resolves.toBe(true);
+
+    const recoveryPointers = harness.director.pointers.slice(recoveryCallsStart);
+    expect(recoveryPointers.length).toBeGreaterThan(0);
+    expect(recoveryPointers.every((pointer) => pointer === null)).toBe(true);
+  });
+
+  it("acknowledges one same-sequence event retry after recovery without redispatch", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("7"));
+    expect(harness.runtime.dispatchEvent(rawEvent("9", "requestArrived"))).toBe(true);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([9n]);
+
+    harness.view.canvas.dispatchEvent(
+      new Event("webglcontextlost", { cancelable: true }),
+    );
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    await expect(harness.runtime.setSnapshot(rawSnapshot("7"))).resolves.toBe(true);
+
+    expect(harness.runtime.dispatchEvent(rawEvent("9", "requestArrived", {
+      contextEpoch: "1",
+    }))).toBe(false);
+    expect(harness.runtime.dispatchEvent(rawEvent("9", "requestArrived"))).toBe(true);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([9n]);
+    expect(harness.runtime.dispatchEvent(rawEvent("9", "requestArrived"))).toBe(false);
+  });
+
+  it("clears recovery retry allowance when a newer event arrives", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("7"));
+    expect(harness.runtime.dispatchEvent(rawEvent("9", "requestArrived"))).toBe(true);
+    harness.view.canvas.dispatchEvent(
+      new Event("webglcontextlost", { cancelable: true }),
+    );
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    await expect(harness.runtime.setSnapshot(rawSnapshot("7"))).resolves.toBe(true);
+
+    expect(harness.runtime.dispatchEvent(rawEvent("10", "turnFailed"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("9", "requestArrived"))).toBe(false);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([9n, 10n]);
   });
 
   it("binds context replay permission to the exact restored revision", async () => {
@@ -445,8 +572,9 @@ function rawSnapshot(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
+    contextEpoch: "0",
     mode: "ready",
     isStreaming: false,
     hasActiveTool: false,
@@ -454,17 +582,24 @@ function rawSnapshot(
     renderPolicy: "active",
     avatar: "female",
     scale: "medium",
-    panelSide: null,
+    panelTarget: null,
     dancing: false,
     ...overrides,
   };
 }
 
-function rawEvent(sequence: string, kind: string): Record<string, unknown> {
+function rawEvent(
+  sequence: string,
+  kind: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
+    contextEpoch: "0",
+    occurredAtMilliseconds: "1000",
     importance: "normal",
     kind,
+    ...overrides,
   };
 }

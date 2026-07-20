@@ -83,11 +83,15 @@ const INERT_FRAME_SCHEDULER: FrameScheduler = {
 
 export class ProductionCharacterRuntime {
   private readonly loop: AdaptiveFrameLoop;
+  private currentEpoch: bigint | null = null;
   private currentRevision: bigint | null = null;
   private highestSequence: bigint | null = null;
   private latestSnapshot: CharacterSnapshot | null = null;
   private latestPointer: NormalizedPointer | null = null;
+  private latestAcceptedEvent: CharacterEvent | null = null;
   private pendingEvent: CharacterEvent | null = null;
+  private pendingRecoveryEvent: CharacterEvent | null = null;
+  private allowedRecoveryEventRetry: CharacterEvent | null = null;
   private playbackReconciliation: Promise<void> | null = null;
   private playbackReady = false;
   private currentAvatar: CharacterAvatar | null = null;
@@ -133,8 +137,20 @@ export class ProductionCharacterRuntime {
       return false;
     }
 
+    if (
+      this.currentEpoch !== null &&
+      snapshot.contextEpoch < this.currentEpoch
+    ) {
+      return false;
+    }
+    const epochChanged = this.currentEpoch !== null &&
+      snapshot.contextEpoch !== this.currentEpoch;
+    const pendingEpochMismatch = this.currentEpoch === null &&
+      this.pendingEvent !== null &&
+      this.pendingEvent.contextEpoch !== snapshot.contextEpoch;
+
     let replay = false;
-    if (this.currentRevision !== null) {
+    if (!epochChanged && this.currentRevision !== null) {
       if (snapshot.revision < this.currentRevision) {
         return false;
       }
@@ -149,6 +165,22 @@ export class ProductionCharacterRuntime {
       }
     }
 
+    if (epochChanged || pendingEpochMismatch) {
+      this.highestSequence = null;
+      this.latestAcceptedEvent = null;
+      this.pendingEvent = null;
+      this.clearRecoveryEventRetry();
+    }
+    if (epochChanged) {
+      this.currentRevision = null;
+      this.latestPointer = null;
+      this.options.director.setPointer(null);
+      this.hydrated = false;
+      this.replayRevision = null;
+      this.rejectedAvatar = null;
+    }
+
+    this.currentEpoch = snapshot.contextEpoch;
     this.currentRevision = snapshot.revision;
     this.latestSnapshot = snapshot;
     if (
@@ -195,6 +227,12 @@ export class ProductionCharacterRuntime {
     if (!applied) {
       return false;
     }
+    if (replay) {
+      this.allowedRecoveryEventRetry = this.pendingRecoveryEvent;
+      this.pendingRecoveryEvent = null;
+    } else {
+      this.clearRecoveryEventRetry();
+    }
     this.hydrated = true;
     this.options.director.setPointer(this.latestPointer);
     const pending = this.pendingEvent;
@@ -212,11 +250,27 @@ export class ProductionCharacterRuntime {
     const event = parseCharacterEvent(value);
     if (
       event === null ||
-      (this.highestSequence !== null && event.sequence <= this.highestSequence)
+      (this.currentEpoch !== null && event.contextEpoch !== this.currentEpoch)
     ) {
       return false;
     }
+    if (
+      this.highestSequence !== null &&
+      event.sequence <= this.highestSequence
+    ) {
+      if (
+        event.sequence === this.highestSequence &&
+        this.allowedRecoveryEventRetry !== null &&
+        sameCharacterEvent(event, this.allowedRecoveryEventRetry)
+      ) {
+        this.allowedRecoveryEventRetry = null;
+        return true;
+      }
+      return false;
+    }
+    this.clearRecoveryEventRetry();
     this.highestSequence = event.sequence;
+    this.latestAcceptedEvent = event;
     this.loop.noteActivity();
     if (!this.hydrated) {
       this.pendingEvent = event;
@@ -262,7 +316,10 @@ export class ProductionCharacterRuntime {
     this.options.view.dispose();
     this.latestSnapshot = null;
     this.latestPointer = null;
+    this.latestAcceptedEvent = null;
     this.pendingEvent = null;
+    this.currentEpoch = null;
+    this.clearRecoveryEventRetry();
   }
 
   private async ensurePlayback(): Promise<void> {
@@ -323,11 +380,15 @@ export class ProductionCharacterRuntime {
 
   private readonly contextLost = (event: Event): void => {
     event.preventDefault();
+    this.pendingRecoveryEvent = this.latestAcceptedEvent;
+    this.allowedRecoveryEventRetry = null;
+    this.clearPointer();
     this.loop.setContextLost(true);
     this.options.nativeNotify("contextLost");
   };
 
   private readonly contextRestored = (): void => {
+    this.clearPointer();
     this.options.view.reframe();
     this.options.playback.resetSpringBones();
     this.replayRevision = this.currentRevision;
@@ -337,7 +398,36 @@ export class ProductionCharacterRuntime {
     this.options.nativeNotify("contextRestored");
   };
 
+  private clearPointer(): void {
+    this.latestPointer = null;
+    this.options.director.setPointer(null);
+  }
+
+  private clearRecoveryEventRetry(): void {
+    this.pendingRecoveryEvent = null;
+    this.allowedRecoveryEventRetry = null;
+  }
+
   private readonly visibilityChanged = (): void => {
     this.loop.setVisible(!this.options.page.hidden);
   };
+}
+
+function sameCharacterEvent(
+  left: CharacterEvent,
+  right: CharacterEvent,
+): boolean {
+  return left.protocolVersion === right.protocolVersion &&
+    left.sequence === right.sequence &&
+    left.contextEpoch === right.contextEpoch &&
+    left.occurredAtMilliseconds === right.occurredAtMilliseconds &&
+    left.importance === right.importance &&
+    left.kind === right.kind &&
+    (
+      left.kind !== "turnCompleted" ||
+      (
+        right.kind === "turnCompleted" &&
+        left.completion === right.completion
+      )
+    );
 }

@@ -67,7 +67,7 @@ describe("BehaviorDirector", () => {
     expect(harness.persistent).toHaveLength(2);
   });
 
-  it("cancels active work before a same-revision persistent replay", () => {
+  it("cancels active work but preserves pending semantics on same-epoch replay", () => {
     const harness = createHarness();
     const snapshot = makeSnapshot(10n);
     harness.director.setSnapshot(snapshot);
@@ -77,10 +77,15 @@ describe("BehaviorDirector", () => {
     expect(harness.director.replaySnapshot(snapshot)).toBe(true);
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
-    expect(harness.director.hasActiveReaction).toBe(false);
-    expect(harness.reactions).toHaveLength(1);
+    expect(harness.director.hasActiveReaction).toBe(true);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "nod",
+      "head_shake",
+    ]);
     harness.complete(0);
     expect(harness.completed).toEqual([]);
+    harness.complete(1);
+    expect(harness.completed).toEqual([2n]);
   });
 
   it("keeps one active reaction and the highest-priority latest pending reaction", () => {
@@ -264,7 +269,7 @@ describe("BehaviorDirector", () => {
 
     expect(
       harness.director.setSnapshot(makeSnapshot(2n, {
-        panelSide: "right",
+        panelTarget: { x: 0.8, y: 0.35 },
         renderPolicy: "idle",
         scale: "large",
       })),
@@ -291,7 +296,7 @@ describe("BehaviorDirector", () => {
     vi.mocked(port.requestMotion).mockClear();
 
     director.setSnapshot(makeSnapshot(2n, {
-      panelSide: "right",
+      panelTarget: { x: 0.8, y: 0.35 },
       renderPolicy: "idle",
       scale: "large",
     }));
@@ -300,7 +305,7 @@ describe("BehaviorDirector", () => {
     expect(port.requestMotion).not.toHaveBeenCalled();
   });
 
-  it("cancels a reaction when persistent behavior changes", () => {
+  it("cancels the active reaction but preserves the pending event on a same-epoch change", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
@@ -309,8 +314,15 @@ describe("BehaviorDirector", () => {
     harness.director.setSnapshot(makeSnapshot(2n, { mode: "needsInput" }));
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
-    expect(harness.director.hasActiveReaction).toBe(false);
-    expect(harness.reactions).toHaveLength(1);
+    expect(harness.director.hasActiveReaction).toBe(true);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "nod",
+      "head_shake",
+    ]);
+    harness.complete(0);
+    expect(harness.completed).toEqual([]);
+    harness.complete(1);
+    expect(harness.completed).toEqual([2n]);
   });
 
   it("rejects duplicate and stale event sequences", () => {
@@ -323,14 +335,36 @@ describe("BehaviorDirector", () => {
     expect(harness.reactions).toHaveLength(1);
   });
 
-  it("maps current completions to nods while retaining legacy v2 celebration variants", () => {
+  it("clears epoch-bound reactions and dedupe state when the context epoch changes", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(10n));
+    harness.director.dispatchEvent(makeEvent(9n, "normal", "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(10n, "critical", "turnFailed"));
+
+    expect(harness.director.setSnapshot(makeSnapshot(0n, {
+      contextEpoch: 1n,
+    }))).toBe(true);
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.director.hasActiveReaction).toBe(false);
+    harness.complete(0);
+    expect(harness.completed).toEqual([]);
+    expect(harness.director.dispatchEvent(
+      makeEvent(11n, "normal", "requestArrived"),
+    )).toBe(false);
+    expect(harness.director.dispatchEvent(
+      makeEvent(1n, "attention", "exceptionalSuccess", 1n),
+    )).toBe(true);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "nod",
+      "nod",
+    ]);
+  });
+
+  it("maps both completion variants and exceptional success to nods", () => {
     const cases: Array<[CharacterEvent, BehaviorReaction["motion"]]> = [
       [makeCompletion(1n, "standard"), "nod"],
       [makeCompletion(1n, "external"), "nod"],
-      [makeCompletion(1n, "celebrationArms"), "arms_dance"],
-      [makeCompletion(1n, "celebrationSnake"), "snake_dance"],
-      [makeCelebration(1n, "arms"), "arms_dance"],
-      [makeCelebration(1n, "snake"), "snake_dance"],
+      [makeEvent(1n, "attention", "exceptionalSuccess"), "nod"],
     ];
 
     for (const [event, expected] of cases) {
@@ -341,12 +375,12 @@ describe("BehaviorDirector", () => {
     }
   });
 
-  it("replaces dances and large head gestures with nods under reduced motion", () => {
+  it("replaces large head gestures with nods under reduced motion", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n, { reducedMotion: true }));
 
-    harness.director.dispatchEvent(makeCompletion(1n, "celebrationArms"));
-    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
+    harness.director.dispatchEvent(makeEvent(1n, "critical", "turnFailed"));
+    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnInterrupted"));
 
     expect(harness.reactions[0]?.reaction).toMatchObject({
       motion: "nod",
@@ -374,7 +408,7 @@ describe("BehaviorDirector", () => {
   it("eases pointer following by 1-exp(-8*delta) and disables it for reduced motion", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
-    harness.director.setPointer({ x: 1, y: 0 });
+    harness.director.setPointer({ x: 1, y: 0, directInteraction: true });
     harness.director.tick(0.125, {
       blinkWeight: 0.5,
       unattendedGaze: null,
@@ -442,8 +476,9 @@ function makeSnapshot(
   overrides: Partial<CharacterSnapshot> = {},
 ): CharacterSnapshot {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
+    contextEpoch: 0n,
     mode: "ready",
     isStreaming: false,
     hasActiveTool: false,
@@ -451,7 +486,7 @@ function makeSnapshot(
     renderPolicy: "active",
     avatar: "female",
     scale: "medium",
-    panelSide: null,
+    panelTarget: null,
     dancing: false,
     ...overrides,
   };
@@ -460,33 +495,30 @@ function makeSnapshot(
 function makeEvent(
   sequence: bigint,
   importance: CharacterEvent["importance"],
-  kind: "turnInterrupted" | "turnFailed" | "requestArrived",
+  kind: "turnInterrupted" | "turnFailed" | "requestArrived" | "exceptionalSuccess",
+  contextEpoch = 0n,
 ): CharacterEvent {
-  return { protocolVersion: 2, sequence, importance, kind };
+  return {
+    protocolVersion: 3,
+    sequence,
+    contextEpoch,
+    occurredAtMilliseconds: 1_000n,
+    importance,
+    kind,
+  };
 }
 
 function makeCompletion(
   sequence: bigint,
-  completion: "external" | "standard" | "celebrationArms" | "celebrationSnake",
+  completion: "external" | "standard",
 ): CharacterEvent {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
+    contextEpoch: 0n,
+    occurredAtMilliseconds: 1_000n,
     importance: "normal",
     kind: "turnCompleted",
     completion,
-  };
-}
-
-function makeCelebration(
-  sequence: bigint,
-  dance: "arms" | "snake",
-): CharacterEvent {
-  return {
-    protocolVersion: 2,
-    sequence,
-    importance: "normal",
-    kind: "explicitCelebration",
-    dance,
   };
 }

@@ -106,8 +106,9 @@ function snapshot(
   overrides: Partial<CharacterSnapshot> = {},
 ): CharacterSnapshot {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
+    contextEpoch: 0n,
     mode: "ready",
     isStreaming: false,
     hasActiveTool: false,
@@ -115,7 +116,7 @@ function snapshot(
     renderPolicy: "active",
     avatar: "female",
     scale: "medium",
-    panelSide: null,
+    panelTarget: null,
     dancing: false,
     ...overrides,
   };
@@ -126,8 +127,10 @@ function event(
   kind: "requestArrived" | "turnFailed",
 ): CharacterEvent {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
+    contextEpoch: 0n,
+    occurredAtMilliseconds: 1_000n,
     importance: kind === "turnFailed" ? "critical" : "normal",
     kind,
   };

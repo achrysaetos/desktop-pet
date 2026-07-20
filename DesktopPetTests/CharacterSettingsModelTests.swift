@@ -53,6 +53,21 @@ final class CharacterSettingsModelTests: XCTestCase {
         )
         XCTAssertEqual(model.state, .default)
     }
+
+    func testDancingSettingsSurfaceDoesNotChangeReservedV3SnapshotValue() {
+        let snapshot = CharacterSnapshot(
+            revision: 1,
+            mode: .ready,
+            isStreaming: false,
+            hasActiveTool: false,
+            reducedMotion: false,
+            renderPolicy: .active,
+            avatar: .female,
+            scale: .medium
+        )
+
+        XCTAssertFalse(snapshot.dancing)
+    }
 }
 
 @MainActor

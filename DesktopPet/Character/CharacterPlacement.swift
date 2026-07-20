@@ -26,7 +26,7 @@ enum CharacterPlacement {
     static func panelTarget(
         characterFrame: NSRect,
         panelFrame: NSRect
-    ) -> CharacterPointer? {
+    ) -> CharacterPanelTarget? {
         guard
             isFiniteNonempty(characterFrame),
             isFiniteNonempty(panelFrame)
@@ -68,7 +68,7 @@ enum CharacterPlacement {
         let x = (boundaryPoint.x - characterFrame.minX) / characterFrame.width
         let y = 1 - (boundaryPoint.y - characterFrame.minY) / characterFrame.height
         guard x.isFinite, y.isFinite else { return nil }
-        return CharacterPointer(
+        return CharacterPanelTarget(
             x: min(max(x, 0), 1),
             y: min(max(y, 0), 1)
         )

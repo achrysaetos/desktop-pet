@@ -3,6 +3,7 @@ import type {
   CharacterEvent,
   CharacterSnapshot,
   NormalizedPointer,
+  NormalizedTarget,
 } from "./protocol";
 
 export type BehaviorMotion =
@@ -33,7 +34,7 @@ export interface PersistentBehavior {
   gaze: BehaviorGaze;
   placeholder: boolean;
   speaking: boolean;
-  panelSide: CharacterSnapshot["panelSide"];
+  panelTarget: CharacterSnapshot["panelTarget"];
 }
 
 export interface BehaviorReaction {
@@ -42,7 +43,7 @@ export interface BehaviorReaction {
 }
 
 export interface ProceduralBehavior extends AmbientFrame {
-  pointer: NormalizedPointer | null;
+  pointer: NormalizedTarget | null;
 }
 
 export interface BehaviorSink {
@@ -78,8 +79,8 @@ export class BehaviorDirector {
   private pending: QueuedReaction | null = null;
   private nextContinuousDance: ActiveContinuousDance["dance"] = "arms";
   private generation = 0;
-  private pointerTarget: NormalizedPointer | null = null;
-  private easedPointer: NormalizedPointer = { x: 0.5, y: 0.5 };
+  private pointerTarget: NormalizedTarget | null = null;
+  private easedPointer: NormalizedTarget = { x: 0.5, y: 0.5 };
   private allowsProceduralGaze = true;
   private disposed = false;
 
@@ -93,11 +94,22 @@ export class BehaviorDirector {
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
-    if (
-      this.disposed ||
-      (this.snapshot !== null && snapshot.revision <= this.snapshot.revision)
-    ) {
+    if (this.disposed) {
       return false;
+    }
+    if (this.snapshot !== null) {
+      if (snapshot.contextEpoch < this.snapshot.contextEpoch) {
+        return false;
+      }
+      if (
+        snapshot.contextEpoch === this.snapshot.contextEpoch &&
+        snapshot.revision <= this.snapshot.revision
+      ) {
+        return false;
+      }
+      if (snapshot.contextEpoch !== this.snapshot.contextEpoch) {
+        this.resetEpochState();
+      }
     }
 
     this.applySnapshot(snapshot, false);
@@ -108,6 +120,7 @@ export class BehaviorDirector {
     if (
       this.disposed ||
       this.snapshot === null ||
+      snapshot.contextEpoch !== this.snapshot.contextEpoch ||
       snapshot.revision !== this.snapshot.revision
     ) {
       return false;
@@ -119,6 +132,8 @@ export class BehaviorDirector {
   public dispatchEvent(event: CharacterEvent): boolean {
     if (
       this.disposed ||
+      this.snapshot === null ||
+      event.contextEpoch !== this.snapshot.contextEpoch ||
       (this.highestSequence !== null && event.sequence <= this.highestSequence)
     ) {
       return false;
@@ -147,7 +162,7 @@ export class BehaviorDirector {
     }
 
     const reducedMotion = this.snapshot?.reducedMotion ?? false;
-    let pointer: NormalizedPointer | null = null;
+    let pointer: NormalizedTarget | null = null;
     if (
       this.allowsProceduralGaze &&
       !reducedMotion &&
@@ -196,7 +211,7 @@ export class BehaviorDirector {
     const invalidatesReaction = previous !== null &&
       (forcePersistent || reactionInvalidatedBy(previous, snapshot));
     if (invalidatesReaction) {
-      this.cancelReactionGeneration();
+      this.cancelReactionGeneration(false);
     }
     if (snapshot.dancing && previous?.dancing !== true) {
       this.nextContinuousDance = "arms";
@@ -206,11 +221,28 @@ export class BehaviorDirector {
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
     }
-    this.reconcileContinuousDance();
+    if (this.active === null && this.pending !== null) {
+      const pending = this.pending;
+      this.pending = null;
+      this.startReaction(pending);
+    } else {
+      this.reconcileContinuousDance();
+    }
   }
 
-  private cancelReactionGeneration(): void {
-    this.pending = null;
+  private resetEpochState(): void {
+    this.cancelReactionGeneration();
+    this.snapshot = null;
+    this.highestSequence = null;
+    this.pointerTarget = null;
+    this.easedPointer = { x: 0.5, y: 0.5 };
+    this.allowsProceduralGaze = true;
+  }
+
+  private cancelReactionGeneration(clearPending = true): void {
+    if (clearPending) {
+      this.pending = null;
+    }
     if (this.active === null && this.activeContinuousDance === null) {
       return;
     }
@@ -325,7 +357,7 @@ function samePersistentBehavior(
     before.speaking === after.speaking &&
     (
       before.gaze !== "panel" ||
-      before.panelSide === after.panelSide
+      sameTarget(before.panelTarget, after.panelTarget)
     );
 }
 
@@ -380,7 +412,7 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
     gaze,
     placeholder,
     speaking: snapshot.isStreaming,
-    panelSide: snapshot.panelSide,
+    panelTarget: snapshot.panelTarget,
   };
 }
 
@@ -391,11 +423,8 @@ function reactionForEvent(
   let motion: BehaviorReaction["motion"];
   switch (event.kind) {
     case "turnCompleted":
-      motion = event.completion === "celebrationArms"
-        ? "arms_dance"
-        : event.completion === "celebrationSnake"
-          ? "snake_dance"
-          : "nod";
+    case "exceptionalSuccess":
+      motion = "nod";
       break;
     case "turnInterrupted":
     case "turnFailed":
@@ -404,15 +433,21 @@ function reactionForEvent(
     case "requestArrived":
       motion = "nod";
       break;
-    case "explicitCelebration":
-      motion = event.dance === "arms" ? "arms_dance" : "snake_dance";
-      break;
   }
 
   if (reducedMotion && motion !== "nod") {
     motion = "nod";
   }
   return { motion, restrained: reducedMotion };
+}
+
+function sameTarget(
+  before: NormalizedTarget | null,
+  after: NormalizedTarget | null,
+): boolean {
+  return before === null
+    ? after === null
+    : after !== null && before.x === after.x && before.y === after.y;
 }
 
 function eventPriority(event: CharacterEvent): number {

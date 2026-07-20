@@ -34,6 +34,8 @@ describe("production character build contract", () => {
     expect(source).toContain("dispose:");
     expect(source).toContain('messageHandlers?.desktopPetCharacter');
     expect(source).toContain('kind: "ready"');
+    expect(source).toContain("protocolVersion: 3");
+    expect(source).not.toContain("protocolVersion: 2");
     expect(source).toContain('kind: "loadFailed"');
     expect(source).toContain('kind: "contextLost"');
     expect(source).toContain('kind: "contextRestored"');
