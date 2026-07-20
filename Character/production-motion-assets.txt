@@ -1,0 +1,7 @@
+motions-v2/Breathing Idle.vrma
+motions-v2/Acknowledging.vrma
+motions-v2/Fist Pump.vrma
+motions-v2/Hand Raising.vrma
+motions-v2/Thinking.vrma
+motions-v2/Thoughtful Head Shake.vrma
+motions-v2/Weight Shift.vrma

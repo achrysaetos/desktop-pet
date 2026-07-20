@@ -6,20 +6,54 @@ if [[ $# -ne 1 ]]; then
   exit 64
 fi
 
-SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
-CHARACTER_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd)"
+SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd -P)"
+CHARACTER_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd -P)"
 EMBEDDED_DIRECTORY="$CHARACTER_DIRECTORY/Embedded"
 PUBLIC_DIRECTORY="$CHARACTER_DIRECTORY/public"
+PRODUCTION_MOTION_ALLOWLIST="$CHARACTER_DIRECTORY/production-motion-assets.txt"
 RESOURCES_DIRECTORY="$1"
 
-if [[ "$RESOURCES_DIRECTORY" != */Character || "$RESOURCES_DIRECTORY" == "/Character" ]]; then
-  echo "Refusing unsafe Character resource destination: $RESOURCES_DIRECTORY" >&2
-  exit 64
-fi
+case "$RESOURCES_DIRECTORY" in
+  /*/Contents/Resources/Character) ;;
+  *)
+    echo "Refusing unsafe Character resource destination: $RESOURCES_DIRECTORY" >&2
+    exit 64
+    ;;
+esac
+case "$RESOURCES_DIRECTORY" in
+  *"/../"*|*"/./"*|*"//"*)
+    echo "Refusing non-normalized Character resource destination: $RESOURCES_DIRECTORY" >&2
+    exit 64
+    ;;
+esac
 if [[ -L "$RESOURCES_DIRECTORY" ]]; then
   echo "Refusing symlinked Character resource destination: $RESOURCES_DIRECTORY" >&2
   exit 1
 fi
+
+RESOURCES_PARENT="${RESOURCES_DIRECTORY%/Character}"
+if [[ ! -d "$RESOURCES_PARENT" ]]; then
+  echo "Refusing unsafe Character resource destination: $RESOURCES_DIRECTORY" >&2
+  exit 64
+fi
+CANONICAL_RESOURCES_PARENT="$(cd "$RESOURCES_PARENT" && pwd -P)"
+CANONICAL_RESOURCES_DIRECTORY="$CANONICAL_RESOURCES_PARENT/Character"
+if [[
+  "$CANONICAL_RESOURCES_DIRECTORY" == "$CHARACTER_DIRECTORY" ||
+  "$CANONICAL_RESOURCES_DIRECTORY" == "$CHARACTER_DIRECTORY/"* ||
+  "$CHARACTER_DIRECTORY" == "$CANONICAL_RESOURCES_DIRECTORY/"*
+]]; then
+  echo "Refusing destination that aliases the source Character directory: $RESOURCES_DIRECTORY" >&2
+  exit 1
+fi
+case "$CANONICAL_RESOURCES_PARENT" in
+  */Contents/Resources) ;;
+  *)
+    echo "Refusing unsafe Character resource parent: $CANONICAL_RESOURCES_PARENT" >&2
+    exit 64
+    ;;
+esac
+RESOURCES_DIRECTORY="$CANONICAL_RESOURCES_DIRECTORY"
 
 embedded_files=(
   "production.html"
@@ -29,13 +63,24 @@ embedded_files=(
 catalog_files=(
   "models/female.vrm"
   "models/male.vrm"
-  "motions/arms_hip_hop_dance.vrma"
-  "motions/snake_hip_hop_dance.vrma"
-  "motions/standing_idle.vrma"
-  "motions/talking.vrma"
-  "motions/thoughtful_head_nod.vrma"
-  "motions/thoughtful_head_shake.vrma"
 )
+if [[ -L "$PRODUCTION_MOTION_ALLOWLIST" || ! -f "$PRODUCTION_MOTION_ALLOWLIST" ]]; then
+  echo "Invalid generated production motion allowlist. Run: cd Character && npm run generate:motions" >&2
+  exit 1
+fi
+while IFS= read -r relative_path || [[ -n "$relative_path" ]]; do
+  case "$relative_path" in
+    ""|/*|../*|*/../*|*\\*)
+      echo "Invalid production motion allowlist path: $relative_path" >&2
+      exit 1
+      ;;
+  esac
+  if [[ "$relative_path" != *.vrma ]]; then
+    echo "Invalid production motion allowlist extension: $relative_path" >&2
+    exit 1
+  fi
+  catalog_files+=("$relative_path")
+done < "$PRODUCTION_MOTION_ALLOWLIST"
 expected_files=("${embedded_files[@]}" "${catalog_files[@]}")
 
 for relative_path in "${embedded_files[@]}"; do
@@ -52,10 +97,24 @@ for relative_path in "${catalog_files[@]}"; do
 done
 
 rm -rf "$RESOURCES_DIRECTORY"
-mkdir -p \
-  "$RESOURCES_DIRECTORY/assets" \
-  "$RESOURCES_DIRECTORY/models" \
-  "$RESOURCES_DIRECTORY/motions"
+expected_directories=("assets" "models")
+for relative_path in "${catalog_files[@]}"; do
+  relative_directory="${relative_path%/*}"
+  already_expected=false
+  for expected_directory in "${expected_directories[@]}"; do
+    if [[ "$expected_directory" == "$relative_directory" ]]; then
+      already_expected=true
+      break
+    fi
+  done
+  if [[ "$already_expected" == false ]]; then
+    expected_directories+=("$relative_directory")
+  fi
+done
+mkdir -p "$RESOURCES_DIRECTORY"
+for relative_path in "${expected_directories[@]}"; do
+  mkdir -p "$RESOURCES_DIRECTORY/$relative_path"
+done
 
 for relative_path in "${embedded_files[@]}"; do
   cp "$EMBEDDED_DIRECTORY/$relative_path" "$RESOURCES_DIRECTORY/$relative_path"
@@ -72,7 +131,6 @@ for relative_path in "${catalog_files[@]}"; do
   fi
 done
 
-expected_directories=("assets" "models" "motions")
 actual_inventory="$(
   cd "$RESOURCES_DIRECTORY"
   find . -mindepth 1 -print | sed 's#^\./##' | LC_ALL=C sort

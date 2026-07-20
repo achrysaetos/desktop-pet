@@ -5,6 +5,17 @@ import XCTest
 
 @MainActor
 final class PetPanelLayoutTests: XCTestCase {
+    func testProductionCharacterSettingsDoNotExposeDancingControl() throws {
+        let testDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sourceURL = testDirectory
+            .deletingLastPathComponent()
+            .appendingPathComponent("DesktopPet/UI/PetRootView.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+
+        XCTAssertFalse(source.contains("\"Dancing\""))
+        XCTAssertFalse(source.contains(".setDancing("))
+    }
+
     func testPlacementDelegateReportsFinalVisibleFrameAfterEveryRefit() throws {
         let controller = PetPanelController(
             session: makePanelSession(),

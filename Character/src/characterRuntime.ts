@@ -36,6 +36,7 @@ export interface RuntimeAmbient {
 export interface RuntimePlayback {
   initialize(avatar: CharacterAvatar): Promise<AvatarSwitchResult>;
   switchAvatar(avatar: CharacterAvatar): Promise<AvatarSwitchResult>;
+  setReducedMotion(reducedMotion: boolean): void;
   update(delta: number): void;
   resetSpringBones(): void;
   dispose(): void;
@@ -193,6 +194,7 @@ export class ProductionCharacterRuntime {
       reducedMotion: snapshot.reducedMotion,
       speaking: snapshot.isStreaming,
     });
+    this.options.playback.setReducedMotion(snapshot.reducedMotion);
     this.options.view.setScale(snapshot.scale);
     this.loop.setPolicy(snapshot.renderPolicy);
     this.loop.noteActivity();

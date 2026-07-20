@@ -360,20 +360,6 @@ struct PetRootView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
             }
-            HStack {
-                Text("Dancing")
-                Spacer()
-                Toggle("Dancing", isOn: dancingSelection)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .disabled(characterSettings.state.effectiveReducedMotion)
-                    .help(
-                        characterSettings.state.isDancingSuppressed
-                            ? "Dancing resumes when Reduce Motion is off."
-                            : "Alternate the arms and snake dances."
-                    )
-            }
             HStack(spacing: 8) {
                 Button {
                     characterSettings.resetPosition()
@@ -542,13 +528,6 @@ struct PetRootView: View {
         Binding(
             get: { characterSettings.state.forceReducedMotion },
             set: { characterSettings.setReducedMotion($0) }
-        )
-    }
-
-    private var dancingSelection: Binding<Bool> {
-        Binding(
-            get: { characterSettings.state.dancing },
-            set: { characterSettings.setDancing($0) }
         )
     }
 

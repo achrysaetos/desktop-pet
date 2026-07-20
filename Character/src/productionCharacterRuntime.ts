@@ -7,6 +7,7 @@ import {
   type NativeNotifier,
 } from "./characterRuntime";
 import { CharacterRenderer } from "./characterRenderer";
+import { PRODUCTION_MOTIONS } from "./catalog";
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 import {
   VrmBehaviorApplicator,
@@ -19,7 +20,11 @@ export function createProductionCharacterRuntime(
   nativeNotify: NativeNotifier,
 ): ProductionCharacterRuntime {
   const renderer = new CharacterRenderer(container);
-  const repository = new AssetRepository(createAssetLoader(), baseUrl);
+  const repository = new AssetRepository(
+    createAssetLoader(),
+    baseUrl,
+    PRODUCTION_MOTIONS,
+  );
   let controller: AnimationController;
   const motionPort: BehaviorMotionPort = {
     requestMotion: (id) => controller.requestPersistentMotion(id),
@@ -45,6 +50,7 @@ export function createProductionCharacterRuntime(
     scene: renderer.scene,
     assets: repository,
     adapters: THREE_VRM_PLAYBACK,
+    motionDefinitions: PRODUCTION_MOTIONS,
     applyBehavior: (vrm) => applicator.applyTo(vrm),
     preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
     onTransitionStarted: () => runtime?.noteAnimationTransition(),

@@ -7,12 +7,13 @@ import type {
 } from "./protocol";
 
 export type BehaviorMotion =
-  | "standing_idle"
-  | "talking"
-  | "nod"
-  | "head_shake"
-  | "arms_dance"
-  | "snake_dance";
+  | "breathing_idle"
+  | "acknowledging"
+  | "fist_pump"
+  | "hand_raising"
+  | "thinking"
+  | "thoughtful_head_shake"
+  | "weight_shift";
 export type BehaviorExpression =
   | "subdued"
   | "searching"
@@ -28,7 +29,7 @@ export type BehaviorGaze =
   | "searching";
 
 export interface PersistentBehavior {
-  motion: "standing_idle" | "talking";
+  motion: "breathing_idle";
   expression: BehaviorExpression;
   expressionWeight: number;
   gaze: BehaviorGaze;
@@ -38,7 +39,7 @@ export interface PersistentBehavior {
 }
 
 export interface BehaviorReaction {
-  motion: Exclude<BehaviorMotion, "standing_idle" | "talking">;
+  motion: Exclude<BehaviorMotion, "breathing_idle">;
   restrained: boolean;
 }
 
@@ -66,18 +67,11 @@ interface ActiveReaction extends QueuedReaction {
   generation: number;
 }
 
-interface ActiveContinuousDance {
-  dance: "arms" | "snake";
-  generation: number;
-}
-
 export class BehaviorDirector {
   private snapshot: CharacterSnapshot | null = null;
   private highestSequence: bigint | null = null;
   private active: ActiveReaction | null = null;
-  private activeContinuousDance: ActiveContinuousDance | null = null;
   private pending: QueuedReaction | null = null;
-  private nextContinuousDance: ActiveContinuousDance["dance"] = "arms";
   private generation = 0;
   private pointerTarget: NormalizedTarget | null = null;
   private easedPointer: NormalizedTarget = { x: 0.5, y: 0.5 };
@@ -90,7 +84,7 @@ export class BehaviorDirector {
   ) {}
 
   public get hasActiveReaction(): boolean {
-    return this.active !== null || this.activeContinuousDance !== null;
+    return this.active !== null;
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
@@ -142,7 +136,6 @@ export class BehaviorDirector {
 
     const queued = { event, priority: eventPriority(event) };
     if (this.active === null) {
-      this.cancelContinuousDance();
       this.startReaction(queued);
     } else if (this.pending === null || queued.priority >= this.pending.priority) {
       this.pending = queued;
@@ -193,10 +186,9 @@ export class BehaviorDirector {
     this.disposed = true;
     this.pending = null;
     this.generation += 1;
-    if (this.active !== null || this.activeContinuousDance !== null) {
+    if (this.active !== null) {
       this.sink.cancelReaction(this.generation);
       this.active = null;
-      this.activeContinuousDance = null;
     }
   }
 
@@ -213,9 +205,6 @@ export class BehaviorDirector {
     if (invalidatesReaction) {
       this.cancelReactionGeneration(false);
     }
-    if (snapshot.dancing && previous?.dancing !== true) {
-      this.nextContinuousDance = "arms";
-    }
     this.snapshot = snapshot;
     this.allowsProceduralGaze = persistent.gaze === "ambient";
     if (behaviorChanged) {
@@ -225,8 +214,6 @@ export class BehaviorDirector {
       const pending = this.pending;
       this.pending = null;
       this.startReaction(pending);
-    } else {
-      this.reconcileContinuousDance();
     }
   }
 
@@ -243,23 +230,23 @@ export class BehaviorDirector {
     if (clearPending) {
       this.pending = null;
     }
-    if (this.active === null && this.activeContinuousDance === null) {
+    if (this.active === null) {
       return;
     }
 
     this.generation += 1;
     this.active = null;
-    this.activeContinuousDance = null;
     this.sink.cancelReaction(this.generation);
   }
 
   private startReaction(queued: QueuedReaction): void {
+    if (this.snapshot?.reducedMotion === true) {
+      this.onReactionCompleted?.(queued.event.sequence);
+      return;
+    }
     const generation = ++this.generation;
     this.active = { ...queued, generation };
-    const reaction = reactionForEvent(
-      queued.event,
-      this.snapshot?.reducedMotion ?? false,
-    );
+    const reaction = reactionForEvent(queued.event);
     this.sink.playReaction(reaction, generation, () => {
       if (
         this.disposed ||
@@ -275,56 +262,8 @@ export class BehaviorDirector {
       this.pending = null;
       if (pending !== null) {
         this.startReaction(pending);
-      } else {
-        this.reconcileContinuousDance();
       }
     });
-  }
-
-  private reconcileContinuousDance(): void {
-    const shouldDance = this.snapshot?.dancing === true && !this.snapshot.reducedMotion;
-    if (!shouldDance) {
-      this.cancelContinuousDance();
-      return;
-    }
-    if (
-      this.active !== null ||
-      this.activeContinuousDance !== null ||
-      this.pending !== null
-    ) {
-      return;
-    }
-
-    const dance = this.nextContinuousDance;
-    const generation = ++this.generation;
-    this.activeContinuousDance = { dance, generation };
-    this.sink.playReaction(
-      {
-        motion: dance === "arms" ? "arms_dance" : "snake_dance",
-        restrained: false,
-      },
-      generation,
-      () => {
-        if (
-          this.disposed ||
-          this.activeContinuousDance?.generation !== generation
-        ) {
-          return;
-        }
-        this.activeContinuousDance = null;
-        this.nextContinuousDance = dance === "arms" ? "snake" : "arms";
-        this.reconcileContinuousDance();
-      },
-    );
-  }
-
-  private cancelContinuousDance(): void {
-    if (this.activeContinuousDance === null) {
-      return;
-    }
-    this.generation += 1;
-    this.activeContinuousDance = null;
-    this.sink.cancelReaction(this.generation);
   }
 }
 
@@ -406,7 +345,7 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
   }
 
   return {
-    motion: snapshot.isStreaming ? "talking" : "standing_idle",
+    motion: "breathing_idle",
     expression,
     expressionWeight,
     gaze,
@@ -416,29 +355,23 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
   };
 }
 
-function reactionForEvent(
-  event: CharacterEvent,
-  reducedMotion: boolean,
-): BehaviorReaction {
+function reactionForEvent(event: CharacterEvent): BehaviorReaction {
   let motion: BehaviorReaction["motion"];
   switch (event.kind) {
     case "turnCompleted":
     case "exceptionalSuccess":
-      motion = "nod";
+      motion = "acknowledging";
       break;
     case "turnInterrupted":
     case "turnFailed":
-      motion = "head_shake";
+      motion = "thoughtful_head_shake";
       break;
     case "requestArrived":
-      motion = "nod";
+      motion = "acknowledging";
       break;
   }
 
-  if (reducedMotion && motion !== "nod") {
-    motion = "nod";
-  }
-  return { motion, restrained: reducedMotion };
+  return { motion, restrained: false };
 }
 
 function sameTarget(

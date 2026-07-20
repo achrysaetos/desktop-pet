@@ -25,12 +25,13 @@ describe("character behavior integration", () => {
       update: vi.fn(),
     } as unknown as VRM;
     const durations = new Map<MotionId, number>([
-      ["nod", 0.6],
-      ["head_shake", 0.5],
+      ["acknowledging", 0.6],
+      ["thoughtful_head_shake", 0.5],
     ]);
     const transitionStarts: MotionId[] = [];
     const controller = new AnimationController({
       scene: new Scene(),
+      motionDefinitions: MOTIONS,
       assets: {
         loadAvatar: vi.fn(async () => vrm),
         loadMotions: vi.fn(async () => new Map(
@@ -79,37 +80,37 @@ describe("character behavior integration", () => {
     }));
     director.dispatchEvent(event(2n, "requestArrived"));
     director.dispatchEvent(event(3n, "turnFailed"));
-    expect(transitionStarts).toEqual(["nod", "standing_idle"]);
+    expect(transitionStarts).toEqual(["acknowledging", "breathing_idle"]);
 
     controller.update(0.25);
     expect(completed).toEqual([]);
-    expect(transitionStarts).toEqual(["nod", "standing_idle", "nod"]);
+    expect(transitionStarts).toEqual(["acknowledging", "breathing_idle", "acknowledging"]);
 
     controller.update(0.61);
 
     expect(completed).toEqual([2n]);
-    expect(controller.snapshot.motion).toBe("standing_idle");
+    expect(controller.snapshot.motion).toBe("breathing_idle");
     expect(director.hasActiveReaction).toBe(true);
     expect(transitionStarts).toEqual([
-      "nod",
-      "standing_idle",
-      "nod",
-      "standing_idle",
+      "acknowledging",
+      "breathing_idle",
+      "acknowledging",
+      "breathing_idle",
     ]);
 
     controller.update(0.25);
-    expect(controller.snapshot.motion).toBe("head_shake");
+    expect(controller.snapshot.motion).toBe("thoughtful_head_shake");
     controller.update(0.5);
 
     expect(completed).toEqual([2n, 3n]);
     expect(director.hasActiveReaction).toBe(false);
     expect(transitionStarts).toEqual([
-      "nod",
-      "standing_idle",
-      "nod",
-      "standing_idle",
-      "head_shake",
-      "standing_idle",
+      "acknowledging",
+      "breathing_idle",
+      "acknowledging",
+      "breathing_idle",
+      "thoughtful_head_shake",
+      "breathing_idle",
     ]);
   });
 });

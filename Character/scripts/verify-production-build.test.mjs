@@ -1,11 +1,22 @@
-import { cp, mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { verifyProductionBuild } from "./verify-production-build.mjs";
 
 const temporaryDirectories = [];
+const expectedAssets = [
+  "models/female.vrm",
+  "models/male.vrm",
+  "motions-v2/Breathing Idle.vrma",
+  "motions-v2/Acknowledging.vrma",
+  "motions-v2/Fist Pump.vrma",
+  "motions-v2/Hand Raising.vrma",
+  "motions-v2/Thinking.vrma",
+  "motions-v2/Thoughtful Head Shake.vrma",
+  "motions-v2/Weight Shift.vrma",
+];
 const validPolicy = [
   "default-src 'none'",
   "script-src 'self'",
@@ -28,14 +39,32 @@ afterEach(async () => {
 });
 
 describe("production bundle verifier", () => {
+  it("rejects a canonical non-production motion path embedded in executable JavaScript", async () => {
+    const fixture = await createFixture();
+    const manifest = JSON.parse(
+      await readFile(new URL("../motion-manifest.json", import.meta.url), "utf8"),
+    );
+    const nonProduction = manifest.motions.find(({ availability }) =>
+      availability === "auditionOnly" || availability === "quarantined"
+    );
+    await writeFile(
+      join(fixture.output, "assets/character-fixture.js"),
+      `globalThis.motionPath=${JSON.stringify(nonProduction.path)};`,
+    );
+
+    await expect(
+      verifyProductionBuild(fixture.output, fixture.publicRoot),
+    ).rejects.toThrow(`embeds non-production motion: ${nonProduction.path}`);
+  });
+
   it("accepts exactly the hashed catalog assets and relative production URLs", async () => {
     const fixture = await createFixture();
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
     expect(result.models).toBe(2);
-    expect(result.motions).toBe(6);
-    expect(result.files).toBe(11);
+    expect(result.motions).toBe(7);
+    expect(result.files).toBe(12);
   });
 
   it("accepts the stable executable names used by the packaged app", async () => {
@@ -55,7 +84,7 @@ describe("production bundle verifier", () => {
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
-    expect(result).toEqual({ files: 11, models: 2, motions: 6 });
+    expect(result).toEqual({ files: 12, models: 2, motions: 7 });
   });
 
   it.each([
@@ -98,10 +127,19 @@ describe("production bundle verifier", () => {
 
   it.each([
     ["source map", async (fixture) => writeFile(join(fixture.output, "assets/app.js.map"), "{}")],
+    ["Finder metadata", async (fixture) => writeFile(join(fixture.output, ".DS_Store"), "metadata")],
     ["development HTML", async (fixture) => writeFile(join(fixture.output, "index.html"), "<div id=controls></div>")],
     ["TypeScript", async (fixture) => writeFile(join(fixture.output, "assets/source.ts"), "export {}")],
     ["test", async (fixture) => writeFile(join(fixture.output, "assets/app.test.js"), "")],
     ["absolute URL", async (fixture) => writeFile(join(fixture.output, "production.html"), '<script src="/assets/app.js"></script>')],
+    ["audition-only motion", async (fixture) => copyForbiddenMotion(
+      fixture,
+      "dances/Dance A.vrma",
+    )],
+    ["quarantined motion", async (fixture) => copyForbiddenMotion(
+      fixture,
+      "motions/standing_idle.vrma",
+    )],
   ])("rejects a %s", async (_label, mutate) => {
     const fixture = await createFixture();
     await mutate(fixture);
@@ -170,8 +208,12 @@ async function createFixture() {
   await mkdir(join(output, "assets"), { recursive: true });
   await mkdir(publicRoot, { recursive: true });
   const repositoryPublic = new URL("../public/", import.meta.url);
-  await cp(repositoryPublic, publicRoot, { recursive: true });
-  await cp(publicRoot, output, { recursive: true });
+  for (const relativePath of expectedAssets) {
+    await mkdir(join(publicRoot, dirname(relativePath)), { recursive: true });
+    await mkdir(join(output, dirname(relativePath)), { recursive: true });
+    await cp(new URL(relativePath, repositoryPublic), join(publicRoot, relativePath));
+    await cp(new URL(relativePath, repositoryPublic), join(output, relativePath));
+  }
   await writeFile(
     join(output, "production.html"),
     withPolicy('<link rel="stylesheet" href="./assets/production-fixture.css"><script defer src="./assets/character-fixture.js"></script>'),
@@ -186,4 +228,10 @@ async function createFixture() {
 
 function withPolicy(html) {
   return `<meta http-equiv="Content-Security-Policy" content="${validPolicy}">${html}`;
+}
+
+async function copyForbiddenMotion(fixture, relativePath) {
+  const destination = join(fixture.output, relativePath);
+  await mkdir(dirname(destination), { recursive: true });
+  await cp(new URL(`../public/${relativePath}`, import.meta.url), destination);
 }

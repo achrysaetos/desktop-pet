@@ -9,7 +9,6 @@ import type {
 } from "./behaviorDirector";
 import {
   PERSISTENT_MOTION_ID,
-  persistentMotionFor,
   type MotionId,
 } from "./catalog";
 import type { NormalizedTarget } from "./protocol";
@@ -25,7 +24,7 @@ export interface BehaviorMotionPort {
 }
 
 const DEFAULT_PERSISTENT: PersistentBehavior = {
-  motion: "standing_idle",
+  motion: "breathing_idle",
   expression: "neutral",
   expressionWeight: 1,
   gaze: "ambient",
@@ -53,7 +52,7 @@ export class VrmBehaviorApplicator implements BehaviorSink {
         ? null
         : { ...behavior.panelTarget },
     };
-    this.motionPort.requestMotion(persistentMotionFor(behavior.motion));
+    this.motionPort.requestMotion(behavior.motion);
   }
 
   public applyProcedural(behavior: ProceduralBehavior): void {

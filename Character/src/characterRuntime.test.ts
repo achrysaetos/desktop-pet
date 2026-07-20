@@ -21,6 +21,26 @@ import {
 } from "./characterRuntime";
 
 describe("ProductionCharacterRuntime", () => {
+  it("sets reduced-motion playback state before initialization", async () => {
+    const calls: string[] = [];
+    const playback: RuntimePlayback = {
+      dispose: vi.fn(),
+      initialize: vi.fn(async () => {
+        calls.push("initialize");
+        return "applied" as const;
+      }),
+      resetSpringBones: vi.fn(),
+      setReducedMotion: vi.fn((reduced) => calls.push(`reduced:${String(reduced)}`)),
+      switchAvatar: vi.fn(async () => "applied" as const),
+      update: vi.fn(),
+    };
+    const harness = createHarness({ runtimePlayback: playback });
+
+    await harness.runtime.setSnapshot(rawSnapshot("1", { reducedMotion: true }));
+
+    expect(calls).toEqual(["reduced:true", "initialize"]);
+  });
+
   it("keeps only the latest snapshot, pointer, and pending event while loading", async () => {
     const harness = createHarness({ deferInitialization: true });
     const first = harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
@@ -328,7 +348,10 @@ describe("ProductionCharacterRuntime", () => {
     await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
     expect(cancelReaction).toHaveBeenCalledOnce();
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
-    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual(["nod", "head_shake"]);
+    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "acknowledging",
+      "thoughtful_head_shake",
+    ]);
 
     reactions[0]?.completion();
     expect(completed).toEqual([]);
@@ -434,6 +457,7 @@ function createHarness(options: {
       return "applied" as const;
     }),
     resetSpringBones: vi.fn(),
+    setReducedMotion: vi.fn(),
     switchAvatar: vi.fn(async () => "applied" as const),
     update: vi.fn(),
   } satisfies RuntimePlayback;
@@ -469,6 +493,7 @@ function createControlledPlayback(
       return "applied" as const;
     }),
     resetSpringBones: vi.fn(),
+    setReducedMotion: vi.fn(),
     switchAvatar: vi.fn(async (avatar: CharacterAvatar) => {
       await beforeSwitch(avatar);
       currentAvatar = avatar;
@@ -498,6 +523,7 @@ function createFailingPlayback(failures: {
       return "applied" as const;
     }),
     resetSpringBones: vi.fn(),
+    setReducedMotion: vi.fn(),
     switchAvatar: vi.fn(async () => {
       if (failures.switchAvatar !== undefined) {
         throw new Error(failures.switchAvatar);

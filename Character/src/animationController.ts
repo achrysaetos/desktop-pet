@@ -11,10 +11,9 @@ import type { VRMAnimation } from "@pixiv/three-vrm-animation";
 import { LoopOnce, LoopRepeat } from "three";
 
 import {
-  MOTIONS,
   PERSISTENT_MOTION_ID,
-  motionDefinition,
   type AvatarId,
+  type MotionDefinition,
   type MotionId,
 } from "./catalog";
 import {
@@ -52,6 +51,7 @@ export interface AnimationControllerOptions {
   scene: Scene;
   assets: AnimationAssets;
   adapters: PlaybackAdapters;
+  motionDefinitions: readonly MotionDefinition[];
   onStateChange?: (snapshot: ControllerSnapshot) => void;
   preflightAvatar?: (vrm: VRM) => void;
   onTransitionStarted?: (motion: MotionId) => void;
@@ -131,6 +131,7 @@ export class AnimationController {
   private highestOneShotGeneration: number | null = null;
   private oneShotCancellationFloor: number | null = null;
   private acceptsOneShotRequests = true;
+  private reducedMotion = false;
   private disposed = false;
   private readonly playbackTuning: PlaybackTuning;
 
@@ -207,11 +208,15 @@ export class AnimationController {
   }
 
   public requestPersistentMotion(id: MotionId): void {
-    if (motionDefinition(id).role !== "persistent") {
+    const definition = this.motionDefinition(id);
+    if (definition?.role !== "idle" || definition.loop !== "repeat") {
       return;
     }
 
     this.persistentMotion = id;
+    if (this.reducedMotion) {
+      return;
+    }
     if (this.oneShot !== null) {
       this.oneShot.returnTo = id;
       return;
@@ -258,10 +263,11 @@ export class AnimationController {
     }
     if (
       this.disposed ||
+      this.reducedMotion ||
       !this.acceptsOneShotRequests ||
       this.bundle === null ||
       this.state.motion === null ||
-      motionDefinition(id).role !== "oneShot"
+      !this.isOneShot(id)
     ) {
       this.cancelRequest(request);
       return;
@@ -314,12 +320,40 @@ export class AnimationController {
     }
   }
 
+  public setReducedMotion(reducedMotion: boolean): void {
+    if (this.disposed || reducedMotion === this.reducedMotion) {
+      return;
+    }
+    this.reducedMotion = reducedMotion;
+    const bundle = this.bundle;
+    if (bundle === null) {
+      return;
+    }
+
+    this.playbackGeneration += 1;
+    this.fade = null;
+    this.queuedReturn = null;
+    if (reducedMotion) {
+      this.cancelOutstandingOneShots();
+      bundle.mixer.stopAllAction();
+      bundle.vrm.humanoid.resetNormalizedPose();
+      this.updateState({ motion: null });
+      return;
+    }
+
+    this.persistentMotion = PERSISTENT_MOTION_ID;
+    this.startPersistentPose(bundle);
+    this.updateState({ motion: PERSISTENT_MOTION_ID });
+  }
+
   public update(delta: number): void {
     if (this.bundle === null) {
       return;
     }
 
-    this.bundle.mixer.update(delta);
+    if (!this.reducedMotion) {
+      this.bundle.mixer.update(delta);
+    }
     this.options.applyBehavior?.(this.bundle.vrm, delta);
     this.bundle.vrm.update(delta);
 
@@ -410,7 +444,12 @@ export class AnimationController {
         this.fade = null;
         this.persistentMotion = PERSISTENT_MOTION_ID;
         this.queuedReturn = null;
-        this.startPersistentPose(replacement);
+        if (this.reducedMotion) {
+          replacement.mixer.stopAllAction();
+          replacement.vrm.humanoid.resetNormalizedPose();
+        } else {
+          this.startPersistentPose(replacement);
+        }
         if (previous !== null) {
           this.disposeBundle(previous);
         }
@@ -418,7 +457,7 @@ export class AnimationController {
         this.updateState({
           avatar: id,
           requestedAvatar: null,
-          motion: PERSISTENT_MOTION_ID,
+          motion: this.reducedMotion ? null : PERSISTENT_MOTION_ID,
           loading: false,
           error: null,
         });
@@ -453,13 +492,14 @@ export class AnimationController {
     const actions = new Map<MotionId, AnimationAction>();
 
     try {
-      for (const { id } of MOTIONS) {
-        const animation = this.motions.get(id);
+      for (const { id } of this.options.motionDefinitions) {
+        const motionId = id as MotionId;
+        const animation = this.motions.get(motionId);
         if (animation === undefined) {
           throw new Error(`Missing cached motion: ${id}`);
         }
 
-        const clip = this.options.adapters.createClip(id, animation, vrm);
+        const clip = this.options.adapters.createClip(motionId, animation, vrm);
         if (
           !Number.isFinite(clip.duration) ||
           clip.duration <= 0 ||
@@ -469,8 +509,8 @@ export class AnimationController {
         }
 
         clip.name = id;
-        clips.set(id, clip);
-        actions.set(id, mixer.clipAction(clip));
+        clips.set(motionId, clip);
+        actions.set(motionId, mixer.clipAction(clip));
       }
     } catch (error) {
       mixer.stopAllAction();
@@ -668,6 +708,17 @@ export class AnimationController {
     bundle.mixer.uncacheRoot(bundle.vrm.scene);
     this.options.scene.remove(bundle.vrm.scene);
     this.options.adapters.disposeVrm(bundle.vrm);
+  }
+
+  private motionDefinition(id: MotionId): MotionDefinition | undefined {
+    return this.options.motionDefinitions.find((definition) => definition.id === id);
+  }
+
+  private isOneShot(id: MotionId): boolean {
+    const definition = this.motionDefinition(id);
+    return definition !== undefined &&
+      definition.role !== "idle" &&
+      definition.loop === "once";
   }
 
   private updateState(changes: Partial<ControllerSnapshot>): void {

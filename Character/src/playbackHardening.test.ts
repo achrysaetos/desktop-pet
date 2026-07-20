@@ -52,6 +52,7 @@ describe("production VRM playback hardening", () => {
     const controller = new AnimationController({
       scene,
       assets: assetsFor(vrm),
+      motionDefinitions: MOTIONS,
       adapters: {
         createMixer: () => mixer,
         createClip: (id) => {
@@ -93,6 +94,7 @@ describe("production VRM playback hardening", () => {
       scene: new Scene(),
       assets: assetsFor(vrm),
       adapters,
+      motionDefinitions: MOTIONS,
       applyBehavior: () => calls.push("behavior"),
     });
     await controller.initialize("female");
@@ -103,6 +105,33 @@ describe("production VRM playback hardening", () => {
     expect(vrm.update).toHaveBeenCalledOnce();
   });
 
+  it("keeps procedural physiology running without advancing the mixer in reduced motion", async () => {
+    const vrm = fakeVrm();
+    const mixer = new AnimationMixer(vrm.scene);
+    const updateMixer = vi.spyOn(mixer, "update");
+    const applyBehavior = vi.fn();
+    const controller = new AnimationController({
+      scene: new Scene(),
+      assets: assetsFor(vrm),
+      motionDefinitions: MOTIONS,
+      adapters: {
+        createMixer: () => mixer,
+        createClip: (id) => clip(id),
+        prepareVrm: vi.fn(),
+        disposeVrm: vi.fn(),
+      },
+      applyBehavior,
+    });
+    controller.setReducedMotion(true);
+    await controller.initialize("female");
+
+    controller.update(0.016);
+
+    expect(updateMixer).not.toHaveBeenCalled();
+    expect(applyBehavior).toHaveBeenCalledWith(vrm, 0.016);
+    expect(vrm.update).toHaveBeenCalledWith(0.016);
+  });
+
   it("resets spring bones on the active avatar after a resume", async () => {
     const vrm = fakeVrm();
     const reset = vi.fn();
@@ -110,6 +139,7 @@ describe("production VRM playback hardening", () => {
     const controller = new AnimationController({
       scene: new Scene(),
       assets: assetsFor(vrm),
+      motionDefinitions: MOTIONS,
       adapters: {
         createMixer: (root) => new AnimationMixer(root),
         createClip: (id) => clip(id),
@@ -129,6 +159,7 @@ function fakeVrm(): VRM {
   return {
     scene: new Group(),
     update: vi.fn(),
+    humanoid: { resetNormalizedPose: vi.fn() },
   } as unknown as VRM;
 }
 

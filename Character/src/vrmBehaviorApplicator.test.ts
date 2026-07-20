@@ -8,7 +8,7 @@ import {
 } from "./vrmBehaviorApplicator";
 
 describe("VrmBehaviorApplicator", () => {
-  it("falls talking back to standing idle and applies procedural expressions and gaze", () => {
+  it("keeps streaming on breathing idle and applies procedural expressions and gaze", () => {
     const requestMotion = vi.fn();
     const port: BehaviorMotionPort = {
       cancelReaction: vi.fn(),
@@ -28,7 +28,7 @@ describe("VrmBehaviorApplicator", () => {
     const applicator = new VrmBehaviorApplicator(port);
 
     applicator.applyPersistent({
-      motion: "talking",
+      motion: "breathing_idle",
       expression: "sad",
       expressionWeight: 0.35,
       gaze: "panel",
@@ -44,7 +44,7 @@ describe("VrmBehaviorApplicator", () => {
     });
     applicator.applyTo(vrm);
 
-    expect(requestMotion).toHaveBeenCalledWith("standing_idle");
+    expect(requestMotion).toHaveBeenCalledWith("breathing_idle");
     expect(expressionManager.resetValues).toHaveBeenCalledOnce();
     expect(expressionManager.setValue).toHaveBeenCalledWith("sad", 0.35);
     expect(expressionManager.setValue).toHaveBeenCalledWith("blink", 0.5);
@@ -63,13 +63,13 @@ describe("VrmBehaviorApplicator", () => {
     const completion = vi.fn();
 
     applicator.playReaction(
-      { motion: "arms_dance", restrained: false },
+      { motion: "acknowledging", restrained: false },
       7,
       completion,
     );
     applicator.cancelReaction(8);
 
-    expect(port.playReaction).toHaveBeenCalledWith("arms_dance", 7, completion);
+    expect(port.playReaction).toHaveBeenCalledWith("acknowledging", 7, completion);
     expect(port.cancelReaction).toHaveBeenCalledWith(8);
   });
 
@@ -87,7 +87,7 @@ describe("VrmBehaviorApplicator", () => {
     const applicator = new VrmBehaviorApplicator(port);
 
     applicator.applyPersistent({
-      motion: "standing_idle",
+      motion: "breathing_idle",
       expression: "surprised",
       expressionWeight: 1,
       gaze: "panel",
@@ -122,7 +122,7 @@ describe("VrmBehaviorApplicator", () => {
     const applicator = new VrmBehaviorApplicator(port);
 
     applicator.applyPersistent({
-      motion: "standing_idle",
+      motion: "breathing_idle",
       expression: "searching",
       expressionWeight: 1,
       gaze: "searching",

@@ -7,9 +7,9 @@ import {
 } from "@pixiv/three-vrm-animation";
 
 import {
-  MOTIONS,
   avatarDefinition,
   type AvatarId,
+  type MotionDefinition,
   type MotionId,
 } from "./catalog";
 
@@ -44,6 +44,7 @@ export class AssetRepository {
   public constructor(
     private readonly loader: AssetLoader,
     private readonly baseUrl: string,
+    private readonly motionDefinitions: readonly MotionDefinition[],
   ) {}
 
   public loadMotions(): Promise<ReadonlyMap<MotionId, VRMAnimation>> {
@@ -52,7 +53,7 @@ export class AssetRepository {
     }
 
     const request = Promise.all(
-      MOTIONS.map(async ({ id, path }) => {
+      this.motionDefinitions.map(async ({ id, path }) => {
         const asset = await this.load(path);
         const animations = asset.userData.vrmAnimations;
 
@@ -66,7 +67,16 @@ export class AssetRepository {
           );
         }
 
-        return [id, animations[0]] as const;
+        const animation = animations[0];
+        if (
+          animation.lookAtTrack !== null ||
+          animation.expressionTracks.preset.size > 0 ||
+          animation.expressionTracks.custom.size > 0
+        ) {
+          throw new Error(`${path} must contain humanoid tracks only`);
+        }
+
+        return [id as MotionId, animation] as const;
       }),
     )
       .then((entries) => new Map<MotionId, VRMAnimation>(entries))

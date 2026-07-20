@@ -55,9 +55,14 @@ describe("production character build contract", () => {
     expect(packageJson.scripts.build).toBe("npm run typecheck && vite build");
     expect(packageJson.scripts["build:production"]).toContain("--configLoader native");
     expect(packageJson.scripts["verify:production"]).toContain("verify-production-build.mjs");
+    expect(packageJson.scripts["generate:motions"]).toContain("generate-motion-catalog.mjs");
+    expect(packageJson.scripts["check:motions"]).toContain("--check");
 
     const config = await readFile(new URL("vite.production.config.ts", root), "utf8");
     expect(config).toContain('base: "./"');
+    expect(config).toContain("publicDir: false");
+    expect(config).toContain("copyPublicDir: false");
+    expect(config).toContain("production-motion-assets.txt");
     expect(config).toContain('input: "production.html"');
     expect(config).toContain("sourcemap: false");
     expect(config).toContain("rolldownOptions:");
@@ -65,7 +70,9 @@ describe("production character build contract", () => {
     expect(config).not.toContain("scrubForbiddenOutputLiterals");
     expect(config).not.toContain("replaceAll");
     expect(config).toContain('import { classicFileEntryPlugin } from "./vite.file-entry.ts"');
-    expect(config).toContain("plugins: [classicFileEntryPlugin]");
+    expect(config).toContain(
+      "plugins: [classicFileEntryPlugin, exactProductionAssetsPlugin()]",
+    );
 
   });
 
@@ -126,38 +133,42 @@ describe("production character build contract", () => {
     expect(builder).not.toContain("node_modules");
     expect(builder).not.toMatch(/(?:^|\n)\s*(?:node|npm|npx|tsc|vite|curl|wget)\b/im);
     expect(builder).not.toContain("--configLoader");
+    expect(builder).toContain("production-motion-assets.txt");
     expect(builder).toContain("cmp -s");
     expect(builder).toContain("Unexpected character resource inventory");
     expect(inputs.trim().split("\n")).toEqual([
       "$(SRCROOT)/Character/scripts/build-xcode-resources.sh",
+      "$(SRCROOT)/Character/production-motion-assets.txt",
       "$(SRCROOT)/Character/Embedded/production.html",
       "$(SRCROOT)/Character/Embedded/assets/character.js",
       "$(SRCROOT)/Character/Embedded/assets/production.css",
       "$(SRCROOT)/Character/public/models/female.vrm",
       "$(SRCROOT)/Character/public/models/male.vrm",
-      "$(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma",
-      "$(SRCROOT)/Character/public/motions/snake_hip_hop_dance.vrma",
-      "$(SRCROOT)/Character/public/motions/standing_idle.vrma",
-      "$(SRCROOT)/Character/public/motions/talking.vrma",
-      "$(SRCROOT)/Character/public/motions/thoughtful_head_nod.vrma",
-      "$(SRCROOT)/Character/public/motions/thoughtful_head_shake.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Breathing Idle.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Acknowledging.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Fist Pump.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Hand Raising.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Thinking.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Thoughtful Head Shake.vrma",
+      "$(SRCROOT)/Character/public/motions-v2/Weight Shift.vrma",
     ]);
     expect(outputs.trim().split("\n")).toEqual([
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/production.html",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/character.js",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/production.css",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models/female.vrm",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models/male.vrm",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/arms_hip_hop_dance.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/snake_hip_hop_dance.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/standing_idle.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/talking.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/thoughtful_head_nod.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/thoughtful_head_shake.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Breathing Idle.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Acknowledging.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Fist Pump.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Hand Raising.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Thinking.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Thoughtful Head Shake.vrma",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2/Weight Shift.vrma",
     ]);
     expect(project).toContain("XcodeCharacterOutputs.xcfilelist");
     expect(project).toContain("ENABLE_USER_SCRIPT_SANDBOXING = YES");
