@@ -19,7 +19,7 @@ import {
 } from "./vrmBehaviorApplicator";
 
 describe("character behavior integration", () => {
-  it("transfers a fading one-shot to the latest reaction generation", async () => {
+  it("cancels a fading one-shot before starting the latest reaction generation", async () => {
     const vrm = {
       scene: new Group(),
       update: vi.fn(),
@@ -54,9 +54,13 @@ describe("character behavior integration", () => {
     await controller.initialize("female");
 
     const motionPort: BehaviorMotionPort = {
-      cancelReaction: vi.fn(),
+      cancelReaction: () => controller.cancelOneShot(),
       playReaction: (id, _generation, completion) => {
-        controller.requestMotion(id, completion);
+        controller.requestMotion(id, {
+          started: () => undefined,
+          completed: completion,
+          cancelled: () => undefined,
+        });
       },
       requestMotion: (id) => controller.requestMotion(id),
     };
@@ -75,15 +79,23 @@ describe("character behavior integration", () => {
     }));
     director.dispatchEvent(event(2n, "requestArrived"));
     director.dispatchEvent(event(3n, "turnFailed"));
-    expect(transitionStarts).toEqual(["nod"]);
+    expect(transitionStarts).toEqual(["nod", "standing_idle"]);
 
     controller.update(0.15);
     controller.update(0.36);
 
+    expect(completed).toEqual([]);
+    expect(controller.snapshot.motion).toBe("nod");
+    expect(director.hasActiveReaction).toBe(true);
+    expect(transitionStarts).toEqual(["nod", "standing_idle", "nod"]);
+
+    controller.update(0.25);
+    controller.update(0.25);
+    controller.update(0.3);
+
     expect(completed).toEqual([2n]);
     expect(controller.snapshot.motion).toBe("standing_idle");
     expect(director.hasActiveReaction).toBe(true);
-    expect(transitionStarts).toEqual(["nod", "standing_idle"]);
 
     controller.update(0.25);
     expect(controller.snapshot.motion).toBe("head_shake");
@@ -93,6 +105,8 @@ describe("character behavior integration", () => {
     expect(completed).toEqual([2n, 3n]);
     expect(director.hasActiveReaction).toBe(false);
     expect(transitionStarts).toEqual([
+      "nod",
+      "standing_idle",
       "nod",
       "standing_idle",
       "head_shake",

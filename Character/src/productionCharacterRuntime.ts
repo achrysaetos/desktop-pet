@@ -24,9 +24,13 @@ export function createProductionCharacterRuntime(
   const motionPort: BehaviorMotionPort = {
     requestMotion: (id) => controller.requestMotion(id),
     playReaction: (id, _generation, completion) => {
-      controller.requestMotion(id, completion);
+      controller.requestMotion(id, {
+        started: () => undefined,
+        completed: completion,
+        cancelled: () => undefined,
+      });
     },
-    cancelReaction: (_generation) => undefined,
+    cancelReaction: (_generation) => controller.cancelOneShot(),
   };
   const applicator = new VrmBehaviorApplicator(motionPort);
   const ambient = new AmbientScheduler(
