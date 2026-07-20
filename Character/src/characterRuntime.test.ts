@@ -350,6 +350,79 @@ describe("ProductionCharacterRuntime", () => {
     expect(recoveryPointers.every((pointer) => pointer === null)).toBe(true);
   });
 
+  it("never replays pointer observations cleared by suspension", async () => {
+    for (const source of ["hidden", "paused", "policy"] as const) {
+      const harness = createHarness();
+      await harness.runtime.setSnapshot(rawSnapshot("1"));
+      expect(harness.runtime.setPointer({
+        x: 0.25,
+        y: 0.75,
+        directInteraction: true,
+      })).toBe(true);
+      const callsBeforeSuspension = harness.director.pointers.length;
+
+      if (source === "hidden") {
+        harness.page.hidden = true;
+        harness.page.dispatchEvent(new Event("visibilitychange"));
+      } else if (source === "paused") {
+        harness.runtime.setPaused(true);
+      } else {
+        await harness.runtime.setSnapshot(rawSnapshot("2", {
+          renderPolicy: "suspended",
+        }));
+      }
+      expect(harness.runtime.setPointer({
+        x: 0.8,
+        y: 0.2,
+        directInteraction: false,
+      })).toBe(true);
+
+      if (source === "hidden") {
+        harness.page.hidden = false;
+        harness.page.dispatchEvent(new Event("visibilitychange"));
+        await harness.runtime.setSnapshot(rawSnapshot("2"));
+      } else if (source === "paused") {
+        harness.runtime.setPaused(false);
+        await harness.runtime.setSnapshot(rawSnapshot("2"));
+      } else {
+        await harness.runtime.setSnapshot(rawSnapshot("3"));
+      }
+
+      const afterSuspension = harness.director.pointers.slice(
+        callsBeforeSuspension,
+      );
+      expect(afterSuspension.length).toBeGreaterThan(0);
+      expect(afterSuspension.every((pointer) => pointer === null)).toBe(true);
+    }
+  });
+
+  it("discards pointer observations from explicit stops before hydration", async () => {
+    const hidden = createHarness({ pageInitiallyHidden: true });
+    expect(hidden.runtime.setPointer({
+      x: 0.2,
+      y: 0.8,
+      directInteraction: true,
+    })).toBe(true);
+    hidden.page.hidden = false;
+    hidden.page.dispatchEvent(new Event("visibilitychange"));
+    await hidden.runtime.setSnapshot(rawSnapshot("1"));
+    expect(hidden.director.pointers.every((pointer) => pointer === null)).toBe(true);
+
+    const loading = createHarness({ deferInitialization: true });
+    const suspended = loading.runtime.setSnapshot(rawSnapshot("1", {
+      renderPolicy: "suspended",
+    }));
+    expect(loading.runtime.setPointer({
+      x: 0.8,
+      y: 0.2,
+      directInteraction: false,
+    })).toBe(true);
+    loading.resolveInitialization();
+    await suspended;
+    await loading.runtime.setSnapshot(rawSnapshot("2"));
+    expect(loading.director.pointers.every((pointer) => pointer === null)).toBe(true);
+  });
+
   it("acknowledges one same-sequence event retry after recovery without redispatch", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("7"));
@@ -485,6 +558,74 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.ambient.reset).toHaveBeenCalledTimes(2);
   });
 
+  it("starts continuity suspended when the page is initially hidden", async () => {
+    const harness = createHarness({ pageInitiallyHidden: true });
+    expect(harness.director.suspend).toHaveBeenCalledOnce();
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+    expect(harness.director.resume).not.toHaveBeenCalled();
+
+    harness.page.hidden = false;
+    harness.page.dispatchEvent(new Event("visibilitychange"));
+    expect(harness.director.resume).toHaveBeenCalledOnce();
+  });
+
+  it("suspends and resumes continuity for every adaptive-loop stop source", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(1);
+
+    harness.page.hidden = true;
+    harness.page.dispatchEvent(new Event("visibilitychange"));
+    expect(harness.director.suspend).toHaveBeenCalledTimes(1);
+    harness.page.hidden = false;
+    harness.page.dispatchEvent(new Event("visibilitychange"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(2);
+
+    harness.runtime.setPaused(true);
+    expect(harness.director.suspend).toHaveBeenCalledTimes(2);
+    harness.runtime.setPaused(false);
+    expect(harness.director.resume).toHaveBeenCalledTimes(3);
+
+    await harness.runtime.setSnapshot(rawSnapshot("2", {
+      renderPolicy: "suspended",
+    }));
+    expect(harness.director.suspend).toHaveBeenCalledTimes(3);
+    await harness.runtime.setSnapshot(rawSnapshot("3"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(4);
+
+    harness.view.canvas.dispatchEvent(new Event("webglcontextlost", {
+      cancelable: true,
+    }));
+    expect(harness.director.suspend).toHaveBeenCalledTimes(4);
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(4);
+    await harness.runtime.setSnapshot(rawSnapshot("3"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(5);
+  });
+
+  it("resumes continuity only after overlapping stop sources all clear", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+    const resumes = harness.director.resume.mock.calls.length;
+
+    harness.page.hidden = true;
+    harness.page.dispatchEvent(new Event("visibilitychange"));
+    harness.runtime.setPaused(true);
+    harness.view.canvas.dispatchEvent(new Event("webglcontextlost", {
+      cancelable: true,
+    }));
+
+    harness.page.hidden = false;
+    harness.page.dispatchEvent(new Event("visibilitychange"));
+    harness.runtime.setPaused(false);
+    expect(harness.director.resume).toHaveBeenCalledTimes(resumes);
+
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(resumes);
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+    expect(harness.director.resume).toHaveBeenCalledTimes(resumes + 1);
+  });
+
   it("resets ambient phases once when a WebGL context is restored", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));
@@ -539,6 +680,7 @@ describe("ProductionCharacterRuntime", () => {
 function createHarness(options: {
   deferInitialization?: boolean;
   frameClock?: { nowMilliseconds(): number };
+  pageInitiallyHidden?: boolean;
   wallClock?: { nowMilliseconds(): bigint };
   runtimeDirector?: RuntimeDirector;
   runtimePlayback?: RuntimePlayback;
@@ -553,6 +695,7 @@ function createHarness(options: {
     setScale: vi.fn(),
   };
   const page = new FakeVisibilitySource();
+  page.hidden = options.pageInitiallyHidden ?? false;
   const native = vi.fn();
   let resolveInitialization: () => void = () => undefined;
   let initialization: Promise<void> = Promise.resolve();
@@ -663,6 +806,8 @@ class FakeDirector implements RuntimeDirector {
   public eventExpiries: number[] = [];
   public pointers: Array<NormalizedPointer | null> = [];
   public dispose = vi.fn();
+  public resume = vi.fn();
+  public suspend = vi.fn();
   public activeReaction = false;
   public acceptEvents = true;
 

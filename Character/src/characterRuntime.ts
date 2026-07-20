@@ -24,6 +24,8 @@ export interface RuntimeDirector {
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
   dispatchEvent(event: CharacterEvent, expiresAtMilliseconds: number): boolean;
   setPointer(pointer: NormalizedPointer | null): void;
+  suspend(): void;
+  resume(): void;
   tick(delta: number, ambient: AmbientFrame): void;
   dispose(): void;
 }
@@ -112,6 +114,8 @@ export class ProductionCharacterRuntime {
   private hydrated = false;
   private replayRevision: bigint | null = null;
   private suppressResumeReset = false;
+  private recoveryAwaitingReplay = false;
+  private paused = false;
   private disposed = false;
 
   public constructor(private readonly options: ProductionCharacterRuntimeOptions) {
@@ -131,11 +135,17 @@ export class ProductionCharacterRuntime {
         if (!this.suppressResumeReset) {
           this.options.playback.resetSpringBones();
         }
+        if (!this.recoveryAwaitingReplay) {
+          this.options.director.resume();
+        }
       },
     });
     options.view.canvas.addEventListener("webglcontextlost", this.contextLost);
     options.view.canvas.addEventListener("webglcontextrestored", this.contextRestored);
     options.page.addEventListener("visibilitychange", this.visibilityChanged);
+    if (options.page.hidden) {
+      options.director.suspend();
+    }
     this.loop.setVisible(!options.page.hidden);
   }
 
@@ -211,6 +221,10 @@ export class ProductionCharacterRuntime {
     });
     this.options.playback.setReducedMotion(snapshot.reducedMotion);
     this.options.view.setScale(snapshot.scale);
+    if (snapshot.renderPolicy === "suspended") {
+      this.clearPointer();
+      this.options.director.suspend();
+    }
     this.loop.setPolicy(snapshot.renderPolicy);
     this.loop.noteActivity();
 
@@ -249,6 +263,12 @@ export class ProductionCharacterRuntime {
       this.pendingRecoveryEvent = null;
     } else {
       this.clearRecoveryEventRetry();
+    }
+    if (this.recoveryAwaitingReplay) {
+      this.recoveryAwaitingReplay = false;
+      if (this.loop.currentFramesPerSecond > 0) {
+        this.options.director.resume();
+      }
     }
     this.hydrated = true;
     this.options.director.setPointer(this.latestPointer);
@@ -293,7 +313,7 @@ export class ProductionCharacterRuntime {
     const expiry = this.expiryForEvent(event);
     if (
       expiry === null ||
-      this.latestSnapshot?.renderPolicy === "suspended"
+      this.continuityIsStopped()
     ) {
       return true;
     }
@@ -318,6 +338,10 @@ export class ProductionCharacterRuntime {
     if (pointer === undefined) {
       return false;
     }
+    if (this.continuityIsStopped()) {
+      this.clearPointer();
+      return true;
+    }
     this.latestPointer = pointer;
     this.options.director.setPointer(pointer);
     this.loop.noteActivity();
@@ -325,6 +349,11 @@ export class ProductionCharacterRuntime {
   }
 
   public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) {
+      this.clearPointer();
+      this.options.director.suspend();
+    }
     this.loop.setPaused(paused);
   }
 
@@ -414,6 +443,8 @@ export class ProductionCharacterRuntime {
     this.pendingRecoveryEvent = this.latestAcceptedEvent;
     this.allowedRecoveryEventRetry = null;
     this.clearPointer();
+    this.recoveryAwaitingReplay = true;
+    this.options.director.suspend();
     this.loop.setContextLost(true);
     this.options.nativeNotify("contextLost");
   };
@@ -432,6 +463,14 @@ export class ProductionCharacterRuntime {
   private clearPointer(): void {
     this.latestPointer = null;
     this.options.director.setPointer(null);
+  }
+
+  private continuityIsStopped(): boolean {
+    return this.latestSnapshot?.renderPolicy === "suspended" ||
+      this.recoveryAwaitingReplay ||
+      this.options.page.hidden ||
+      this.paused ||
+      (this.hydrated && this.loop.currentFramesPerSecond === 0);
   }
 
   private clearRecoveryEventRetry(): void {
@@ -457,6 +496,10 @@ export class ProductionCharacterRuntime {
   }
 
   private readonly visibilityChanged = (): void => {
+    if (this.options.page.hidden) {
+      this.clearPointer();
+      this.options.director.suspend();
+    }
     this.loop.setVisible(!this.options.page.hidden);
   };
 }

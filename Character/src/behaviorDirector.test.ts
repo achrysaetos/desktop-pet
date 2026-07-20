@@ -385,7 +385,7 @@ describe("BehaviorDirector", () => {
     });
 
     harness.director.setPointer(null);
-    harness.director.tick(0.125, { blinkWeight: 0.25, vowelWeight: 0.2 });
+    harness.advance(350);
     expect(harness.procedural.at(-1)?.attention).toEqual({
       category: "neutral",
       target: { x: 0.5, y: 0.5 },
@@ -402,8 +402,8 @@ describe("BehaviorDirector", () => {
     });
     expect(harness.procedural.at(-1)).toEqual({
       attention: {
-        category: "work",
-        target: { x: 0.5, y: 0.45 },
+        category: "pointer",
+        target: { x: 1, y: 0 },
       },
       blinkWeight: 0.25,
       expression: null,

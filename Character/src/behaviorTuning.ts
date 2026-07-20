@@ -7,11 +7,17 @@ export interface DirectorTuning {
   readonly defaultSettleMilliseconds: number;
   readonly completionSettleMilliseconds: number;
   readonly requestProtectedMilliseconds: number;
+  readonly longWorkMilliseconds: number;
+  readonly quietThresholdMinimumMilliseconds: number;
+  readonly quietThresholdMaximumMilliseconds: number;
   readonly requestMaximumAgeMilliseconds: number;
   readonly terminalMaximumAgeMilliseconds: number;
 }
 
 export interface AttentionTuning {
+  readonly pointerHoldMilliseconds: number;
+  readonly pointerExitGraceMilliseconds: number;
+  readonly pointerCooldownMilliseconds: number;
   readonly gazeTimeConstantMilliseconds: number;
 }
 
@@ -35,10 +41,16 @@ export const BehaviorTuning = Object.freeze({
     defaultSettleMilliseconds: 800,
     completionSettleMilliseconds: 1_200,
     requestProtectedMilliseconds: 350,
+    longWorkMilliseconds: 25_000,
+    quietThresholdMinimumMilliseconds: 240_000,
+    quietThresholdMaximumMilliseconds: 360_000,
     requestMaximumAgeMilliseconds: 1_500,
     terminalMaximumAgeMilliseconds: 4_000,
   }) satisfies DirectorTuning,
   attention: Object.freeze({
+    pointerHoldMilliseconds: 800,
+    pointerExitGraceMilliseconds: 350,
+    pointerCooldownMilliseconds: 12_000,
     gazeTimeConstantMilliseconds: 100,
   }) satisfies AttentionTuning,
   physiology: Object.freeze({

@@ -82,6 +82,15 @@ interface ActiveReaction extends QueuedReaction {
   settleUntil: number | null;
 }
 
+interface ActiveAutonomousReaction {
+  cause: "thinking" | "weightShift";
+  generation: number;
+  phase: "notice" | "requesting" | "perform" | "settle";
+  reaction: BehaviorReaction;
+  noticeUntil: number;
+  settleUntil: number | null;
+}
+
 const DEFAULT_CLOCK: BehaviorClock = {
   nowMilliseconds: () => performance.now(),
 };
@@ -90,9 +99,21 @@ export class BehaviorDirector {
   private snapshot: CharacterSnapshot | null = null;
   private highestSequence: bigint | null = null;
   private active: ActiveReaction | null = null;
+  private autonomous: ActiveAutonomousReaction | null = null;
   private pending: QueuedReaction | null = null;
   private generation = 0;
   private pointerTarget: NormalizedTarget | null = null;
+  private pointerInside = false;
+  private pointerAttention: "direct" | "passive" | null = null;
+  private pointerHoldUntil: number | null = null;
+  private pointerExitGraceUntil: number | null = null;
+  private pointerCooldownUntil = Number.NEGATIVE_INFINITY;
+  private workingElapsedMilliseconds = 0;
+  private workingAttempted = false;
+  private restlessness = 0;
+  private quietThresholdMilliseconds: number | null = null;
+  private continuityLastAt: number | null = null;
+  private suspended = false;
   private reportedAttentionCategory: SemanticAttentionCategory | null = null;
   private disposed = false;
 
@@ -104,10 +125,11 @@ export class BehaviorDirector {
     ) => void,
     private readonly clock: BehaviorClock = DEFAULT_CLOCK,
     private readonly tuning: DirectorTuning = BehaviorTuning.director,
+    private readonly random: () => number = Math.random,
   ) {}
 
   public get hasActiveReaction(): boolean {
-    return this.active !== null;
+    return this.active !== null || this.autonomous !== null;
   }
 
   public prepareSnapshot(snapshot: CharacterSnapshot): void {
@@ -123,10 +145,10 @@ export class BehaviorDirector {
     }
     if (
       snapshot.avatar !== this.snapshot.avatar ||
-      snapshot.reducedMotion !== this.snapshot.reducedMotion ||
-      snapshot.renderPolicy === "suspended"
+      snapshot.reducedMotion !== this.snapshot.reducedMotion
     ) {
       this.dropActiveReaction();
+      this.dropAutonomousReaction();
     }
   }
 
@@ -145,9 +167,13 @@ export class BehaviorDirector {
         return false;
       }
     }
+    this.accrueContinuity(this.clock.nowMilliseconds());
     this.prepareSnapshot(snapshot);
 
     this.applySnapshot(snapshot, false);
+    if (snapshot.renderPolicy === "suspended") {
+      this.suspend();
+    }
     return true;
   }
 
@@ -187,6 +213,10 @@ export class BehaviorDirector {
     if (!this.reactionIsEligible(queued)) {
       return false;
     }
+    this.accrueContinuity(this.clock.nowMilliseconds());
+    if (this.autonomous !== null) {
+      this.dropAutonomousReaction();
+    }
     if (this.active === null) {
       return this.startReaction(queued);
     }
@@ -206,29 +236,66 @@ export class BehaviorDirector {
   }
 
   public setPointer(pointer: NormalizedPointer | null): void {
-    if (!this.disposed) {
-      this.pointerTarget = pointer === null
-        ? null
-        : { x: pointer.x, y: pointer.y };
+    if (this.disposed || this.suspended) {
+      return;
     }
-  }
-
-  public tick(_delta: number, ambient: AmbientFrame): void {
-    if (this.disposed) {
+    const now = this.clock.nowMilliseconds();
+    this.accrueContinuity(now);
+    if (pointer === null) {
+      this.pointerInside = false;
+      if (this.pointerAttention !== null && this.pointerExitGraceUntil === null) {
+        this.pointerExitGraceUntil = Math.min(
+          this.pointerHoldUntil ?? Number.POSITIVE_INFINITY,
+          now + BehaviorTuning.attention.pointerExitGraceMilliseconds,
+        );
+      }
       return;
     }
 
-    this.advanceActiveReaction();
+    const entry = !this.pointerInside;
+    this.pointerInside = true;
+    this.pointerTarget = { x: pointer.x, y: pointer.y };
+    if (this.pointerAttention !== null) {
+      this.pointerExitGraceUntil = null;
+    }
+    if (pointer.directInteraction) {
+      this.acquirePointerAttention("direct", now);
+    } else if (
+      entry &&
+      this.pointerAttention === null &&
+      now >= this.pointerCooldownUntil &&
+      this.active === null
+    ) {
+      this.acquirePointerAttention("passive", now);
+    }
+    this.dropIneligibleAutonomousReaction();
+  }
 
-    const reducedMotion = this.snapshot?.reducedMotion ?? false;
+  public tick(_delta: number, ambient: AmbientFrame): void {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+
+    const now = this.clock.nowMilliseconds();
+    this.accrueContinuity(now);
+    this.advanceActiveReaction();
+    this.advanceAutonomousReaction(now);
+    this.advancePointerAttention(now);
+    this.attemptLongWorkMotion();
+    this.attemptQuietMotion();
+
     let attention: ResolvedAttention = this.snapshot === null
       ? cloneAttention(NEUTRAL_ATTENTION)
       : persistentBehavior(this.snapshot).attention;
-    if (this.active !== null) {
+    if (this.pointerAttention === "direct" && this.pointerTarget !== null) {
+      attention = {
+        category: "pointer",
+        target: { ...this.pointerTarget },
+      };
+    } else if (this.active !== null) {
       attention = cloneAttention(this.active.attention);
     } else if (
-      attention.category === "neutral" &&
-      !reducedMotion &&
+      this.pointerAttention === "passive" &&
       this.pointerTarget !== null
     ) {
       attention = {
@@ -246,6 +313,27 @@ export class BehaviorDirector {
     });
   }
 
+  public suspend(): void {
+    if (this.disposed || this.suspended) {
+      return;
+    }
+    this.accrueContinuity(this.clock.nowMilliseconds());
+    this.suspended = true;
+    this.continuityLastAt = null;
+    this.pending = null;
+    this.dropActiveReaction();
+    this.dropAutonomousReaction();
+    this.clearPointerAttention();
+  }
+
+  public resume(): void {
+    if (this.disposed || !this.suspended) {
+      return;
+    }
+    this.suspended = false;
+    this.continuityLastAt = this.clock.nowMilliseconds();
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;
@@ -255,20 +343,29 @@ export class BehaviorDirector {
     if (this.active !== null) {
       this.dropActiveReaction();
     }
+    if (this.autonomous !== null) {
+      this.dropAutonomousReaction();
+    }
   }
 
   private applySnapshot(
     snapshot: CharacterSnapshot,
     forcePersistent: boolean,
   ): void {
+    const now = this.clock.nowMilliseconds();
+    this.accrueContinuity(now);
     const previous = this.snapshot;
     const persistent = persistentBehavior(snapshot);
     const behaviorChanged = forcePersistent || previous === null ||
       !samePersistentBehavior(persistentBehavior(previous), persistent);
     if (forcePersistent) {
       this.dropActiveReaction(false);
+      this.dropAutonomousReaction();
     }
     this.snapshot = snapshot;
+    this.updateWorkingInterval(previous, snapshot);
+    this.dropIneligibleAutonomousReaction();
+    this.continuityLastAt = this.suspended ? null : now;
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
     }
@@ -280,9 +377,14 @@ export class BehaviorDirector {
 
   private resetEpochState(): void {
     this.dropActiveReaction();
+    this.dropAutonomousReaction();
     this.snapshot = null;
     this.highestSequence = null;
-    this.pointerTarget = null;
+    this.clearPointerAttention();
+    this.resetWorkingInterval();
+    this.continuityLastAt = this.suspended
+      ? null
+      : this.clock.nowMilliseconds();
     this.reportedAttentionCategory = null;
   }
 
@@ -299,12 +401,34 @@ export class BehaviorDirector {
     this.sink.cancelReaction(this.generation);
   }
 
-  private startReaction(queued: QueuedReaction): boolean {
+  private dropAutonomousReaction(): void {
+    const autonomous = this.autonomous;
+    if (autonomous === null) {
+      return;
+    }
+    if (
+      autonomous.cause === "weightShift" &&
+      autonomous.phase === "requesting"
+    ) {
+      this.restlessness = 0.75;
+    }
+    this.generation += 1;
+    this.autonomous = null;
+    this.sink.cancelReaction(this.generation);
+  }
+
+  private startReaction(
+    queued: QueuedReaction,
+    startAtMilliseconds = this.clock.nowMilliseconds(),
+    accrueBeforeStart = true,
+  ): boolean {
     const snapshot = this.snapshot;
     if (snapshot === null || !this.reactionIsEligible(queued)) {
       return false;
     }
-    const now = this.clock.nowMilliseconds();
+    if (accrueBeforeStart) {
+      this.accrueContinuity(startAtMilliseconds);
+    }
 
     const generation = ++this.generation;
     const reaction = reactionForEvent(queued.event);
@@ -315,7 +439,7 @@ export class BehaviorDirector {
       phase: "notice",
       reaction,
       attention,
-      noticeUntil: now + this.tuning.noticeMilliseconds,
+      noticeUntil: startAtMilliseconds + this.tuning.noticeMilliseconds,
       protectedUntil: null,
       settleUntil: null,
     };
@@ -396,14 +520,17 @@ export class BehaviorDirector {
     if (this.disposed || active === null || active.generation !== generation) {
       return;
     }
+    const now = this.clock.nowMilliseconds();
+    this.accrueContinuity(now);
     switch (phase) {
       case "started":
         if (active.phase !== "requesting") {
           return;
         }
         active.phase = "perform";
+        this.noteDeliberateMotionStarted(false);
         active.protectedUntil = active.event.kind === "requestArrived"
-          ? this.clock.nowMilliseconds() + this.tuning.requestProtectedMilliseconds
+          ? now + this.tuning.requestProtectedMilliseconds
           : null;
         break;
       case "finished":
@@ -444,6 +571,12 @@ export class BehaviorDirector {
   }
 
   private finishReaction(generation: number): void {
+    const now = this.clock.nowMilliseconds();
+    this.accrueContinuity(now);
+    this.finishReactionAt(generation, now);
+  }
+
+  private finishReactionAt(generation: number, finishedAt: number): void {
     const active = this.active;
     if (active === null || active.generation !== generation) {
       return;
@@ -452,16 +585,23 @@ export class BehaviorDirector {
     this.active = null;
     this.onReactionCompleted?.(completedSequence);
     this.reportPersistentAttention();
-    this.startPendingIfIdle();
+    this.startPendingIfIdle(finishedAt, false);
   }
 
-  private startPendingIfIdle(): void {
-    if (this.active !== null || this.pending === null) {
+  private startPendingIfIdle(
+    startAtMilliseconds = this.clock.nowMilliseconds(),
+    accrueBeforeStart = true,
+  ): void {
+    if (
+      this.active !== null ||
+      this.autonomous !== null ||
+      this.pending === null
+    ) {
       return;
     }
     const pending = this.pending;
     this.pending = null;
-    if (!this.startReaction(pending)) {
+    if (!this.startReaction(pending, startAtMilliseconds, accrueBeforeStart)) {
       this.reportPersistentAttention();
     }
   }
@@ -494,6 +634,389 @@ export class BehaviorDirector {
     this.sink.cancelReaction(this.generation);
   }
 
+  private acquirePointerAttention(
+    kind: "direct" | "passive",
+    now: number,
+  ): void {
+    this.pointerAttention = kind;
+    this.pointerHoldUntil = now + BehaviorTuning.attention.pointerHoldMilliseconds;
+    this.pointerExitGraceUntil = null;
+  }
+
+  private advancePointerAttention(now: number): void {
+    const releaseAt = this.pointerReleaseAt();
+    if (releaseAt !== null && now >= releaseAt) {
+      this.releasePointerAttention(releaseAt);
+    }
+  }
+
+  private pointerReleaseAt(): number | null {
+    if (this.pointerAttention === null || this.pointerHoldUntil === null) {
+      return null;
+    }
+    return this.pointerInside || this.pointerExitGraceUntil === null
+      ? this.pointerHoldUntil
+      : Math.min(this.pointerHoldUntil, this.pointerExitGraceUntil);
+  }
+
+  private releasePointerAttention(releaseAt: number): void {
+    this.pointerAttention = null;
+    this.pointerHoldUntil = null;
+    this.pointerExitGraceUntil = null;
+    this.pointerCooldownUntil = releaseAt +
+      BehaviorTuning.attention.pointerCooldownMilliseconds;
+    if (!this.pointerInside) {
+      this.pointerTarget = null;
+    }
+  }
+
+  private clearPointerAttention(): void {
+    this.pointerTarget = null;
+    this.pointerInside = false;
+    this.pointerAttention = null;
+    this.pointerHoldUntil = null;
+    this.pointerExitGraceUntil = null;
+    this.pointerCooldownUntil = Number.NEGATIVE_INFINITY;
+  }
+
+  private updateWorkingInterval(
+    previous: CharacterSnapshot | null,
+    snapshot: CharacterSnapshot,
+  ): void {
+    const wasWorking = previous !== null && isContinuousWork(previous);
+    const isWorking = isContinuousWork(snapshot);
+    if (wasWorking && !isWorking && this.autonomous?.cause === "thinking") {
+      this.dropAutonomousReaction();
+    }
+    if (!isWorking || !wasWorking) {
+      this.resetWorkingInterval();
+    }
+  }
+
+  private resetWorkingInterval(): void {
+    this.workingElapsedMilliseconds = 0;
+    this.workingAttempted = false;
+  }
+
+  private accrueContinuity(now: number): void {
+    if (this.disposed || this.suspended || !Number.isFinite(now)) {
+      this.continuityLastAt = null;
+      return;
+    }
+    const previous = this.continuityLastAt;
+    this.continuityLastAt = now;
+    if (previous === null || now <= previous) {
+      return;
+    }
+    let cursor = previous;
+    this.processContinuityBoundariesAt(cursor);
+    while (cursor < now) {
+      const boundary = this.nextContinuityBoundary(cursor, now);
+      const segmentEnd = boundary ?? now;
+      this.accrueContinuitySegment(segmentEnd - cursor);
+      cursor = segmentEnd;
+      if (boundary === null) {
+        break;
+      }
+      this.processContinuityBoundariesAt(boundary);
+    }
+  }
+
+  private nextContinuityBoundary(cursor: number, now: number): number | null {
+    const candidates = [
+      this.pointerReleaseAt(),
+      this.active?.phase === "settle" ? this.active.settleUntil : null,
+      this.autonomous?.phase === "settle"
+        ? this.autonomous.settleUntil
+        : null,
+    ].filter((candidate): candidate is number =>
+      candidate !== null && candidate > cursor && candidate <= now
+    );
+    return candidates.length === 0 ? null : Math.min(...candidates);
+  }
+
+  private processContinuityBoundariesAt(time: number): void {
+    const pointerReleaseAt = this.pointerReleaseAt();
+    if (pointerReleaseAt !== null && pointerReleaseAt <= time) {
+      this.releasePointerAttention(pointerReleaseAt);
+    }
+    const semantic = this.active;
+    if (
+      semantic?.phase === "settle" &&
+      semantic.settleUntil !== null &&
+      semantic.settleUntil <= time
+    ) {
+      this.finishReactionAt(semantic.generation, semantic.settleUntil);
+    }
+    const autonomous = this.autonomous;
+    if (
+      autonomous?.phase === "settle" &&
+      autonomous.settleUntil !== null &&
+      autonomous.settleUntil <= time
+    ) {
+      this.finishAutonomousReactionAt(
+        autonomous.generation,
+        autonomous.settleUntil,
+      );
+    }
+  }
+
+  private accrueContinuitySegment(elapsed: number): void {
+    if (elapsed <= 0) {
+      return;
+    }
+    if (
+      this.snapshot !== null &&
+      this.snapshot.renderPolicy !== "suspended" &&
+      isContinuousWork(this.snapshot)
+    ) {
+      const before = this.workingElapsedMilliseconds;
+      this.workingElapsedMilliseconds += elapsed;
+      if (
+        !this.workingAttempted &&
+        before < this.tuning.longWorkMilliseconds &&
+        this.workingElapsedMilliseconds >= this.tuning.longWorkMilliseconds &&
+        (
+          this.snapshot.reducedMotion ||
+          this.active !== null ||
+          this.autonomous !== null
+        )
+      ) {
+        this.workingAttempted = true;
+      }
+    }
+    if (!this.isEligibleQuietTime()) {
+      return;
+    }
+    const threshold = this.ensureQuietThreshold();
+    const accumulated = this.restlessness + elapsed / threshold;
+    this.restlessness = accumulated >= 1 - 1e-12
+      ? 1
+      : accumulated;
+  }
+
+  private ensureQuietThreshold(): number {
+    if (this.quietThresholdMilliseconds !== null) {
+      return this.quietThresholdMilliseconds;
+    }
+    const minimum = this.tuning.quietThresholdMinimumMilliseconds;
+    const maximum = this.tuning.quietThresholdMaximumMilliseconds;
+    const sample = this.random();
+    const unit = Number.isFinite(sample)
+      ? Math.min(1, Math.max(0, sample))
+      : 0.5;
+    this.quietThresholdMilliseconds = minimum + (maximum - minimum) * unit;
+    return this.quietThresholdMilliseconds;
+  }
+
+  private isEligibleQuietTime(): boolean {
+    return !this.suspended &&
+      this.snapshot?.mode === "ready" &&
+      this.snapshot.renderPolicy !== "suspended" &&
+      this.snapshot.isStreaming === false &&
+      this.snapshot.hasActiveTool === false &&
+      this.snapshot.reducedMotion === false &&
+      this.active === null &&
+      this.autonomous === null &&
+      this.pointerAttention === null;
+  }
+
+  private attemptLongWorkMotion(): void {
+    if (
+      this.workingAttempted ||
+      this.snapshot === null ||
+      !isContinuousWork(this.snapshot) ||
+      this.workingElapsedMilliseconds < this.tuning.longWorkMilliseconds
+    ) {
+      return;
+    }
+    this.workingAttempted = true;
+    if (
+      this.snapshot.reducedMotion ||
+      this.active !== null ||
+      this.autonomous !== null
+    ) {
+      return;
+    }
+    this.startAutonomousReaction("thinking");
+  }
+
+  private attemptQuietMotion(): void {
+    if (this.restlessness < 1 || !this.isEligibleQuietTime()) {
+      return;
+    }
+    this.startAutonomousReaction("weightShift");
+  }
+
+  private startAutonomousReaction(
+    cause: ActiveAutonomousReaction["cause"],
+  ): void {
+    if (
+      this.suspended ||
+      this.snapshot?.reducedMotion !== false ||
+      this.active !== null ||
+      this.autonomous !== null
+    ) {
+      return;
+    }
+    const now = this.clock.nowMilliseconds();
+    const generation = ++this.generation;
+    this.autonomous = {
+      cause,
+      generation,
+      phase: "notice",
+      reaction: {
+        motion: cause === "thinking" ? "thinking" : "weight_shift",
+        restrained: true,
+      },
+      noticeUntil: now + this.tuning.noticeMilliseconds,
+      settleUntil: null,
+    };
+  }
+
+  private autonomousReactionIsEligible(
+    autonomous: ActiveAutonomousReaction,
+  ): boolean {
+    return this.autonomousNativeFactsAreEligible(autonomous) &&
+      (
+        autonomous.cause === "thinking" ||
+        this.pointerAttention === null
+      );
+  }
+
+  private autonomousNativeFactsAreEligible(
+    autonomous: ActiveAutonomousReaction,
+  ): boolean {
+    const snapshot = this.snapshot;
+    if (
+      this.suspended ||
+      snapshot === null ||
+      snapshot.renderPolicy === "suspended" ||
+      snapshot.reducedMotion ||
+      this.active !== null
+    ) {
+      return false;
+    }
+    if (autonomous.cause === "thinking") {
+      return isContinuousWork(snapshot);
+    }
+    return snapshot.mode === "ready" &&
+      !snapshot.isStreaming &&
+      !snapshot.hasActiveTool;
+  }
+
+  private dropIneligibleAutonomousReaction(): void {
+    const autonomous = this.autonomous;
+    if (autonomous === null) {
+      return;
+    }
+    const pointerBlocksPreStartWeight = autonomous.cause === "weightShift" &&
+      (autonomous.phase === "notice" || autonomous.phase === "requesting") &&
+      this.pointerAttention !== null;
+    if (
+      !this.autonomousNativeFactsAreEligible(autonomous) ||
+      pointerBlocksPreStartWeight
+    ) {
+      this.dropAutonomousReaction();
+    }
+  }
+
+  private advanceAutonomousReaction(now: number): void {
+    const autonomous = this.autonomous;
+    if (autonomous === null) {
+      return;
+    }
+    if (autonomous.phase === "notice" && now >= autonomous.noticeUntil) {
+      if (!this.autonomousReactionIsEligible(autonomous)) {
+        this.dropAutonomousReaction();
+        return;
+      }
+      autonomous.phase = "requesting";
+      this.sink.playReaction(
+        autonomous.reaction,
+        autonomous.generation,
+        (phase) => {
+          this.handleAutonomousLifecycle(autonomous.generation, phase);
+        },
+      );
+      return;
+    }
+    if (
+      autonomous.phase === "settle" &&
+      autonomous.settleUntil !== null &&
+      now >= autonomous.settleUntil
+    ) {
+      this.finishAutonomousReactionAt(
+        autonomous.generation,
+        autonomous.settleUntil,
+      );
+    }
+  }
+
+  private finishAutonomousReactionAt(
+    generation: number,
+    finishedAt: number,
+  ): void {
+    if (this.autonomous?.generation !== generation) {
+      return;
+    }
+    this.autonomous = null;
+    this.startPendingIfIdle(finishedAt, false);
+  }
+
+  private handleAutonomousLifecycle(
+    generation: number,
+    phase: ReactionLifecyclePhase,
+  ): void {
+    const autonomous = this.autonomous;
+    if (
+      this.disposed ||
+      autonomous === null ||
+      autonomous.generation !== generation
+    ) {
+      return;
+    }
+    const now = this.clock.nowMilliseconds();
+    this.accrueContinuity(now);
+    if (phase === "started") {
+      if (autonomous.phase !== "requesting") {
+        return;
+      }
+      autonomous.phase = "perform";
+      this.noteDeliberateMotionStarted(autonomous.cause === "weightShift");
+      return;
+    }
+    if (phase === "finished") {
+      if (autonomous.phase !== "perform") {
+        return;
+      }
+      autonomous.phase = "settle";
+      autonomous.settleUntil = now + this.tuning.defaultSettleMilliseconds;
+      return;
+    }
+    if (autonomous.phase === "requesting") {
+      if (autonomous.cause === "weightShift") {
+        this.restlessness = 0.75;
+      }
+      this.autonomous = null;
+      this.continuityLastAt = now;
+      this.startPendingIfIdle();
+    } else if (autonomous.phase === "perform") {
+      autonomous.phase = "settle";
+      autonomous.settleUntil = now + this.tuning.defaultSettleMilliseconds;
+    }
+  }
+
+  private noteDeliberateMotionStarted(weightShift: boolean): void {
+    if (weightShift) {
+      this.restlessness = 0;
+      this.quietThresholdMilliseconds = null;
+      this.ensureQuietThreshold();
+      return;
+    }
+    this.restlessness = Math.max(0, this.restlessness - 0.6);
+  }
+
   private reportPersistentAttention(): void {
     if (this.snapshot !== null) {
       this.reportAttentionCategory(
@@ -503,7 +1026,8 @@ export class BehaviorDirector {
   }
 
   private reactionIsEligible(queued: QueuedReaction): boolean {
-    return this.snapshot !== null &&
+    return !this.suspended &&
+      this.snapshot !== null &&
       queued.expiresAtMilliseconds >= this.clock.nowMilliseconds() &&
       eventCompatibleWithSnapshot(queued.event, this.snapshot);
   }
@@ -528,6 +1052,10 @@ function samePersistentBehavior(
     sameTarget(before.attention.target, after.attention.target) &&
     before.placeholder === after.placeholder &&
     before.speaking === after.speaking;
+}
+
+function isContinuousWork(snapshot: CharacterSnapshot): boolean {
+  return snapshot.mode === "working" && !snapshot.isStreaming;
 }
 
 function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
