@@ -121,6 +121,7 @@ final class CharacterWebViewHostTests: XCTestCase {
         source.isPageWorld = true
         source.hasCurrentRuntime = false
         XCTAssertFalse(source.isTrusted(for: .contextLost))
+        XCTAssertFalse(source.isTrusted(for: .contextRestored))
         XCTAssertTrue(source.isTrusted(for: .ready(runtimeID: "runtime")))
         XCTAssertTrue(
             source.isTrusted(for: .loadFailed(category: .asset, diagnostic: "missing"))

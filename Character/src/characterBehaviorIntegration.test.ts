@@ -19,13 +19,13 @@ import {
 } from "./vrmBehaviorApplicator";
 
 describe("character behavior integration", () => {
-  it("cancels a fading one-shot before starting the latest reaction generation", async () => {
+  it("cancels a context-invalidated one-shot before starting current semantic work", async () => {
     const vrm = {
       scene: new Group(),
       update: vi.fn(),
     } as unknown as VRM;
     const durations = new Map<MotionId, number>([
-      ["nod", 0.6],
+      ["hand_raising", 0.6],
       ["head_shake", 0.5],
     ]);
     const transitionStarts: MotionId[] = [];
@@ -55,59 +55,33 @@ describe("character behavior integration", () => {
 
     const motionPort: BehaviorMotionPort = {
       cancelReaction: () => controller.cancelOneShot(),
-      playReaction: (id, _generation, completion) => {
-        controller.requestMotion(id, {
-          started: () => undefined,
-          completed: completion,
-          cancelled: () => undefined,
-        });
-      },
-      requestMotion: (id) => controller.requestMotion(id),
+      playReaction: (id, lifecycle) => controller.requestMotion(id, lifecycle),
     };
-    const completed: bigint[] = [];
     const director = new BehaviorDirector(
       new VrmBehaviorApplicator(motionPort),
-      (sequence) => completed.push(sequence),
+      {
+        clock: { nowMilliseconds: () => 0 },
+        random: () => 0,
+      },
     );
     director.setSnapshot(snapshot(1n));
     director.dispatchEvent(event(1n, "requestArrived"));
     controller.update(0.1);
 
     director.setSnapshot(snapshot(2n, {
-      isStreaming: true,
-      mode: "working",
+      contextEpoch: 2n,
     }));
-    director.dispatchEvent(event(2n, "requestArrived"));
-    director.dispatchEvent(event(3n, "turnFailed"));
-    expect(transitionStarts).toEqual(["nod", "standing_idle"]);
-
-    controller.update(0.15);
-    controller.update(0.36);
-
-    expect(completed).toEqual([]);
-    expect(controller.snapshot.motion).toBe("nod");
-    expect(director.hasActiveReaction).toBe(true);
-    expect(transitionStarts).toEqual(["nod", "standing_idle", "nod"]);
-
-    controller.update(0.25);
-    controller.update(0.25);
-    controller.update(0.3);
-
-    expect(completed).toEqual([2n]);
-    expect(controller.snapshot.motion).toBe("standing_idle");
-    expect(director.hasActiveReaction).toBe(true);
+    director.dispatchEvent(event(2n, "turnFailed", 2n));
+    expect(transitionStarts).toEqual(["hand_raising", "standing_idle"]);
 
     controller.update(0.25);
     expect(controller.snapshot.motion).toBe("head_shake");
     controller.update(0.25);
     controller.update(0.3);
 
-    expect(completed).toEqual([2n, 3n]);
     expect(director.hasActiveReaction).toBe(false);
     expect(transitionStarts).toEqual([
-      "nod",
-      "standing_idle",
-      "nod",
+      "hand_raising",
       "standing_idle",
       "head_shake",
       "standing_idle",
@@ -138,11 +112,12 @@ function snapshot(
 function event(
   sequence: bigint,
   kind: "requestArrived" | "turnFailed",
+  contextEpoch = 1n,
 ): CharacterEvent {
   return {
     protocolVersion: 3,
     sequence,
-    contextEpoch: 1n,
+    contextEpoch,
     kind,
   };
 }

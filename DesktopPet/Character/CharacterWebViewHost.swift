@@ -63,7 +63,7 @@ struct CharacterCallbackSource: Equatable, Sendable {
         switch message {
         case .ready, .loadFailed:
             isBootstrapMessage = true
-        case .contextLost, .contextRestored, .reactionCompleted:
+        case .contextLost, .contextRestored:
             isBootstrapMessage = false
         }
         return webViewMatches
@@ -550,8 +550,6 @@ final class CharacterWebViewHost: NSObject {
             queue.rendererBecameReady()
             delegate?.characterWebViewHost(self, didReceive: rendererMessage)
             perform(actions)
-        case .reactionCompleted:
-            delegate?.characterWebViewHost(self, didReceive: rendererMessage)
         }
     }
 

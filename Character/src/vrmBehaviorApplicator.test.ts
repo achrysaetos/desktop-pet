@@ -8,13 +8,8 @@ import {
 } from "./vrmBehaviorApplicator";
 
 describe("VrmBehaviorApplicator", () => {
-  it("falls talking back to standing idle and applies procedural expressions and gaze", () => {
-    const requestMotion = vi.fn();
-    const port: BehaviorMotionPort = {
-      cancelReaction: vi.fn(),
-      playReaction: vi.fn(),
-      requestMotion,
-    };
+  it("stores persistent face and gaze state without requesting body motion", () => {
+    const port = motionPort();
     const expressionManager = {
       resetValues: vi.fn(),
       setValue: vi.fn(),
@@ -28,11 +23,9 @@ describe("VrmBehaviorApplicator", () => {
     const applicator = new VrmBehaviorApplicator(port);
 
     applicator.applyPersistent({
-      motion: "talking",
       expression: "sad",
       expressionWeight: 0.35,
-      gaze: "panel",
-      placeholder: false,
+      gaze: "user",
       speaking: true,
     });
     applicator.applyProcedural({
@@ -43,7 +36,8 @@ describe("VrmBehaviorApplicator", () => {
     });
     applicator.applyTo(vrm);
 
-    expect(requestMotion).toHaveBeenCalledWith("standing_idle");
+    expect(port.playReaction).not.toHaveBeenCalled();
+    expect(port.cancelReaction).not.toHaveBeenCalled();
     expect(expressionManager.resetValues).toHaveBeenCalledOnce();
     expect(expressionManager.setValue).toHaveBeenCalledWith("sad", 0.35);
     expect(expressionManager.setValue).toHaveBeenCalledWith("blink", 0.5);
@@ -52,45 +46,35 @@ describe("VrmBehaviorApplicator", () => {
     expect(lookAt.lookAt).toHaveBeenCalledWith(expect.any(Vector3));
   });
 
-  it("bridges reactions without installing scene proxies", () => {
-    const port: BehaviorMotionPort = {
-      cancelReaction: vi.fn(),
-      playReaction: vi.fn(),
-      requestMotion: vi.fn(),
-    };
+  it("forwards the actual reaction lifecycle and acceptance result", () => {
+    const port = motionPort();
+    vi.mocked(port.playReaction).mockReturnValue(false);
     const applicator = new VrmBehaviorApplicator(port);
-    const completion = vi.fn();
+    const lifecycle = {
+      started: vi.fn(),
+      completed: vi.fn(),
+      cancelled: vi.fn(),
+    };
 
-    applicator.playReaction(
-      { motion: "arms_dance", restrained: false },
-      7,
-      completion,
-    );
-    applicator.cancelReaction(8);
+    expect(applicator.playReaction({ motion: "fist_pump" }, lifecycle)).toBe(false);
+    applicator.cancelReaction();
 
-    expect(port.playReaction).toHaveBeenCalledWith("arms_dance", 7, completion);
-    expect(port.cancelReaction).toHaveBeenCalledWith(8);
+    expect(port.playReaction).toHaveBeenCalledWith("fist_pump", lifecycle);
+    expect(port.cancelReaction).toHaveBeenCalledWith();
   });
 
-  it("lets semantic panel gaze override pointer and unattended ambient gaze", () => {
-    const port: BehaviorMotionPort = {
-      cancelReaction: vi.fn(),
-      playReaction: vi.fn(),
-      requestMotion: vi.fn(),
-    };
+  it("uses centered user gaze instead of pointer or unattended gaze", () => {
     const lookAt = { autoUpdate: true, lookAt: vi.fn() };
     const vrm = {
       scene: new Group(),
       lookAt,
     } as unknown as VRM;
-    const applicator = new VrmBehaviorApplicator(port);
+    const applicator = new VrmBehaviorApplicator(motionPort());
 
     applicator.applyPersistent({
-      motion: "standing_idle",
       expression: "surprised",
       expressionWeight: 1,
-      gaze: "panel",
-      placeholder: false,
+      gaze: "user",
       speaking: false,
     });
     applicator.applyProcedural({
@@ -103,28 +87,21 @@ describe("VrmBehaviorApplicator", () => {
 
     const target = lookAt.lookAt.mock.calls[0]?.[0] as Vector3;
     expect(target.x).toBeCloseTo(0);
-    expect(target.y).toBeCloseTo(1.55);
+    expect(target.y).toBeCloseTo(1.625);
   });
 
   it("uses deterministic searching gaze while connecting", () => {
-    const port: BehaviorMotionPort = {
-      cancelReaction: vi.fn(),
-      playReaction: vi.fn(),
-      requestMotion: vi.fn(),
-    };
     const lookAt = { autoUpdate: true, lookAt: vi.fn() };
     const vrm = {
       scene: new Group(),
       lookAt,
     } as unknown as VRM;
-    const applicator = new VrmBehaviorApplicator(port);
+    const applicator = new VrmBehaviorApplicator(motionPort());
 
     applicator.applyPersistent({
-      motion: "standing_idle",
       expression: "searching",
       expressionWeight: 1,
       gaze: "searching",
-      placeholder: false,
       speaking: false,
     });
     applicator.applyProcedural({
@@ -140,3 +117,10 @@ describe("VrmBehaviorApplicator", () => {
     expect(target.y).toBeCloseTo(1.52);
   });
 });
+
+function motionPort(): BehaviorMotionPort {
+  return {
+    cancelReaction: vi.fn(),
+    playReaction: vi.fn(() => true),
+  };
+}

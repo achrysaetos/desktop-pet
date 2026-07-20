@@ -57,8 +57,7 @@ export type NativeCallback =
   | "ready"
   | "loadFailed"
   | "contextLost"
-  | "contextRestored"
-  | "reactionCompleted";
+  | "contextRestored";
 
 export type NativeNotifier = (callback: NativeCallback, detail?: string) => void;
 
@@ -219,7 +218,6 @@ export class ProductionCharacterRuntime {
     if (
       event === null ||
       this.latestSnapshot === null ||
-      event.contextEpoch !== this.latestSnapshot.contextEpoch ||
       (this.highestSequence !== null && event.sequence <= this.highestSequence)
     ) {
       return false;

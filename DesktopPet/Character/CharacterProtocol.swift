@@ -293,7 +293,6 @@ enum CharacterRendererMessage: Equatable, Sendable {
     case loadFailed(category: CharacterLoadFailureCategory, diagnostic: String)
     case contextLost
     case contextRestored
-    case reactionCompleted(sequence: UInt64)
 }
 
 enum CharacterRendererMessageValidationError: Error, Equatable, Sendable {
@@ -338,14 +337,6 @@ enum CharacterRendererMessageValidator {
         case "contextRestored":
             guard hasExactKeys(object, ["kind"]) else { return .failure(.invalid) }
             return .success(.contextRestored)
-
-        case "reactionCompleted":
-            guard
-                hasExactKeys(object, ["kind", "sequence"]),
-                let rawSequence = object["sequence"] as? String,
-                let sequence = CanonicalUInt64.parse(rawSequence)
-            else { return .failure(.invalid) }
-            return .success(.reactionCompleted(sequence: sequence))
 
         default:
             return .failure(.invalid)

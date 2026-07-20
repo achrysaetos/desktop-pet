@@ -144,7 +144,7 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.setPointer({ x: Number.NaN, y: 0.5 })).toBe(false);
   });
 
-  it("retains same-epoch events across revisions and rejects cross-epoch events", async () => {
+  it("retains same-epoch events and lets the director consume cross-epoch events", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1", { contextEpoch: "7" }));
 
@@ -153,9 +153,16 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnCompleted", "7"))).toBe(true);
 
     await harness.runtime.setSnapshot(rawSnapshot("3", { contextEpoch: "8" }));
-    expect(harness.runtime.dispatchEvent(rawEvent("3", "turnFailed", "7"))).toBe(false);
-    expect(harness.runtime.dispatchEvent(rawEvent("4", "turnFailed", "8"))).toBe(true);
-    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([1n, 2n, 4n]);
+    expect(harness.runtime.dispatchEvent(rawEvent("3", "turnFailed", "7"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("4", "turnFailed", "9"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("5", "turnFailed", "8"))).toBe(true);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([
+      1n,
+      2n,
+      3n,
+      4n,
+      5n,
+    ]);
   });
 
   it("stops on context loss and permits exactly one same-revision replay after restore", async () => {
@@ -195,19 +202,22 @@ describe("ProductionCharacterRuntime", () => {
   it("cancels a one-shot invalidated by an avatar snapshot so later events can run", async () => {
     const reactions: Array<{
       reaction: BehaviorReaction;
-      completion: () => void;
+      lifecycle: Parameters<BehaviorSink["playReaction"]>[1];
     }> = [];
-    const completed: bigint[] = [];
     const cancelReaction = vi.fn();
     const sink: BehaviorSink = {
       applyPersistent: vi.fn(),
       applyProcedural: vi.fn(),
       cancelReaction,
-      playReaction: (reaction, _generation, completion) => {
-        reactions.push({ reaction, completion });
+      playReaction: (reaction, lifecycle) => {
+        reactions.push({ reaction, lifecycle });
+        return true;
       },
     };
-    const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
+    const director = new BehaviorDirector(sink, {
+      clock: { nowMilliseconds: () => 0 },
+      random: () => 0,
+    });
     const harness = createHarness({ runtimeDirector: director });
     await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
     expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
@@ -215,12 +225,15 @@ describe("ProductionCharacterRuntime", () => {
     await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
     expect(cancelReaction).toHaveBeenCalledOnce();
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
-    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual(["nod", "head_shake"]);
+    expect(reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "hand_raising",
+      "head_shake",
+    ]);
 
-    reactions[0]?.completion();
-    expect(completed).toEqual([]);
-    reactions[1]?.completion();
-    expect(completed).toEqual([2n]);
+    reactions[0]?.lifecycle.completed();
+    expect(director.hasActiveReaction).toBe(true);
+    reactions[1]?.lifecycle.completed();
+    expect(director.hasActiveReaction).toBe(false);
   });
 
   it("pauses while the page is hidden and resets spring bones on resume", async () => {

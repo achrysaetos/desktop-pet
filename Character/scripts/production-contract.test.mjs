@@ -39,7 +39,7 @@ describe("production character build contract", () => {
     expect(source).toContain('kind: "loadFailed"');
     expect(source).toContain('kind: "contextLost"');
     expect(source).toContain('kind: "contextRestored"');
-    expect(source).toContain('kind: "reactionCompleted"');
+    expect(source).not.toContain('kind: "reactionCompleted"');
     expect(source.indexOf("globalThis.desktopPetCharacter =")).toBeLessThan(
       source.lastIndexOf('postNative({ kind: "ready"'),
     );

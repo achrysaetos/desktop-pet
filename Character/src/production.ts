@@ -19,8 +19,7 @@ type NativeEnvelope =
       diagnostic: string;
     }
   | { kind: "contextLost" }
-  | { kind: "contextRestored" }
-  | { kind: "reactionCompleted"; sequence: string };
+  | { kind: "contextRestored" };
 
 declare global {
   var desktopPetCharacter: DesktopPetCharacterApi;
@@ -61,11 +60,6 @@ const nativeNotify: NativeNotifier = (callback, detail) => {
       break;
     case "contextRestored":
       postNative({ kind: "contextRestored" });
-      break;
-    case "reactionCompleted":
-      if (detail !== undefined) {
-        postNative({ kind: "reactionCompleted", sequence: detail });
-      }
       break;
   }
 };

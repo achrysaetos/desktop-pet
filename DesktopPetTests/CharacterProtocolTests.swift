@@ -164,13 +164,6 @@ final class CharacterProtocolTests: XCTestCase {
             .success(.loadFailed(category: .asset, diagnostic: String(repeating: "x", count: 128)))
         )
         XCTAssertEqual(
-            CharacterRendererMessageValidator.validate([
-                "kind": "reactionCompleted",
-                "sequence": "18446744073709551615",
-            ]),
-            .success(.reactionCompleted(sequence: UInt64.max))
-        )
-        XCTAssertEqual(
             CharacterRendererMessageValidator.validate(["kind": "contextLost"]),
             .success(.contextLost)
         )
@@ -186,6 +179,7 @@ final class CharacterProtocolTests: XCTestCase {
             ["kind": "contextLost", "extra": "secret"],
             ["kind": "loadFailed", "category": "rawError", "diagnostic": "x"],
             ["kind": "loadFailed", "category": "asset", "diagnostic": String(repeating: "x", count: 129)],
+            ["kind": "reactionCompleted", "sequence": "18446744073709551615"],
             ["kind": "reactionCompleted", "sequence": "01"],
             ["kind": "reactionCompleted", "sequence": 1],
             ["kind": "unknown"],
