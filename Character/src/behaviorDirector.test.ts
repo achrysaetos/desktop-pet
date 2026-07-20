@@ -202,6 +202,24 @@ describe("BehaviorDirector", () => {
     ]);
   });
 
+  it("resumes Dancing once when preempting semantic playback is rejected", () => {
+    const harness = createHarness({ accepted: [true, false, true] });
+    harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "arms_dance",
+      "hand_raising",
+      "arms_dance",
+    ]);
+    expect(harness.random).toHaveBeenCalledOnce();
+    expect(harness.director.hasActiveReaction).toBe(true);
+    harness.cancel(0);
+    expect(harness.director.hasActiveReaction).toBe(true);
+  });
+
   it("alternates completed manual dances and restarts each session with arms", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));

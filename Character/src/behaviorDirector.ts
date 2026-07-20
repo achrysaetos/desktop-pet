@@ -283,6 +283,9 @@ export class BehaviorDirector {
     );
     if (!accepted && this.active?.generation === generation) {
       this.active = null;
+      if (reactionClass === "semantic") {
+        this.reconcileContinuousDance();
+      }
     }
   }
 
