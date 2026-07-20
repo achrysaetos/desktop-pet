@@ -5,6 +5,7 @@ final class CharacterProtocolTests: XCTestCase {
     func testSnapshotAndEventsEncodeExactCanonicalWireShape() throws {
         let snapshot = CharacterSnapshot(
             revision: UInt64.max,
+            contextEpoch: 7,
             mode: .needsApproval,
             isStreaming: true,
             hasActiveTool: true,
@@ -12,15 +13,14 @@ final class CharacterProtocolTests: XCTestCase {
             renderPolicy: .active,
             avatar: .female,
             scale: .medium,
-            panelSide: .left,
             dancing: true
         )
-        let snapshotObject = try jsonObject(snapshot)
         XCTAssertEqual(
-            snapshotObject,
+            try jsonObject(snapshot),
             [
-                "protocolVersion": 2,
+                "protocolVersion": 3,
                 "revision": "18446744073709551615",
+                "contextEpoch": "7",
                 "mode": "needsApproval",
                 "isStreaming": true,
                 "hasActiveTool": true,
@@ -28,67 +28,33 @@ final class CharacterProtocolTests: XCTestCase {
                 "renderPolicy": "active",
                 "avatar": "female",
                 "scale": "medium",
-                "panelSide": "left",
                 "dancing": true,
             ] as NSDictionary
         )
 
         let values: [(CharacterEvent, NSDictionary)] = [
-            (
-                CharacterEvent(
-                    sequence: 7,
-                    importance: .normal,
-                    kind: .turnCompleted(.celebrationArms)
-                ),
-                [
-                    "protocolVersion": 2,
-                    "sequence": "7",
-                    "importance": "normal",
-                    "kind": "turnCompleted",
-                    "completion": "celebrationArms",
-                ]
-            ),
-            (
-                CharacterEvent(sequence: 8, importance: .normal, kind: .turnInterrupted),
-                [
-                    "protocolVersion": 2,
-                    "sequence": "8",
-                    "importance": "normal",
-                    "kind": "turnInterrupted",
-                ]
-            ),
-            (
-                CharacterEvent(sequence: 9, importance: .critical, kind: .turnFailed),
-                [
-                    "protocolVersion": 2,
-                    "sequence": "9",
-                    "importance": "critical",
-                    "kind": "turnFailed",
-                ]
-            ),
-            (
-                CharacterEvent(sequence: 10, importance: .attention, kind: .requestArrived),
-                [
-                    "protocolVersion": 2,
-                    "sequence": "10",
-                    "importance": "attention",
-                    "kind": "requestArrived",
-                ]
-            ),
-            (
-                CharacterEvent(
-                    sequence: UInt64.max,
-                    importance: .ambient,
-                    kind: .explicitCelebration(.snake)
-                ),
-                [
-                    "protocolVersion": 2,
-                    "sequence": "18446744073709551615",
-                    "importance": "ambient",
-                    "kind": "explicitCelebration",
-                    "dance": "snake",
-                ]
-            ),
+            (.init(sequence: 7, contextEpoch: 7, kind: .turnCompleted), [
+                "protocolVersion": 3, "sequence": "7", "contextEpoch": "7",
+                "kind": "turnCompleted",
+            ]),
+            (.init(sequence: 8, contextEpoch: 7, kind: .turnFailed), [
+                "protocolVersion": 3, "sequence": "8", "contextEpoch": "7",
+                "kind": "turnFailed",
+            ]),
+            (.init(sequence: 9, contextEpoch: 7, kind: .turnInterrupted), [
+                "protocolVersion": 3, "sequence": "9", "contextEpoch": "7",
+                "kind": "turnInterrupted",
+            ]),
+            (.init(sequence: 10, contextEpoch: 7, kind: .requestArrived), [
+                "protocolVersion": 3, "sequence": "10", "contextEpoch": "7",
+                "kind": "requestArrived",
+            ]),
+            (.init(sequence: UInt64.max, contextEpoch: 7, kind: .exceptionalSuccess), [
+                "protocolVersion": 3,
+                "sequence": "18446744073709551615",
+                "contextEpoch": "7",
+                "kind": "exceptionalSuccess",
+            ]),
         ]
         for (event, expected) in values {
             XCTAssertEqual(try jsonObject(event), expected)
@@ -113,42 +79,71 @@ final class CharacterProtocolTests: XCTestCase {
         XCTAssertNil(CharacterPointer(x: 0.5, y: .infinity))
     }
 
-    func testSnapshotDecodingRejectsProtocolV1AndNonExactDancingShapes() throws {
-        let valid: [String: Any] = [
-            "protocolVersion": 2,
-            "revision": "1",
-            "mode": "ready",
-            "isStreaming": false,
-            "hasActiveTool": false,
-            "reducedMotion": false,
-            "renderPolicy": "active",
-            "avatar": "female",
-            "scale": "medium",
-            "panelSide": NSNull(),
-            "dancing": true,
-        ]
+    func testSnapshotDecodingRequiresProtocolV3CanonicalContextEpochAndExactKeys() throws {
+        let valid = validSnapshot()
         XCTAssertNoThrow(try decodeSnapshot(valid))
 
-        var protocolV1 = valid
-        protocolV1["protocolVersion"] = 1
-        var missingDancing = valid
-        missingDancing.removeValue(forKey: "dancing")
-        var invalidDancing = valid
-        invalidDancing["dancing"] = "true"
+        var protocolV2 = valid
+        protocolV2["protocolVersion"] = 2
+        var missingEpoch = valid
+        missingEpoch.removeValue(forKey: "contextEpoch")
+        var noncanonicalEpoch = valid
+        noncanonicalEpoch["contextEpoch"] = "01"
+        var overflowEpoch = valid
+        overflowEpoch["contextEpoch"] = "18446744073709551616"
+        var removedPanelSide = valid
+        removedPanelSide["panelSide"] = "left"
         var extraKey = valid
-        extraKey["dance"] = "arms"
+        extraKey["taskTitle"] = "secret"
 
-        for value in [protocolV1, missingDancing, invalidDancing, extraKey] {
+        for value in [
+            protocolV2, missingEpoch, noncanonicalEpoch, overflowEpoch,
+            removedPanelSide, extraKey,
+        ] {
             XCTAssertThrowsError(try decodeSnapshot(value))
         }
     }
 
-    func testRendererCallbackValidationUsesExactKeysTypesAndBounds() {
+    func testEventDecodingRequiresProtocolV3CanonicalContextEpochAndExactKeys() throws {
+        let valid: [String: Any] = [
+            "protocolVersion": 3,
+            "sequence": "1",
+            "contextEpoch": "7",
+            "kind": "turnCompleted",
+        ]
+        XCTAssertNoThrow(try decodeEvent(valid))
+
+        var protocolV2 = valid
+        protocolV2["protocolVersion"] = 2
+        var missingEpoch = valid
+        missingEpoch.removeValue(forKey: "contextEpoch")
+        var noncanonicalEpoch = valid
+        noncanonicalEpoch["contextEpoch"] = "+1"
+        var overflowEpoch = valid
+        overflowEpoch["contextEpoch"] = "18446744073709551616"
+        var removedImportance = valid
+        removedImportance["importance"] = "normal"
+        var removedCompletion = valid
+        removedCompletion["completion"] = "standard"
+        var removedDance = valid
+        removedDance["dance"] = "arms"
+        var secret = valid
+        secret["prompt"] = "secret"
+
+        for value in [
+            protocolV2, missingEpoch, noncanonicalEpoch, overflowEpoch,
+            removedImportance, removedCompletion, removedDance, secret,
+        ] {
+            XCTAssertThrowsError(try decodeEvent(value))
+        }
+    }
+
+    func testRendererCallbackValidationUsesV3ExactKeysTypesAndBounds() {
         XCTAssertEqual(
             CharacterRendererMessageValidator.validate([
                 "kind": "ready",
                 "runtimeID": "runtime-1",
-                "protocolVersion": 2,
+                "protocolVersion": 3,
             ]),
             .success(.ready(runtimeID: "runtime-1"))
         )
@@ -156,7 +151,7 @@ final class CharacterProtocolTests: XCTestCase {
             CharacterRendererMessageValidator.validate([
                 "kind": "ready",
                 "runtimeID": "runtime-javascript",
-                "protocolVersion": NSNumber(value: 2),
+                "protocolVersion": NSNumber(value: 3),
             ]),
             .success(.ready(runtimeID: "runtime-javascript"))
         )
@@ -185,9 +180,9 @@ final class CharacterProtocolTests: XCTestCase {
         )
 
         let rejected: [Any] = [
-            ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": 1],
+            ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": 2],
             ["kind": "ready", "runtimeID": "runtime-1", "protocolVersion": NSNumber(value: true)],
-            ["kind": "ready", "runtimeID": "", "protocolVersion": 2],
+            ["kind": "ready", "runtimeID": "", "protocolVersion": 3],
             ["kind": "contextLost", "extra": "secret"],
             ["kind": "loadFailed", "category": "rawError", "diagnostic": "x"],
             ["kind": "loadFailed", "category": "asset", "diagnostic": String(repeating: "x", count: 129)],
@@ -201,6 +196,22 @@ final class CharacterProtocolTests: XCTestCase {
         }
     }
 
+    private func validSnapshot() -> [String: Any] {
+        [
+            "protocolVersion": 3,
+            "revision": "1",
+            "contextEpoch": "7",
+            "mode": "ready",
+            "isStreaming": false,
+            "hasActiveTool": false,
+            "reducedMotion": false,
+            "renderPolicy": "active",
+            "avatar": "female",
+            "scale": "medium",
+            "dancing": true,
+        ]
+    }
+
     private func jsonObject<T: Encodable>(_ value: T) throws -> NSDictionary {
         let data = try JSONEncoder().encode(value)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
@@ -209,5 +220,10 @@ final class CharacterProtocolTests: XCTestCase {
     private func decodeSnapshot(_ value: [String: Any]) throws -> CharacterSnapshot {
         let data = try JSONSerialization.data(withJSONObject: value)
         return try JSONDecoder().decode(CharacterSnapshot.self, from: data)
+    }
+
+    private func decodeEvent(_ value: [String: Any]) throws -> CharacterEvent {
+        let data = try JSONSerialization.data(withJSONObject: value)
+        return try JSONDecoder().decode(CharacterEvent.self, from: data)
     }
 }

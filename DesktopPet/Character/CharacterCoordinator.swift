@@ -100,7 +100,6 @@ final class CharacterCoordinator: NSObject {
     private let bundle: Bundle
 
     private var preferences: CharacterPreferences
-    private var panelSide: CharacterPanelSide?
     private var rendererStatus: CharacterWebViewHostStatus = .loading
     private var webViewHost: CharacterWebViewHost?
     private var hostRecreationFailed = false
@@ -154,7 +153,6 @@ final class CharacterCoordinator: NSObject {
 
     static func snapshotConfiguration(
         preferences: CharacterPreferences,
-        panelSide: CharacterPanelSide?,
         systemReducedMotion: Bool,
         renderPolicy: CharacterRenderPolicy,
         dancing: Bool
@@ -164,7 +162,6 @@ final class CharacterCoordinator: NSObject {
             renderPolicy: renderPolicy,
             avatar: preferences.avatar,
             scale: preferences.scale,
-            panelSide: panelSide,
             dancing: dancing
         )
     }
@@ -207,12 +204,6 @@ final class CharacterCoordinator: NSObject {
         positionConversationPanel()
 
         stateAdapter = CharacterStateAdapter(
-            celebrationState: preferences.celebrationState,
-            persistCelebrationState: { [weak self] state in
-                guard let self else { return }
-                self.preferences.apply(state)
-                self.persistPreferences()
-            },
             onSnapshot: { [weak self] snapshot in
                 self?.webViewHost?.replaceSnapshot(snapshot)
             },
@@ -247,7 +238,7 @@ final class CharacterCoordinator: NSObject {
                 let hasAttention = !presentation.pendingAttentionRequests.isEmpty
                 if hasAttention {
                     self.conversationController?.collapse()
-                    self.positionPetPanel(publishConfiguration: false)
+                    self.positionPetPanel()
                 }
                 self.stateAdapter.update(
                     presentation: presentation,
@@ -265,10 +256,7 @@ final class CharacterCoordinator: NSObject {
             .sink { [weak self] collapsed in
                 guard let self, !self.disposed else { return }
                 self.conversationController?.setSettingsPresented(!collapsed)
-                if collapsed {
-                    self.panelSide = nil
-                    self.publishCurrentConfiguration()
-                } else {
+                if !collapsed {
                     self.positionPetPanel()
                 }
             }
@@ -366,7 +354,6 @@ final class CharacterCoordinator: NSObject {
         ).policy
         return Self.snapshotConfiguration(
             preferences: preferences,
-            panelSide: panelSide,
             systemReducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             renderPolicy: renderPolicy,
             dancing: dancing
@@ -494,8 +481,7 @@ final class CharacterCoordinator: NSObject {
     }
 
     private func positionPetPanel(
-        on knownScreen: CharacterScreenGeometry? = nil,
-        publishConfiguration: Bool = true
+        on knownScreen: CharacterScreenGeometry? = nil
     ) {
         let screens = NSScreen.screens.map(\.characterGeometry)
         let screen = knownScreen ?? CharacterPlacement.resolveScreen(
@@ -509,12 +495,6 @@ final class CharacterCoordinator: NSObject {
             characterFrame: characterPanel.frame,
             visibleFrame: screen.visibleFrame
         )
-        if panelSide != nil {
-            panelSide = nil
-            if publishConfiguration {
-                publishCurrentConfiguration()
-            }
-        }
     }
 
     private func positionConversationPanel(

@@ -149,6 +149,12 @@ export class ProductionCharacterRuntime {
       }
     }
 
+    if (
+      this.latestSnapshot !== null &&
+      snapshot.contextEpoch !== this.latestSnapshot.contextEpoch
+    ) {
+      this.pendingEvent = null;
+    }
     this.currentRevision = snapshot.revision;
     this.latestSnapshot = snapshot;
     if (
@@ -212,6 +218,8 @@ export class ProductionCharacterRuntime {
     const event = parseCharacterEvent(value);
     if (
       event === null ||
+      this.latestSnapshot === null ||
+      event.contextEpoch !== this.latestSnapshot.contextEpoch ||
       (this.highestSequence !== null && event.sequence <= this.highestSequence)
     ) {
       return false;

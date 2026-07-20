@@ -144,6 +144,20 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.setPointer({ x: Number.NaN, y: 0.5 })).toBe(false);
   });
 
+  it("retains same-epoch events across revisions and rejects cross-epoch events", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1", { contextEpoch: "7" }));
+
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", "7"))).toBe(true);
+    await harness.runtime.setSnapshot(rawSnapshot("2", { contextEpoch: "7" }));
+    expect(harness.runtime.dispatchEvent(rawEvent("2", "turnCompleted", "7"))).toBe(true);
+
+    await harness.runtime.setSnapshot(rawSnapshot("3", { contextEpoch: "8" }));
+    expect(harness.runtime.dispatchEvent(rawEvent("3", "turnFailed", "7"))).toBe(false);
+    expect(harness.runtime.dispatchEvent(rawEvent("4", "turnFailed", "8"))).toBe(true);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([1n, 2n, 4n]);
+  });
+
   it("stops on context loss and permits exactly one same-revision replay after restore", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("7"));
@@ -445,8 +459,9 @@ function rawSnapshot(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
+    contextEpoch: "1",
     mode: "ready",
     isStreaming: false,
     hasActiveTool: false,
@@ -454,17 +469,20 @@ function rawSnapshot(
     renderPolicy: "active",
     avatar: "female",
     scale: "medium",
-    panelSide: null,
     dancing: false,
     ...overrides,
   };
 }
 
-function rawEvent(sequence: string, kind: string): Record<string, unknown> {
+function rawEvent(
+  sequence: string,
+  kind: string,
+  contextEpoch = "1",
+): Record<string, unknown> {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
-    importance: "normal",
+    contextEpoch,
     kind,
   };
 }

@@ -31,7 +31,6 @@ const DEFAULT_PERSISTENT: PersistentBehavior = {
   gaze: "ambient",
   placeholder: false,
   speaking: false,
-  panelSide: null,
 };
 const DEFAULT_PROCEDURAL: ProceduralBehavior = {
   blinkWeight: 0,
@@ -138,10 +137,7 @@ function gazeTarget(
 ): NormalizedPointer | null {
   switch (persistent.gaze) {
     case "panel":
-      return {
-        x: persistent.panelSide === "left" ? 0.25 : 0.75,
-        y: 0.45,
-      };
+      return { x: 0.5, y: 0.4 };
     case "user":
       return { x: 0.5, y: 0.35 };
     case "focused":

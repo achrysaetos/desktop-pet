@@ -106,6 +106,7 @@ final class CharacterRuntimeHostedTests: XCTestCase {
     ) -> CharacterSnapshot {
         CharacterSnapshot(
             revision: revision,
+            contextEpoch: 1,
             mode: .ready,
             isStreaming: false,
             hasActiveTool: false,
@@ -113,7 +114,6 @@ final class CharacterRuntimeHostedTests: XCTestCase {
             renderPolicy: .active,
             avatar: avatar,
             scale: .medium,
-            panelSide: nil,
             dancing: dancing
         )
     }

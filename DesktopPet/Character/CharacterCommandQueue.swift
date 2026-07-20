@@ -9,7 +9,7 @@ enum CharacterBridgeCommand: Equatable, Sendable {
 struct CharacterCommandQueue: Sendable {
     private struct PendingEvent: Sendable {
         let event: CharacterEvent
-        let snapshotRevision: UInt64
+        let contextEpoch: UInt64
     }
 
     private var latestSnapshot: CharacterSnapshot?
@@ -29,7 +29,7 @@ struct CharacterCommandQueue: Sendable {
     mutating func replaceSnapshot(_ snapshot: CharacterSnapshot) {
         guard !isDisposed else { return }
         latestSnapshot = snapshot
-        if let pendingEvent, snapshot.revision > pendingEvent.snapshotRevision {
+        if let pendingEvent, snapshot.contextEpoch != pendingEvent.contextEpoch {
             self.pendingEvent = nil
         }
         if rendererIsReady {
@@ -45,14 +45,19 @@ struct CharacterCommandQueue: Sendable {
     }
 
     mutating func enqueue(_ event: CharacterEvent) {
-        guard !isDisposed, rendererIsReady, let latestSnapshot else { return }
+        guard
+            !isDisposed,
+            rendererIsReady,
+            let latestSnapshot,
+            event.contextEpoch == latestSnapshot.contextEpoch
+        else { return }
         if let pendingEvent,
-           event.importance.priority < pendingEvent.event.importance.priority {
+           event.kind.transportPriority < pendingEvent.event.kind.transportPriority {
             return
         }
         pendingEvent = PendingEvent(
             event: event,
-            snapshotRevision: latestSnapshot.revision
+            contextEpoch: latestSnapshot.contextEpoch
         )
     }
 
@@ -139,13 +144,14 @@ struct CharacterCommandQueue: Sendable {
     }
 }
 
-private extension CharacterEventImportance {
-    var priority: Int {
+private extension CharacterEventKind {
+    var transportPriority: Int {
         switch self {
-        case .ambient: 0
-        case .normal: 1
-        case .attention: 2
-        case .critical: 3
+        case .turnCompleted: 1
+        case .exceptionalSuccess: 2
+        case .requestArrived: 3
+        case .turnFailed: 4
+        case .turnInterrupted: 5
         }
     }
 }

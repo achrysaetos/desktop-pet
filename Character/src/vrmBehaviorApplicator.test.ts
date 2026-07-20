@@ -34,7 +34,6 @@ describe("VrmBehaviorApplicator", () => {
       gaze: "panel",
       placeholder: false,
       speaking: true,
-      panelSide: "right",
     });
     applicator.applyProcedural({
       blinkWeight: 0.5,
@@ -93,7 +92,6 @@ describe("VrmBehaviorApplicator", () => {
       gaze: "panel",
       placeholder: false,
       speaking: false,
-      panelSide: "right",
     });
     applicator.applyProcedural({
       blinkWeight: 0,
@@ -104,8 +102,8 @@ describe("VrmBehaviorApplicator", () => {
     applicator.applyTo(vrm);
 
     const target = lookAt.lookAt.mock.calls[0]?.[0] as Vector3;
-    expect(target.x).toBeCloseTo(0.5);
-    expect(target.y).toBeCloseTo(1.475);
+    expect(target.x).toBeCloseTo(0);
+    expect(target.y).toBeCloseTo(1.55);
   });
 
   it("uses deterministic searching gaze while connecting", () => {
@@ -128,7 +126,6 @@ describe("VrmBehaviorApplicator", () => {
       gaze: "searching",
       placeholder: false,
       speaking: false,
-      panelSide: null,
     });
     applicator.applyProcedural({
       blinkWeight: 0,

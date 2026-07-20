@@ -43,8 +43,6 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
     var clickThrough: Bool
     var pausedAnimations: Bool
     var forceReducedMotion: Bool
-    var lastCelebrationTime: Date?
-    var nextDance: CharacterDance
 
     init(
         position: CharacterNormalizedPosition? = nil,
@@ -53,9 +51,7 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
         scale: CharacterScale = .medium,
         clickThrough: Bool = false,
         pausedAnimations: Bool = false,
-        forceReducedMotion: Bool = false,
-        lastCelebrationTime: Date? = nil,
-        nextDance: CharacterDance = .arms
+        forceReducedMotion: Bool = false
     ) {
         self.position = position
         self.screenNumber = screenNumber
@@ -64,8 +60,6 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
         self.clickThrough = clickThrough
         self.pausedAnimations = pausedAnimations
         self.forceReducedMotion = forceReducedMotion
-        self.lastCelebrationTime = lastCelebrationTime
-        self.nextDance = nextDance
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -77,8 +71,6 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
         case clickThrough
         case pausedAnimations
         case forceReducedMotion
-        case lastCelebrationTime
-        case nextDance
     }
 
     init(from decoder: any Decoder) throws {
@@ -97,8 +89,6 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
         clickThrough = try container.decode(Bool.self, forKey: .clickThrough)
         pausedAnimations = try container.decode(Bool.self, forKey: .pausedAnimations)
         forceReducedMotion = try container.decode(Bool.self, forKey: .forceReducedMotion)
-        lastCelebrationTime = try container.decodeIfPresent(Date.self, forKey: .lastCelebrationTime)
-        nextDance = try container.decode(CharacterDance.self, forKey: .nextDance)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -111,20 +101,6 @@ struct CharacterPreferences: Codable, Equatable, Sendable {
         try container.encode(clickThrough, forKey: .clickThrough)
         try container.encode(pausedAnimations, forKey: .pausedAnimations)
         try container.encode(forceReducedMotion, forKey: .forceReducedMotion)
-        try container.encode(lastCelebrationTime, forKey: .lastCelebrationTime)
-        try container.encode(nextDance, forKey: .nextDance)
-    }
-
-    var celebrationState: CharacterCelebrationState {
-        CharacterCelebrationState(
-            lastCelebrationTime: lastCelebrationTime,
-            nextDance: nextDance
-        )
-    }
-
-    mutating func apply(_ state: CharacterCelebrationState) {
-        lastCelebrationTime = state.lastCelebrationTime
-        nextDance = state.nextDance
     }
 
     @discardableResult

@@ -33,7 +33,6 @@ export interface PersistentBehavior {
   gaze: BehaviorGaze;
   placeholder: boolean;
   speaking: boolean;
-  panelSide: CharacterSnapshot["panelSide"];
 }
 
 export interface BehaviorReaction {
@@ -119,6 +118,8 @@ export class BehaviorDirector {
   public dispatchEvent(event: CharacterEvent): boolean {
     if (
       this.disposed ||
+      this.snapshot === null ||
+      event.contextEpoch !== this.snapshot.contextEpoch ||
       (this.highestSequence !== null && event.sequence <= this.highestSequence)
     ) {
       return false;
@@ -301,6 +302,7 @@ function reactionInvalidatedBy(
   next: CharacterSnapshot,
 ): boolean {
   if (
+    previous.contextEpoch !== next.contextEpoch ||
     previous.avatar !== next.avatar ||
     previous.reducedMotion !== next.reducedMotion
   ) {
@@ -322,11 +324,7 @@ function samePersistentBehavior(
     before.expressionWeight === after.expressionWeight &&
     before.gaze === after.gaze &&
     before.placeholder === after.placeholder &&
-    before.speaking === after.speaking &&
-    (
-      before.gaze !== "panel" ||
-      before.panelSide === after.panelSide
-    );
+    before.speaking === after.speaking;
 }
 
 export function pointerEasingFactor(delta: number): number {
@@ -380,7 +378,6 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
     gaze,
     placeholder,
     speaking: snapshot.isStreaming,
-    panelSide: snapshot.panelSide,
   };
 }
 
@@ -391,21 +388,15 @@ function reactionForEvent(
   let motion: BehaviorReaction["motion"];
   switch (event.kind) {
     case "turnCompleted":
-      motion = event.completion === "celebrationArms"
-        ? "arms_dance"
-        : event.completion === "celebrationSnake"
-          ? "snake_dance"
-          : "nod";
+    case "requestArrived":
+      motion = "nod";
       break;
     case "turnInterrupted":
     case "turnFailed":
       motion = "head_shake";
       break;
-    case "requestArrived":
-      motion = "nod";
-      break;
-    case "explicitCelebration":
-      motion = event.dance === "arms" ? "arms_dance" : "snake_dance";
+    case "exceptionalSuccess":
+      motion = "arms_dance";
       break;
   }
 
@@ -416,14 +407,16 @@ function reactionForEvent(
 }
 
 function eventPriority(event: CharacterEvent): number {
-  switch (event.importance) {
-    case "ambient":
-      return 0;
-    case "normal":
+  switch (event.kind) {
+    case "turnCompleted":
       return 1;
-    case "attention":
+    case "exceptionalSuccess":
       return 2;
-    case "critical":
+    case "requestArrived":
       return 3;
+    case "turnFailed":
+      return 4;
+    case "turnInterrupted":
+      return 5;
   }
 }
