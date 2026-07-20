@@ -175,6 +175,20 @@ describe("AnimationController", () => {
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
   });
 
+  it("reports one terminal callback for each accepted request sharing a lifecycle", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    const shared = lifecycleSpy();
+
+    expect(harness.controller.requestMotion("acknowledging", shared)).toBe(true);
+    expect(harness.controller.requestMotion("head_shake", shared)).toBe(true);
+    harness.controller.cancelOneShot();
+
+    expect(shared.started).toHaveBeenCalledOnce();
+    expect(shared.cancelled).toHaveBeenCalledTimes(2);
+    expect(shared.completed).not.toHaveBeenCalled();
+  });
+
   it("returns a cancelled fading one-shot to idle with the shared crossfade", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
@@ -301,6 +315,30 @@ describe("AnimationController", () => {
     expect(pending.cancelled).toHaveBeenCalledOnce();
     expect(active.completed).not.toHaveBeenCalled();
     expect(pending.started).not.toHaveBeenCalled();
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+  });
+
+  it("rejects reentrant motion requests while committing avatar replacement", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    const reentrant = lifecycleSpy();
+    let accepted: boolean | null = null;
+    const active: OneShotLifecycle = {
+      started: vi.fn(),
+      completed: vi.fn(),
+      cancelled: vi.fn(() => {
+        accepted = harness.controller.requestMotion("head_shake", reentrant);
+      }),
+    };
+
+    harness.controller.requestMotion("acknowledging", active);
+    await harness.controller.switchAvatar("male");
+
+    expect(accepted).toBe(false);
+    expect(active.cancelled).toHaveBeenCalledOnce();
+    expect(reentrant.started).not.toHaveBeenCalled();
+    expect(reentrant.completed).not.toHaveBeenCalled();
+    expect(reentrant.cancelled).not.toHaveBeenCalled();
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
   });
 

@@ -85,19 +85,24 @@ interface ActiveOneShot {
   action: AnimationAction;
   generation: number;
   returnTo: PersistentMotionId;
-  lifecycle: OneShotLifecycle;
+  ownership: OneShotOwnership;
   started: boolean;
 }
 
 interface QueuedReturn {
   generation: number;
   motion: PersistentMotionId;
-  lifecycle: OneShotLifecycle;
+  ownership: OneShotOwnership;
 }
 
 interface MotionRequest {
   id: MotionId;
-  lifecycle?: OneShotLifecycle;
+  ownership?: OneShotOwnership;
+}
+
+interface OneShotOwnership {
+  lifecycle: OneShotLifecycle;
+  terminal: boolean;
 }
 
 const FADE_DURATION = 0.25;
@@ -120,6 +125,7 @@ export class AnimationController {
   private persistentMotion: PersistentMotionId = PERSISTENT_MOTION_ID;
   private oneShot: ActiveOneShot | null = null;
   private queuedReturn: QueuedReturn | null = null;
+  private committingAvatarReplacement = false;
   private disposed = false;
 
   public constructor(private readonly options: AnimationControllerOptions) {}
@@ -198,6 +204,7 @@ export class AnimationController {
   ): boolean {
     if (
       this.disposed ||
+      this.committingAvatarReplacement ||
       this.bundle === null ||
       this.state.motion === null
     ) {
@@ -229,8 +236,14 @@ export class AnimationController {
         this.cancelPendingLifecycle();
         return true;
       }
-      this.cancelPendingLifecycle();
-      this.pendingRequest = { id, lifecycle };
+      const replaced = this.pendingRequest?.ownership;
+      this.pendingRequest = {
+        id,
+        ownership: lifecycle === undefined
+          ? undefined
+          : this.createOwnership(lifecycle),
+      };
+      this.cancelOwnership(replaced);
       return true;
     }
 
@@ -239,7 +252,12 @@ export class AnimationController {
     }
 
     this.playbackGeneration += 1;
-    this.startTransition({ id, lifecycle });
+    this.startTransition({
+      id,
+      ownership: lifecycle === undefined
+        ? undefined
+        : this.createOwnership(lifecycle),
+    });
     return true;
   }
 
@@ -285,7 +303,7 @@ export class AnimationController {
     ) {
       this.oneShot = null;
       this.requestMotion(queuedReturn.motion);
-      queuedReturn.lifecycle.completed();
+      this.completeOwnership(queuedReturn.ownership);
     }
   }
 
@@ -345,7 +363,12 @@ export class AnimationController {
       this.options.scene.add(replacement.vrm.scene);
       this.bundle = replacement;
       this.playbackGeneration += 1;
-      this.cancelOutstandingOneShots();
+      this.committingAvatarReplacement = true;
+      try {
+        this.cancelOutstandingOneShots();
+      } finally {
+        this.committingAvatarReplacement = false;
+      }
       this.fade = null;
       this.persistentMotion = PERSISTENT_MOTION_ID;
       this.startPersistentPose(replacement);
@@ -426,7 +449,7 @@ export class AnimationController {
         this.queuedReturn = {
           generation: oneShot.generation,
           motion: oneShot.returnTo,
-          lifecycle: oneShot.lifecycle,
+          ownership: oneShot.ownership,
         };
       }
     };
@@ -454,7 +477,7 @@ export class AnimationController {
       return;
     }
 
-    const { id, lifecycle } = request;
+    const { id, ownership } = request;
 
     const source = this.bundle.actions.get(this.state.motion);
     const target = this.bundle.actions.get(id);
@@ -479,14 +502,14 @@ export class AnimationController {
     if (role === "persistent") {
       this.persistentMotion = id as PersistentMotionId;
     } else {
-      if (lifecycle === undefined) {
+      if (ownership === undefined) {
         throw new Error(`Missing lifecycle for one-shot motion: ${id}`);
       }
       this.oneShot = {
         action: target,
         generation: this.playbackGeneration,
         returnTo: this.persistentMotion,
-        lifecycle,
+        ownership,
         started: false,
       };
     }
@@ -499,41 +522,61 @@ export class AnimationController {
     this.updateState({ motion: id });
     if (this.oneShot?.action === target && !this.oneShot.started) {
       this.oneShot.started = true;
-      this.oneShot.lifecycle.started();
+      this.oneShot.ownership.lifecycle.started();
     }
     this.options.onTransitionStarted?.(id);
   }
 
   private cancelPendingLifecycle(): void {
-    const lifecycle = this.pendingRequest?.lifecycle;
+    const ownership = this.pendingRequest?.ownership;
     this.pendingRequest = null;
-    lifecycle?.cancelled();
+    this.cancelOwnership(ownership);
   }
 
   private cancelActiveLifecycle(): void {
-    const lifecycle = this.oneShot?.lifecycle;
+    const ownership = this.oneShot?.ownership;
     this.oneShot = null;
     this.queuedReturn = null;
-    lifecycle?.cancelled();
+    this.cancelOwnership(ownership);
   }
 
   private cancelOutstandingOneShots(): void {
-    const lifecycles = new Set<OneShotLifecycle>();
-    if (this.pendingRequest?.lifecycle !== undefined) {
-      lifecycles.add(this.pendingRequest.lifecycle);
+    const ownerships = new Set<OneShotOwnership>();
+    if (this.pendingRequest?.ownership !== undefined) {
+      ownerships.add(this.pendingRequest.ownership);
     }
     if (this.queuedReturn !== null) {
-      lifecycles.add(this.queuedReturn.lifecycle);
+      ownerships.add(this.queuedReturn.ownership);
     }
     if (this.oneShot !== null) {
-      lifecycles.add(this.oneShot.lifecycle);
+      ownerships.add(this.oneShot.ownership);
     }
     this.pendingRequest = null;
     this.queuedReturn = null;
     this.oneShot = null;
-    for (const lifecycle of lifecycles) {
-      lifecycle.cancelled();
+    for (const ownership of ownerships) {
+      this.cancelOwnership(ownership);
     }
+  }
+
+  private createOwnership(lifecycle: OneShotLifecycle): OneShotOwnership {
+    return { lifecycle, terminal: false };
+  }
+
+  private cancelOwnership(ownership: OneShotOwnership | undefined): void {
+    if (ownership === undefined || ownership.terminal) {
+      return;
+    }
+    ownership.terminal = true;
+    ownership.lifecycle.cancelled();
+  }
+
+  private completeOwnership(ownership: OneShotOwnership): void {
+    if (ownership.terminal) {
+      return;
+    }
+    ownership.terminal = true;
+    ownership.lifecycle.completed();
   }
 
   private transitionToPersistentAfterCancellation(): void {
