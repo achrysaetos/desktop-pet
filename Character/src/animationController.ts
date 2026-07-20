@@ -126,6 +126,7 @@ export class AnimationController {
   private oneShot: ActiveOneShot | null = null;
   private queuedReturn: QueuedReturn | null = null;
   private committingAvatarReplacement = false;
+  private committingTransition = false;
   private disposed = false;
 
   public constructor(private readonly options: AnimationControllerOptions) {}
@@ -205,6 +206,7 @@ export class AnimationController {
     if (
       this.disposed ||
       this.committingAvatarReplacement ||
+      this.committingTransition ||
       this.bundle === null ||
       this.state.motion === null
     ) {
@@ -486,44 +488,51 @@ export class AnimationController {
     }
 
     const role = motionDefinition(id).role;
-    target
-      .reset()
-      .setLoop(
-        role === "persistent" ? LoopRepeat : LoopOnce,
-        role === "persistent" ? Number.POSITIVE_INFINITY : 1,
-      )
-      .setEffectiveTimeScale(1)
-      .setEffectiveWeight(1);
-    target.clampWhenFinished = role === "oneShot";
-    this.cancelActiveLifecycle();
-    target.play();
-    source.crossFadeTo(target, FADE_DURATION, false);
+    let startedOwnership: OneShotOwnership | undefined;
+    this.committingTransition = true;
+    try {
+      target
+        .reset()
+        .setLoop(
+          role === "persistent" ? LoopRepeat : LoopOnce,
+          role === "persistent" ? Number.POSITIVE_INFINITY : 1,
+        )
+        .setEffectiveTimeScale(1)
+        .setEffectiveWeight(1);
+      target.clampWhenFinished = role === "oneShot";
+      this.cancelActiveLifecycle();
+      target.play();
+      source.crossFadeTo(target, FADE_DURATION, false);
 
-    if (role === "persistent") {
-      this.persistentMotion = id as PersistentMotionId;
-    } else {
-      if (ownership === undefined) {
-        throw new Error(`Missing lifecycle for one-shot motion: ${id}`);
+      if (role === "persistent") {
+        this.persistentMotion = id as PersistentMotionId;
+      } else {
+        if (ownership === undefined) {
+          throw new Error(`Missing lifecycle for one-shot motion: ${id}`);
+        }
+        this.oneShot = {
+          action: target,
+          generation: this.playbackGeneration,
+          returnTo: this.persistentMotion,
+          ownership,
+          started: false,
+        };
       }
-      this.oneShot = {
-        action: target,
-        generation: this.playbackGeneration,
-        returnTo: this.persistentMotion,
-        ownership,
-        started: false,
+      this.fade = {
+        source,
+        target,
+        targetId: id,
+        remaining: FADE_DURATION,
       };
+      this.updateState({ motion: id });
+      if (this.oneShot?.action === target && !this.oneShot.started) {
+        this.oneShot.started = true;
+        startedOwnership = this.oneShot.ownership;
+      }
+    } finally {
+      this.committingTransition = false;
     }
-    this.fade = {
-      source,
-      target,
-      targetId: id,
-      remaining: FADE_DURATION,
-    };
-    this.updateState({ motion: id });
-    if (this.oneShot?.action === target && !this.oneShot.started) {
-      this.oneShot.started = true;
-      this.oneShot.ownership.lifecycle.started();
-    }
+    startedOwnership?.lifecycle.started();
     this.options.onTransitionStarted?.(id);
   }
 

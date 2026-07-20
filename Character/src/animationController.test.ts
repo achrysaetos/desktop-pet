@@ -275,6 +275,43 @@ describe("AnimationController", () => {
     expect(replacement.started).toHaveBeenCalledOnce();
   });
 
+  it("does not orphan a reentrant request while replacing an active one-shot", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+    const third = lifecycleSpy();
+    let thirdAccepted: boolean | null = null;
+    const outgoing: OneShotLifecycle = {
+      started: vi.fn(),
+      completed: vi.fn(),
+      cancelled: vi.fn(() => {
+        thirdAccepted = harness.controller.requestMotion("arms_dance", third);
+      }),
+    };
+    const incoming = lifecycleSpy();
+
+    const outgoingAccepted = harness.controller.requestMotion(
+      "acknowledging",
+      outgoing,
+    );
+    harness.controller.update(0.25);
+    const incomingAccepted = harness.controller.requestMotion(
+      "head_shake",
+      incoming,
+    );
+    harness.controller.cancelOneShot();
+
+    expect(outgoingAccepted).toBe(true);
+    expect(incomingAccepted).toBe(true);
+    expect(thirdAccepted).toBe(false);
+    expect(outgoing.cancelled).toHaveBeenCalledOnce();
+    expect(outgoing.completed).not.toHaveBeenCalled();
+    expect(incoming.cancelled).toHaveBeenCalledOnce();
+    expect(incoming.completed).not.toHaveBeenCalled();
+    expect(third.started).not.toHaveBeenCalled();
+    expect(third.completed).not.toHaveBeenCalled();
+    expect(third.cancelled).not.toHaveBeenCalled();
+  });
+
   it("cancels a queued completion without later reporting completion", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
