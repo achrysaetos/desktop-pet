@@ -83,6 +83,11 @@ export class BehaviorDirector {
   private generation = 0;
   private readonly lastStartedByPool = new Map<MotionPoolId, OneShotMotionId>();
   private pointerTarget: NormalizedPointer | null = null;
+  private pointerGreetingAvailableAt = 0;
+  private restlessnessEligibleSince: number | null = null;
+  private restlessnessDeadline: number | null = null;
+  private longWorkStartedAt: number | null = null;
+  private longWorkConsumedEpoch: bigint | null = null;
   private easedPointer: NormalizedPointer = { x: 0.5, y: 0.5 };
   private allowsProceduralGaze = true;
   private disposed = false;
@@ -157,8 +162,15 @@ export class BehaviorDirector {
   }
 
   public setPointer(pointer: NormalizedPointer | null): void {
-    if (!this.disposed) {
-      this.pointerTarget = pointer;
+    if (this.disposed) {
+      return;
+    }
+    const previous = this.pointerTarget;
+    this.pointerTarget = pointer;
+    const now = this.options.clock.nowMilliseconds();
+    this.reconcileRestlessness(now);
+    if (previous === null && pointer !== null) {
+      this.tryStartAmbient("pointerEntry");
     }
   }
 
@@ -166,6 +178,10 @@ export class BehaviorDirector {
     if (this.disposed) {
       return;
     }
+
+    const now = this.options.clock.nowMilliseconds();
+    this.evaluateRestlessness(now);
+    this.evaluateLongWork(now);
 
     const reducedMotion = this.snapshot?.reducedMotion ?? false;
     let pointer: NormalizedPointer | null = null;
@@ -206,6 +222,8 @@ export class BehaviorDirector {
     forcePersistent: boolean,
   ): void {
     const previous = this.snapshot;
+    const epochChanged = previous !== null &&
+      previous.contextEpoch !== snapshot.contextEpoch;
     const persistent = persistentBehavior(snapshot);
     const behaviorChanged = forcePersistent || previous === null ||
       !samePersistentBehavior(persistentBehavior(previous), persistent);
@@ -220,6 +238,12 @@ export class BehaviorDirector {
       this.nextContinuousDance = "arms";
     }
     this.snapshot = snapshot;
+    if (epochChanged) {
+      this.restlessnessEligibleSince = null;
+      this.restlessnessDeadline = null;
+      this.longWorkStartedAt = null;
+      this.longWorkConsumedEpoch = null;
+    }
     if (invalidatesReaction) {
       this.pending = null;
       this.cancelActiveReaction();
@@ -238,6 +262,9 @@ export class BehaviorDirector {
       this.sink.applyPersistent(persistent);
     }
     this.reconcileContinuousDance();
+    const now = this.options.clock.nowMilliseconds();
+    this.reconcileRestlessness(now);
+    this.reconcileLongWork(now);
   }
 
   private startSemantic(pending: PendingSemantic): void {
@@ -254,12 +281,41 @@ export class BehaviorDirector {
     this.startReaction("semantic", pool, pending.event, motion);
   }
 
+  private tryStartAmbient(pool: "pointerEntry" | "restlessness" | "longWork"): void {
+    if (
+      this.active !== null ||
+      this.pending !== null ||
+      !this.isAmbientPolicyEligible()
+    ) {
+      return;
+    }
+    if (
+      (pool === "pointerEntry" && (
+        this.snapshot?.mode !== "ready" ||
+        this.options.clock.nowMilliseconds() < this.pointerGreetingAvailableAt
+      )) ||
+      (pool === "restlessness" && !this.isRestlessnessEligible()) ||
+      (pool === "longWork" && !this.isSilentWorking())
+    ) {
+      return;
+    }
+
+    const motion = selectWeightedMotion(
+      MOTION_POOLS[pool],
+      this.lastStartedByPool.get(pool) ?? null,
+      this.options.random,
+    );
+    this.startReaction("ambient", pool, null, motion);
+  }
+
   private startReaction(
     reactionClass: ReactionClass,
     pool: MotionPoolId | null,
     event: CharacterEvent | null,
     motion: OneShotMotionId,
   ): void {
+    this.restlessnessEligibleSince = null;
+    this.restlessnessDeadline = null;
     const generation = ++this.generation;
     this.active = {
       generation,
@@ -276,6 +332,10 @@ export class BehaviorDirector {
             return;
           }
           this.lastStartedByPool.set(pool, motion);
+          if (pool === "pointerEntry") {
+            this.pointerGreetingAvailableAt =
+              this.options.clock.nowMilliseconds() + 120_000;
+          }
         },
         completed: () => this.settleReaction(generation, true),
         cancelled: () => this.settleReaction(generation, false),
@@ -308,6 +368,78 @@ export class BehaviorDirector {
     } else {
       this.reconcileContinuousDance();
     }
+  }
+
+  private evaluateRestlessness(now: number): void {
+    this.reconcileRestlessness(now);
+    if (this.restlessnessEligibleSince === null) {
+      return;
+    }
+    this.restlessnessDeadline ??= this.restlessnessEligibleSince + 240_000 +
+      120_000 * this.options.random();
+    if (now < this.restlessnessDeadline) {
+      return;
+    }
+
+    this.restlessnessEligibleSince = null;
+    this.restlessnessDeadline = null;
+    this.tryStartAmbient("restlessness");
+  }
+
+  private reconcileRestlessness(now: number): void {
+    if (!this.isRestlessnessEligible()) {
+      this.restlessnessEligibleSince = null;
+      this.restlessnessDeadline = null;
+      return;
+    }
+    this.restlessnessEligibleSince ??= now;
+  }
+
+  private evaluateLongWork(now: number): void {
+    this.reconcileLongWork(now);
+    if (
+      this.snapshot === null ||
+      this.longWorkStartedAt === null ||
+      this.longWorkConsumedEpoch === this.snapshot.contextEpoch ||
+      now - this.longWorkStartedAt < 25_000
+    ) {
+      return;
+    }
+
+    this.longWorkConsumedEpoch = this.snapshot.contextEpoch;
+    this.longWorkStartedAt = null;
+    this.tryStartAmbient("longWork");
+  }
+
+  private reconcileLongWork(now: number): void {
+    if (!this.isSilentWorking()) {
+      this.longWorkStartedAt = null;
+      return;
+    }
+    if (this.longWorkConsumedEpoch !== this.snapshot?.contextEpoch) {
+      this.longWorkStartedAt ??= now;
+    }
+  }
+
+  private isRestlessnessEligible(): boolean {
+    return this.isAmbientPolicyEligible() &&
+      this.snapshot?.mode === "ready" &&
+      this.pointerTarget === null &&
+      this.active === null &&
+      this.pending === null;
+  }
+
+  private isSilentWorking(): boolean {
+    return this.isAmbientPolicyEligible() &&
+      this.snapshot?.mode === "working" &&
+      !this.snapshot.isStreaming;
+  }
+
+  private isAmbientPolicyEligible(): boolean {
+    return this.snapshot !== null &&
+      !this.snapshot.reducedMotion &&
+      !this.snapshot.dancing &&
+      this.snapshot.renderPolicy !== "suspended";
   }
 
   private isStillValid(event: CharacterEvent): boolean {

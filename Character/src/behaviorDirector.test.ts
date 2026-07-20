@@ -11,6 +11,12 @@ import {
 } from "./behaviorDirector";
 import type { CharacterEvent, CharacterSnapshot } from "./protocol";
 
+const EMPTY_AMBIENT_FRAME = {
+  blinkWeight: 0,
+  unattendedGaze: null,
+  vowelWeight: 0,
+};
+
 describe("BehaviorDirector", () => {
   it.each([
     ["offline", false, "subdued", "ambient", 1],
@@ -364,6 +370,239 @@ describe("BehaviorDirector", () => {
       unattendedGaze: null,
     });
   });
+
+  it("greets on eligible null-to-present entry and enforces a start-based cooldown", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "ready" }));
+
+    harness.director.setPointer({ x: 0.5, y: 0.5 });
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("standing_greeting");
+    harness.start(0);
+    harness.complete(0);
+
+    harness.director.setPointer(null);
+    harness.clock.now = 119_999;
+    harness.director.setPointer({ x: 0.6, y: 0.5 });
+    expect(harness.reactions).toHaveLength(1);
+    harness.director.setPointer(null);
+    harness.clock.now = 120_000;
+    harness.director.setPointer({ x: 0.6, y: 0.5 });
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "standing_greeting",
+      "quick_formal_bow",
+    ]);
+  });
+
+  it("does not greet for pointer movement after the cooldown expires", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setPointer({ x: 0.5, y: 0.5 });
+    harness.start(0);
+    harness.complete(0);
+
+    harness.clock.now = 120_000;
+    harness.director.setPointer({ x: 0.6, y: 0.5 });
+
+    expect(harness.reactions).toHaveLength(1);
+  });
+
+  it("does not cool down or retry a pointer greeting that never starts", () => {
+    const harness = createHarness({ accepted: [false, true], random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n));
+
+    harness.director.setPointer({ x: 0.5, y: 0.5 });
+    harness.director.setPointer(null);
+    harness.director.setPointer({ x: 0.6, y: 0.5 });
+
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "standing_greeting",
+      "standing_greeting",
+    ]);
+    expect(harness.director.hasActiveReaction).toBe(true);
+  });
+
+  it.each([
+    ["working", { mode: "working" }],
+    ["Reduced Motion", { reducedMotion: true }],
+    ["Dancing", { dancing: true }],
+    ["suspension", { renderPolicy: "suspended" }],
+  ] as const)("suppresses pointer greetings during %s", (_label, overrides) => {
+    const harness = createHarness({ random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, overrides));
+    const reactionsBeforeEntry = harness.reactions.length;
+
+    harness.director.setPointer({ x: 0.5, y: 0.5 });
+
+    expect(harness.reactions).toHaveLength(reactionsBeforeEntry);
+  });
+
+  it("drops pointer greetings while semantic work is active or pending", () => {
+    const harness = createHarness({ random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnCompleted"));
+    harness.director.dispatchEvent(makeEvent(2n, 1n, "turnFailed"));
+
+    harness.director.setPointer({ x: 0.5, y: 0.5 });
+    harness.complete(0);
+    harness.complete(1);
+
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "acknowledging",
+      "head_shake",
+    ]);
+  });
+
+  it("requires one continuous four-to-six minute quiet interval", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "ready" }));
+
+    harness.tickAt(239_999);
+    expect(harness.reactions).toEqual([]);
+    harness.tickAt(240_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("weight_shift");
+  });
+
+  it("reaches the six-minute integer boundary at the top of the restlessness range", () => {
+    const samples = [1 - Number.EPSILON, 0];
+    const harness = createHarness({
+      now: 0,
+      random: () => samples.shift() ?? 0,
+    });
+    harness.director.setSnapshot(makeSnapshot(1n));
+
+    harness.tickAt(359_999);
+    expect(harness.reactions).toEqual([]);
+    harness.tickAt(360_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("weight_shift");
+  });
+
+  it("restarts quiet eligibility after the pointer leaves", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.tickAt(100_000);
+    harness.director.setPointer({ x: 0.5, y: 0.5 });
+    harness.start(0);
+    harness.complete(0);
+
+    harness.director.setPointer(null);
+    harness.tickAt(339_999);
+    expect(harness.reactions).toHaveLength(1);
+    harness.tickAt(340_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("weight_shift");
+  });
+
+  it.each([
+    ["a non-ready mode", { mode: "working" }, { mode: "ready" }],
+    ["Dancing", { dancing: true }, { dancing: false }],
+    ["Reduced Motion", { reducedMotion: true }, { reducedMotion: false }],
+    ["suspension", { renderPolicy: "suspended" }, { renderPolicy: "active" }],
+  ] as const)(
+    "discards the restlessness deadline across %s",
+    (_label, disqualifying, restored) => {
+      const harness = createHarness({ now: 0, random: () => 0 });
+      harness.director.setSnapshot(makeSnapshot(1n));
+      harness.tickAt(100_000);
+      harness.director.setSnapshot(makeSnapshot(2n, disqualifying));
+      harness.clock.now = 200_000;
+      harness.director.setSnapshot(makeSnapshot(3n, restored));
+      const reactionsAfterRestore = harness.reactions.length;
+
+      harness.tickAt(439_999);
+      expect(harness.reactions).toHaveLength(reactionsAfterRestore);
+      harness.tickAt(440_000);
+      expect(harness.reactions.at(-1)?.reaction.motion).toBe("weight_shift");
+    },
+  );
+
+  it("restarts quiet eligibility only after active and pending work settle", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.tickAt(100_000);
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnCompleted"));
+    harness.director.dispatchEvent(makeEvent(2n, 1n, "turnFailed"));
+    harness.clock.now = 150_000;
+    harness.complete(0);
+    harness.complete(1);
+    harness.tickAt(150_000);
+
+    harness.tickAt(389_999);
+    expect(harness.reactions).toHaveLength(2);
+    harness.tickAt(390_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("weight_shift");
+  });
+
+  it("drops a rejected restlessness opportunity without an immediate retry", () => {
+    const harness = createHarness({ accepted: [false], now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n));
+
+    harness.tickAt(240_000);
+    harness.tickAt(240_001);
+
+    expect(harness.reactions).toHaveLength(1);
+    expect(harness.director.hasActiveReaction).toBe(false);
+  });
+
+  it("thinks once after twenty-five continuous silent work seconds per epoch", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, {
+      contextEpoch: 8n,
+      mode: "working",
+      isStreaming: false,
+    }));
+
+    harness.tickAt(24_999);
+    expect(harness.reactions).toEqual([]);
+    harness.tickAt(25_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("thinking");
+    harness.complete(0);
+    harness.tickAt(60_000);
+    expect(harness.reactions).toHaveLength(1);
+  });
+
+  it.each([
+    ["streaming", { mode: "working", isStreaming: true }],
+    ["leaving work", { mode: "ready" }],
+    ["Dancing", { mode: "working", dancing: true }],
+    ["Reduced Motion", { mode: "working", reducedMotion: true }],
+    ["suspension", { mode: "working", renderPolicy: "suspended" }],
+  ] as const)("restarts long-work time after %s", (_label, disqualifying) => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "working" }));
+    harness.tickAt(20_000);
+    harness.director.setSnapshot(makeSnapshot(2n, disqualifying));
+    harness.clock.now = 30_000;
+    harness.director.setSnapshot(makeSnapshot(3n, { mode: "working" }));
+    const reactionsAfterResume = harness.reactions.length;
+
+    harness.tickAt(54_999);
+    expect(harness.reactions).toHaveLength(reactionsAfterResume);
+    harness.tickAt(55_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("thinking");
+  });
+
+  it("consumes a long-work opportunity that crosses while body work is busy", () => {
+    const harness = createHarness({ now: 0, random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, {
+      contextEpoch: 8n,
+      mode: "working",
+    }));
+    harness.clock.now = 20_000;
+    harness.director.dispatchEvent(makeEvent(1n, 8n, "turnCompleted"));
+
+    harness.tickAt(25_000);
+    harness.complete(0);
+    harness.tickAt(60_000);
+    expect(harness.reactions).toHaveLength(1);
+
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      contextEpoch: 9n,
+      mode: "working",
+    }));
+    harness.tickAt(84_999);
+    expect(harness.reactions).toHaveLength(1);
+    harness.tickAt(85_000);
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("thinking");
+  });
 });
 
 function createHarness(options: {
@@ -405,6 +644,10 @@ function createHarness(options: {
     random,
     reactions,
     start: (index: number) => reactions[index]?.lifecycle.started(),
+    tickAt: (milliseconds: number) => {
+      clock.now = milliseconds;
+      director.tick(0, EMPTY_AMBIENT_FRAME);
+    },
   };
 }
 

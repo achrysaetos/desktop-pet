@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AmbientFrame } from "./ambientScheduler";
+import type { FrameScheduler } from "./adaptiveFrameLoop";
 import {
   BehaviorDirector,
   type BehaviorReaction,
@@ -286,6 +287,31 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.runtime.framesPerSecond).toBe(15);
   });
 
+  it("advances ambient body clocks while the idle render policy is ticking", async () => {
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
+    const scheduler = new FakeFrameScheduler(clock);
+    const reactions: BehaviorReaction[] = [];
+    const director = new BehaviorDirector({
+      applyPersistent: vi.fn(),
+      applyProcedural: vi.fn(),
+      cancelReaction: vi.fn(),
+      playReaction: (reaction) => {
+        reactions.push(reaction);
+        return true;
+      },
+    }, { clock, random: () => 0 });
+    const harness = createHarness({
+      frameClock: clock,
+      frameScheduler: scheduler,
+      runtimeDirector: director,
+    });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { renderPolicy: "idle" }));
+
+    scheduler.fire(240_000);
+
+    expect(reactions.at(-1)?.motion).toBe("weight_shift");
+  });
+
   it("disposes all owned resources and listeners exactly once", async () => {
     const harness = createHarness();
     await harness.runtime.setSnapshot(rawSnapshot("1"));
@@ -306,6 +332,7 @@ describe("ProductionCharacterRuntime", () => {
 function createHarness(options: {
   deferInitialization?: boolean;
   frameClock?: { nowMilliseconds(): number };
+  frameScheduler?: FrameScheduler;
   runtimeDirector?: RuntimeDirector;
   runtimePlayback?: RuntimePlayback;
 } = {}) {
@@ -341,6 +368,7 @@ function createHarness(options: {
     ambient,
     director: options.runtimeDirector ?? director,
     frameClock: options.frameClock,
+    frameScheduler: options.frameScheduler,
     nativeNotify: native,
     page,
     playback: options.runtimePlayback ?? playback,
@@ -465,6 +493,35 @@ class FakeAmbient implements RuntimeAmbient {
 
 class FakeVisibilitySource extends EventTarget {
   public hidden = false;
+}
+
+class FakeFrameScheduler implements FrameScheduler {
+  private nextId = 0;
+  private callbacks = new Map<number, FrameRequestCallback>();
+
+  public constructor(private readonly clock: { now: number }) {}
+
+  public request(callback: FrameRequestCallback): number {
+    const id = ++this.nextId;
+    this.callbacks.set(id, callback);
+    return id;
+  }
+
+  public cancel(id: number): void {
+    this.callbacks.delete(id);
+  }
+
+  public fire(time: number): void {
+    this.clock.now = time;
+    const entry = this.callbacks.entries().next().value as
+      | [number, FrameRequestCallback]
+      | undefined;
+    if (entry === undefined) {
+      throw new Error("No pending frame");
+    }
+    this.callbacks.delete(entry[0]);
+    entry[1](time);
+  }
 }
 
 function rawSnapshot(
