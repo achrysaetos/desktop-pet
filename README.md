@@ -100,12 +100,31 @@ Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect 
 
 ## Character renderer workflow
 
-The proof-of-concept page remains available for motion and avatar inspection:
+The development page can audition both avatars against the seven primary motions
+and all 38 audition-only motions:
 
 ```sh
 cd Character
 npm run dev
 ```
+
+Quarantined motions never appear in that page. In particular, both legacy
+dances are quarantined; the macOS Dancing setting is hidden and protocol v3's
+reserved `dancing` field is always `false`.
+
+`Character/motion-manifest.json` is the canonical 52-motion inventory: seven
+`productionPrimary`, zero `productionExplicit`, 38 `auditionOnly`, and seven
+`quarantined`. After changing the manifest or its locked release policy,
+regenerate and verify every derived catalog and Xcode file list:
+
+```sh
+cd Character
+npm run generate:motions
+npm run check:motions
+```
+
+Do not edit the generated TypeScript catalogs,
+`production-motion-assets.txt`, or either `.xcfilelist` by hand.
 
 Run the complete renderer gate—including tests, typechecking, development build, production build, and deterministic production-bundle verification—with:
 
@@ -114,9 +133,43 @@ cd Character
 npm run check
 ```
 
-Production uses only local, hash-verified assets under `Character/public`. The WebView receives semantic state such as `working`, `streaming`, or `needsApproval`; prompt text, response text, paths, tool arguments, approval details, credentials, raw errors, and Codex protocol traffic never cross the bridge. Navigation, popups, downloads, capture, file selection, authentication prompts, and remote executable references are denied. The immutable VRM binaries retain their inert license/source metadata, including source URLs, but CSP and file-scoped WebKit access prevent runtime network use.
+Production packages exactly two VRMs (`female.vrm` and `male.vrm`) and seven
+primary VRMAs: Breathing Idle, Acknowledging, Fist Pump, Hand Raising, Thinking,
+Thoughtful Head Shake, and Weight Shift. It eagerly loads all seven for the
+selected avatar. The production build disables broad public-directory copying;
+the verifier rejects audition-only or quarantined motion paths, unexpected
+files, source maps, development controls, and remote executable references.
 
-Motion behavior is catalog-driven. `standing_idle.vrma` is the temporary focused/thinking placeholder. The talking asset remains disabled as a persistent loop until a manual seam review passes, so streaming currently uses standing idle plus restrained procedural vowel expressions. Replace or approve motions by changing the catalog policy and its integrity tests, not by adding state-specific branches.
+The native/WebView bridge uses exact protocol v3 objects. Snapshots carry
+canonical decimal-string `revision` and `contextEpoch`, normalized
+`panelTarget`, and the reserved `dancing: false`. Events carry canonical
+decimal-string `sequence`, `contextEpoch`, and `occurredAtMilliseconds`; their
+kinds are request arrival, standard/external completion, failure, interruption,
+and dormant `exceptionalSuccess`. Request events expire after 1.5 seconds and
+terminal events after 4 seconds. Pointer observations carry normalized `x`/`y`
+and `directInteraction`; a direct press is latched until delivery. The renderer
+ready envelope includes protocol version 3 and a runtime ID, and native receives
+`reactionCompleted` only after semantic settle completes.
+
+The WebView receives semantic state such as `working`, `streaming`, or
+`needsApproval`; prompt text, response text, paths, tool arguments, approval
+details, credentials, raw errors, and Codex protocol traffic never cross the
+bridge. Navigation, popups, downloads, capture, file selection, authentication
+prompts, and remote executable references are denied. The immutable VRM binaries
+retain inert license/source metadata, including source URLs, but CSP and
+file-scoped WebKit access prevent runtime network use.
+
+Reduced motion is effective when either macOS requests it or the user enables
+**Reduce Motion**. Because every current manifest motion is marked
+`reducedMotionSafe: false`, playback holds the avatar in a normalized static
+pose. Bounded blinking, smooth speech mouth motion, semantic gaze, and restrained
+expressions continue; no semantic, autonomous, or dance full-body motion plays.
+
+Motion behavior is catalog-driven. Streaming uses Breathing Idle in normal mode
+plus restrained procedural vowel expressions and never a full-body talking
+motion. Replace or approve motions through the manifest, locked generator policy,
+asset gates, and two-avatar audition—not with state-specific controller branches
+or special fades.
 
 If WebGL, the page, or the Web content process fails, the native fallback and status menu remain usable. Choose **Retry Character** for a new bounded recovery attempt; **Open Panel**, **Click Through**, **Pause Animations**, **Reduce Motion**, **Reset Position**, and **Quit** remain native and independent of the renderer.
 
@@ -127,6 +180,11 @@ If WebGL, the page, or the Web content process fails, the native fallback and st
 3. Start a harmless turn, steer it, and confirm it completes without creating a second turn.
 4. Resume a recent CLI, VS Code, or app-server task.
 5. Select a model and Auto-review; confirm the UI returns to inherited settings after the next successful start.
-6. Exercise Ready, Working, streaming, actionable request, Connecting, Offline, and Error states; confirm the character reacts without exposing task content.
-7. Verify click, drag, hover gaze, right-click, status-menu recovery from Click Through, avatar/size persistence, and panel anchoring.
-8. Resume an externally active task and confirm Desktop Pet exposes neither Stop nor Steer.
+6. Exercise Ready, long Working, streaming, actionable request, completion,
+   failure, interruption, pointer attention, suspension, and reduced motion;
+   confirm the character reacts without exposing task content.
+7. Audition all seven primary motions on both avatars for semantic fit, feet and
+   contact, framing, entry/exit, the shared 250 ms crossfade, and the Breathing
+   Idle loop seam.
+8. Verify click, drag, hover gaze, right-click, status-menu recovery from Click Through, avatar/size persistence, and panel anchoring.
+9. Resume an externally active task and confirm Desktop Pet exposes neither Stop nor Steer.
