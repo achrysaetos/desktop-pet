@@ -43,15 +43,19 @@ export function createProductionCharacterRuntime(
     Math.random,
   );
   let runtime: ProductionCharacterRuntime | null = null;
-  const director = new BehaviorDirector(applicator, (sequence) => {
-    nativeNotify("reactionCompleted", sequence.toString());
-  });
+  const director = new BehaviorDirector(
+    applicator,
+    (sequence) => {
+      nativeNotify("reactionCompleted", sequence.toString());
+    },
+    (category) => ambient.noteAttentionCategory(category),
+  );
   controller = new AnimationController({
     scene: renderer.scene,
     assets: repository,
     adapters: THREE_VRM_PLAYBACK,
     motionDefinitions: PRODUCTION_MOTIONS,
-    applyBehavior: (vrm) => applicator.applyTo(vrm),
+    applyBehavior: (vrm, delta) => applicator.applyTo(vrm, delta),
     preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
     onTransitionStarted: () => runtime?.noteAnimationTransition(),
   });

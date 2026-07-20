@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   BehaviorDirector,
-  pointerEasingFactor,
   type BehaviorReaction,
   type BehaviorSink,
   type PersistentBehavior,
@@ -16,28 +15,28 @@ import {
 
 describe("BehaviorDirector", () => {
   it.each([
-    ["offline", false, "subdued", "ambient", "breathing_idle", false, 1],
-    ["connecting", false, "searching", "searching", "breathing_idle", false, 1],
-    ["needsFolder", false, "neutral", "panel", "breathing_idle", false, 1],
-    ["ready", false, "neutral", "ambient", "breathing_idle", false, 1],
-    ["unknown", false, "neutral", "ambient", "breathing_idle", false, 1],
-    ["working", false, "focused", "focused", "breathing_idle", true, 1],
-    ["working", true, "focused", "focused", "breathing_idle", false, 1],
-    ["needsApproval", false, "surprised", "panel", "breathing_idle", false, 1],
-    ["needsAttention", false, "surprised", "panel", "breathing_idle", false, 1],
+    ["offline", false, "subdued", "neutral", "breathing_idle", false, 1],
+    ["connecting", false, "searching", "neutral", "breathing_idle", false, 1],
+    ["needsFolder", false, "neutral", "user", "breathing_idle", false, 1],
+    ["ready", false, "neutral", "neutral", "breathing_idle", false, 1],
+    ["unknown", false, "neutral", "neutral", "breathing_idle", false, 1],
+    ["working", false, "focused", "work", "breathing_idle", true, 1],
+    ["working", true, "focused", "work", "breathing_idle", false, 1],
+    ["needsApproval", false, "surprised", "user", "breathing_idle", false, 1],
+    ["needsAttention", false, "surprised", "user", "breathing_idle", false, 1],
     ["needsInput", false, "surprised", "user", "breathing_idle", false, 1],
-    ["error", false, "sad", "ambient", "breathing_idle", false, 0.35],
+    ["error", false, "sad", "neutral", "breathing_idle", false, 0.35],
   ] as const)(
     "maps %s streaming=%s to persistent behavior",
-    (mode, isStreaming, expression, gaze, motion, placeholder, expressionWeight) => {
+    (mode, isStreaming, expression, category, motion, placeholder, expressionWeight) => {
       const harness = createHarness();
 
       expect(harness.director.setSnapshot(makeSnapshot(1n, { mode, isStreaming }))).toBe(true);
 
       expect(harness.persistent.at(-1)).toMatchObject({
+        attention: { category },
         expression,
         expressionWeight,
-        gaze,
         motion,
         placeholder,
         speaking: isStreaming,
@@ -45,6 +44,43 @@ describe("BehaviorDirector", () => {
       expect(harness.reactions).toEqual([]);
     },
   );
+
+  it("selects the actual normalized panel target and reports category changes", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      mode: "needsApproval",
+      panelTarget: { x: 0.82, y: 0.31 },
+    }));
+
+    expect(harness.persistent.at(-1)?.attention).toEqual({
+      category: "panel",
+      target: { x: 0.82, y: 0.31 },
+    });
+    expect(harness.attentionCategories).toEqual(["neutral", "panel"]);
+  });
+
+  it("uses the exact panel target for input when known and user gaze otherwise", () => {
+    const withPanel = createHarness();
+    withPanel.director.setSnapshot(makeSnapshot(1n, {
+      mode: "needsInput",
+      panelTarget: { x: 0.18, y: 0.72 },
+    }));
+    expect(withPanel.persistent.at(-1)?.attention).toEqual({
+      category: "panel",
+      target: { x: 0.18, y: 0.72 },
+    });
+
+    const withoutPanel = createHarness();
+    withoutPanel.director.setSnapshot(makeSnapshot(1n, {
+      mode: "needsInput",
+      panelTarget: null,
+    }));
+    expect(withoutPanel.persistent.at(-1)?.attention).toEqual({
+      category: "user",
+      target: { x: 0.5, y: 0.35 },
+    });
+  });
 
   it("silently hydrates once and rejects duplicate or stale snapshots", () => {
     const harness = createHarness();
@@ -267,38 +303,47 @@ describe("BehaviorDirector", () => {
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
   });
 
-  it("eases pointer following by 1-exp(-8*delta) and disables it for reduced motion", () => {
+  it("owns pointer target selection without interpolating it", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
     harness.director.setPointer({ x: 1, y: 0, directInteraction: true });
     harness.director.tick(0.125, {
       blinkWeight: 0.5,
-      unattendedGaze: null,
       vowelWeight: 0.2,
     });
 
-    const factor = 1 - Math.exp(-1);
-    expect(pointerEasingFactor(0.125)).toBeCloseTo(factor);
     expect(harness.procedural.at(-1)).toEqual({
-      blinkWeight: 0.5,
-      pointer: {
-        x: 0.5 + 0.5 * factor,
-        y: 0.5 - 0.5 * factor,
+      attention: {
+        category: "pointer",
+        target: { x: 1, y: 0 },
       },
-      unattendedGaze: null,
+      blinkWeight: 0.5,
       vowelWeight: 0.2,
     });
 
-    harness.director.setSnapshot(makeSnapshot(2n, { reducedMotion: true }));
+    harness.director.setPointer(null);
+    harness.director.tick(0.125, { blinkWeight: 0.25, vowelWeight: 0.2 });
+    expect(harness.procedural.at(-1)?.attention).toEqual({
+      category: "neutral",
+      target: { x: 0.5, y: 0.5 },
+    });
+
+    harness.director.setPointer({ x: 1, y: 0, directInteraction: true });
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      mode: "working",
+      reducedMotion: true,
+    }));
     harness.director.tick(0.125, {
       blinkWeight: 0.25,
-      unattendedGaze: { x: 1, y: 1 },
       vowelWeight: 0.2,
     });
-    expect(harness.procedural.at(-1)).toMatchObject({
+    expect(harness.procedural.at(-1)).toEqual({
+      attention: {
+        category: "work",
+        target: { x: 0.5, y: 0.45 },
+      },
       blinkWeight: 0.25,
-      pointer: null,
-      unattendedGaze: null,
+      vowelWeight: 0.2,
     });
   });
 });
@@ -312,6 +357,7 @@ function createHarness() {
     completion: () => void;
   }> = [];
   const completed: bigint[] = [];
+  const attentionCategories: string[] = [];
   const cancelReaction = vi.fn();
   const sink: BehaviorSink = {
     applyPersistent: (behavior) => persistent.push(behavior),
@@ -321,8 +367,13 @@ function createHarness() {
       reactions.push({ reaction, generation, completion });
     },
   };
-  const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
+  const director = new BehaviorDirector(
+    sink,
+    (sequence) => completed.push(sequence),
+    (category) => attentionCategories.push(category),
+  );
   return {
+    attentionCategories,
     cancelReaction,
     completed,
     complete: (index: number) => reactions[index]?.completion(),

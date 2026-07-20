@@ -584,7 +584,6 @@ class FakeAmbient implements RuntimeAmbient {
   public reset = vi.fn();
   public tick = vi.fn((): AmbientFrame => ({
     blinkWeight: 0,
-    unattendedGaze: null,
     vowelWeight: 0,
   }));
 }

@@ -1,4 +1,8 @@
-import type { NormalizedTarget } from "./protocol";
+import {
+  BehaviorTuning,
+  type PhysiologyTuning,
+} from "./behaviorTuning";
+import type { SemanticAttentionCategory } from "./attention";
 
 export interface AmbientClock {
   nowMilliseconds(): number;
@@ -6,38 +10,75 @@ export interface AmbientClock {
 
 export interface AmbientFrame {
   blinkWeight: number;
-  unattendedGaze: NormalizedTarget | null;
   vowelWeight: number;
 }
 
 export interface AmbientConfiguration {
-  reducedMotion: boolean;
   speaking: boolean;
 }
 
 export class AmbientScheduler {
   private configuration: AmbientConfiguration = {
-    reducedMotion: false,
     speaking: false,
   };
   private nextBlinkAt: number;
-  private nextGazeAt: number;
-  private gaze: { target: NormalizedTarget; endsAt: number } | null = null;
+  private blinkStartedAt: number | null = null;
+  private attentionCategory: SemanticAttentionCategory | null = null;
+  private mouthWeight = 0;
+  private mouthTarget = 0;
+  private mouthUpdatedAt: number;
+  private nextMouthTargetAt = Number.POSITIVE_INFINITY;
+  private lastObservedAt: number;
   private disposed = false;
 
   public constructor(
     private readonly clock: AmbientClock,
     private readonly random: () => number,
+    private readonly tuning: PhysiologyTuning = BehaviorTuning.physiology,
   ) {
-    const now = this.clock.nowMilliseconds();
-    this.nextBlinkAt = now + this.randomRange(4_000, 8_000);
-    this.nextGazeAt = now + this.randomRange(8_000, 16_000);
+    const candidate = this.clock.nowMilliseconds();
+    const now = Number.isFinite(candidate) ? candidate : 0;
+    this.lastObservedAt = now;
+    this.mouthUpdatedAt = now;
+    this.nextBlinkAt = now + this.randomRange(
+      this.tuning.blinkMinimumMilliseconds,
+      this.tuning.blinkMaximumMilliseconds,
+    );
   }
 
   public configure(configuration: AmbientConfiguration): void {
+    if (this.disposed) {
+      return;
+    }
+    const now = this.currentTime();
+    this.advanceMouth(now);
+    const speakingChanged = configuration.speaking !== this.configuration.speaking;
     this.configuration = { ...configuration };
-    if (configuration.reducedMotion) {
-      this.gaze = null;
+    if (!speakingChanged) {
+      return;
+    }
+    if (configuration.speaking) {
+      this.sampleMouthTarget(now);
+    } else {
+      this.mouthTarget = 0;
+      this.nextMouthTargetAt = Number.POSITIVE_INFINITY;
+    }
+  }
+
+  public noteAttentionCategory(category: SemanticAttentionCategory): void {
+    if (this.disposed || category === this.attentionCategory) {
+      return;
+    }
+    const hadCategory = this.attentionCategory !== null;
+    this.attentionCategory = category;
+    if (!hadCategory) {
+      return;
+    }
+
+    const now = this.currentTime();
+    this.blinkWeight(now);
+    if (this.blinkStartedAt === null) {
+      this.blinkStartedAt = now;
     }
   }
 
@@ -46,75 +87,110 @@ export class AmbientScheduler {
       return EMPTY_FRAME;
     }
 
-    const now = this.clock.nowMilliseconds();
-    const blinkWeight = this.blinkWeight(now);
-    const unattendedGaze = this.gazeTarget(now);
-    const vowelWeight = this.configuration.speaking
-      ? this.randomRange(0.15, 0.3)
-      : 0;
-    return { blinkWeight, unattendedGaze, vowelWeight };
+    const now = this.currentTime();
+    this.advanceMouth(now);
+    return {
+      blinkWeight: this.blinkWeight(now),
+      vowelWeight: this.mouthWeight,
+    };
   }
 
   public reset(): void {
     if (this.disposed) {
       return;
     }
-    const now = this.clock.nowMilliseconds();
-    this.gaze = null;
-    this.nextBlinkAt = now + this.randomRange(4_000, 8_000);
-    this.nextGazeAt = now + this.randomRange(8_000, 16_000);
+    const now = this.currentTime();
+    this.blinkStartedAt = null;
+    this.nextBlinkAt = now + this.randomRange(
+      this.tuning.blinkMinimumMilliseconds,
+      this.tuning.blinkMaximumMilliseconds,
+    );
+    this.mouthWeight = 0;
+    this.mouthTarget = 0;
+    this.mouthUpdatedAt = now;
+    this.nextMouthTargetAt = Number.POSITIVE_INFINITY;
+    if (this.configuration.speaking) {
+      this.sampleMouthTarget(now);
+    }
   }
 
   public dispose(): void {
     this.disposed = true;
-    this.gaze = null;
+    this.blinkStartedAt = null;
+    this.mouthWeight = 0;
+    this.mouthTarget = 0;
+    this.nextMouthTargetAt = Number.POSITIVE_INFINITY;
   }
 
   private blinkWeight(now: number): number {
-    const elapsed = now - this.nextBlinkAt;
-    if (elapsed < 0) {
-      return 0;
-    }
-    if (elapsed < 90) {
-      return elapsed / 90;
-    }
-    if (elapsed < 120) {
-      return 1;
-    }
-    if (elapsed < 240) {
-      return 1 - (elapsed - 120) / 120;
+    if (this.blinkStartedAt === null) {
+      if (now < this.nextBlinkAt) {
+        return 0;
+      }
+      this.blinkStartedAt = this.nextBlinkAt;
     }
 
-    this.nextBlinkAt = now + this.randomRange(4_000, 8_000);
+    const elapsed = now - this.blinkStartedAt;
+    const holdEndsAt = this.tuning.blinkAttackMilliseconds +
+      this.tuning.blinkHoldMilliseconds;
+    const blinkEndsAt = holdEndsAt + this.tuning.blinkDecayMilliseconds;
+    if (elapsed < this.tuning.blinkAttackMilliseconds) {
+      return Math.max(0, elapsed / this.tuning.blinkAttackMilliseconds);
+    }
+    if (elapsed < holdEndsAt) {
+      return 1;
+    }
+    if (elapsed < blinkEndsAt) {
+      return 1 - (elapsed - holdEndsAt) / this.tuning.blinkDecayMilliseconds;
+    }
+
+    this.blinkStartedAt = null;
+    this.nextBlinkAt = now + this.randomRange(
+      this.tuning.blinkMinimumMilliseconds,
+      this.tuning.blinkMaximumMilliseconds,
+    );
     return 0;
   }
 
-  private gazeTarget(now: number): NormalizedTarget | null {
-    if (this.configuration.reducedMotion) {
-      if (now >= this.nextGazeAt) {
-        this.nextGazeAt = now + this.randomRange(8_000, 16_000);
-      }
-      return null;
+  private advanceMouth(now: number): void {
+    if (now <= this.mouthUpdatedAt) {
+      this.mouthUpdatedAt = now;
+      return;
     }
 
-    if (this.gaze !== null) {
-      if (now < this.gaze.endsAt) {
-        return this.gaze.target;
+    let cursor = this.mouthUpdatedAt;
+    while (cursor < now) {
+      const segmentEnd = this.configuration.speaking
+        ? Math.min(now, this.nextMouthTargetAt)
+        : now;
+      this.mouthWeight = approachExponentially(
+        this.mouthWeight,
+        this.mouthTarget,
+        segmentEnd - cursor,
+        this.configuration.speaking
+          ? this.tuning.mouthAttackMilliseconds
+          : this.tuning.mouthDecayMilliseconds,
+      );
+      cursor = segmentEnd;
+      if (
+        this.configuration.speaking &&
+        cursor >= this.nextMouthTargetAt
+      ) {
+        this.sampleMouthTarget(cursor);
       }
-      this.gaze = null;
-      this.nextGazeAt = now + this.randomRange(8_000, 16_000);
-      return null;
     }
+    this.mouthUpdatedAt = now;
+  }
 
-    if (now < this.nextGazeAt) {
-      return null;
-    }
-    const target = { x: this.randomUnit(), y: this.randomUnit() };
-    this.gaze = {
-      target,
-      endsAt: now + this.randomRange(1_000, 2_000),
-    };
-    return target;
+  private sampleMouthTarget(now: number): void {
+    this.mouthTarget = this.randomRange(
+      this.tuning.mouthWeightMinimum,
+      this.tuning.mouthWeightMaximum,
+    );
+    this.nextMouthTargetAt = now + this.randomRange(
+      this.tuning.mouthTargetMinimumMilliseconds,
+      this.tuning.mouthTargetMaximumMilliseconds,
+    );
   }
 
   private randomRange(minimum: number, maximum: number): number {
@@ -122,12 +198,34 @@ export class AmbientScheduler {
   }
 
   private randomUnit(): number {
-    return Math.min(1, Math.max(0, this.random()));
+    const value = this.random();
+    return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
   }
+
+  private currentTime(): number {
+    const candidate = this.clock.nowMilliseconds();
+    if (!Number.isFinite(candidate) || candidate < this.lastObservedAt) {
+      return this.lastObservedAt;
+    }
+    this.lastObservedAt = candidate;
+    return candidate;
+  }
+}
+
+function approachExponentially(
+  current: number,
+  target: number,
+  elapsedMilliseconds: number,
+  timeConstantMilliseconds: number,
+): number {
+  if (elapsedMilliseconds <= 0) {
+    return current;
+  }
+  const factor = 1 - Math.exp(-elapsedMilliseconds / timeConstantMilliseconds);
+  return current + (target - current) * factor;
 }
 
 const EMPTY_FRAME: AmbientFrame = {
   blinkWeight: 0,
-  unattendedGaze: null,
   vowelWeight: 0,
 };

@@ -1,5 +1,10 @@
 import type { AmbientFrame } from "./ambientScheduler";
 import type {
+  AttentionCategory,
+  ResolvedAttention,
+  SemanticAttentionCategory,
+} from "./attention";
+import type {
   CharacterEvent,
   CharacterSnapshot,
   NormalizedPointer,
@@ -21,21 +26,13 @@ export type BehaviorExpression =
   | "focused"
   | "surprised"
   | "sad";
-export type BehaviorGaze =
-  | "ambient"
-  | "panel"
-  | "user"
-  | "focused"
-  | "searching";
-
 export interface PersistentBehavior {
   motion: "breathing_idle";
   expression: BehaviorExpression;
   expressionWeight: number;
-  gaze: BehaviorGaze;
+  attention: ResolvedAttention<SemanticAttentionCategory>;
   placeholder: boolean;
   speaking: boolean;
-  panelTarget: CharacterSnapshot["panelTarget"];
 }
 
 export interface BehaviorReaction {
@@ -44,7 +41,7 @@ export interface BehaviorReaction {
 }
 
 export interface ProceduralBehavior extends AmbientFrame {
-  pointer: NormalizedTarget | null;
+  attention: ResolvedAttention;
 }
 
 export interface BehaviorSink {
@@ -74,13 +71,14 @@ export class BehaviorDirector {
   private pending: QueuedReaction | null = null;
   private generation = 0;
   private pointerTarget: NormalizedTarget | null = null;
-  private easedPointer: NormalizedTarget = { x: 0.5, y: 0.5 };
-  private allowsProceduralGaze = true;
   private disposed = false;
 
   public constructor(
     private readonly sink: BehaviorSink,
     private readonly onReactionCompleted?: (sequence: bigint) => void,
+    private readonly onAttentionCategoryChanged?: (
+      category: SemanticAttentionCategory,
+    ) => void,
   ) {}
 
   public get hasActiveReaction(): boolean {
@@ -145,37 +143,36 @@ export class BehaviorDirector {
 
   public setPointer(pointer: NormalizedPointer | null): void {
     if (!this.disposed) {
-      this.pointerTarget = pointer;
+      this.pointerTarget = pointer === null
+        ? null
+        : { x: pointer.x, y: pointer.y };
     }
   }
 
-  public tick(delta: number, ambient: AmbientFrame): void {
+  public tick(_delta: number, ambient: AmbientFrame): void {
     if (this.disposed) {
       return;
     }
 
     const reducedMotion = this.snapshot?.reducedMotion ?? false;
-    let pointer: NormalizedTarget | null = null;
+    let attention: ResolvedAttention = this.snapshot === null
+      ? cloneAttention(NEUTRAL_ATTENTION)
+      : persistentBehavior(this.snapshot).attention;
     if (
-      this.allowsProceduralGaze &&
+      attention.category === "neutral" &&
       !reducedMotion &&
       this.pointerTarget !== null
     ) {
-      const factor = pointerEasingFactor(delta);
-      this.easedPointer = {
-        x: this.easedPointer.x + (this.pointerTarget.x - this.easedPointer.x) * factor,
-        y: this.easedPointer.y + (this.pointerTarget.y - this.easedPointer.y) * factor,
+      attention = {
+        category: "pointer",
+        target: { ...this.pointerTarget },
       };
-      pointer = { ...this.easedPointer };
     }
 
     this.sink.applyProcedural({
+      attention,
       blinkWeight: ambient.blinkWeight,
-      unattendedGaze: reducedMotion || !this.allowsProceduralGaze
-        ? null
-        : ambient.unattendedGaze,
       vowelWeight: ambient.vowelWeight,
-      pointer,
     });
   }
 
@@ -206,9 +203,15 @@ export class BehaviorDirector {
       this.cancelReactionGeneration(false);
     }
     this.snapshot = snapshot;
-    this.allowsProceduralGaze = persistent.gaze === "ambient";
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
+    }
+    if (
+      previous === null ||
+      persistentBehavior(previous).attention.category !==
+        persistent.attention.category
+    ) {
+      this.onAttentionCategoryChanged?.(persistent.attention.category);
     }
     if (this.active === null && this.pending !== null) {
       const pending = this.pending;
@@ -222,8 +225,6 @@ export class BehaviorDirector {
     this.snapshot = null;
     this.highestSequence = null;
     this.pointerTarget = null;
-    this.easedPointer = { x: 0.5, y: 0.5 };
-    this.allowsProceduralGaze = true;
   }
 
   private cancelReactionGeneration(clearPending = true): void {
@@ -291,22 +292,16 @@ function samePersistentBehavior(
   return before.motion === after.motion &&
     before.expression === after.expression &&
     before.expressionWeight === after.expressionWeight &&
-    before.gaze === after.gaze &&
+    before.attention.category === after.attention.category &&
+    sameTarget(before.attention.target, after.attention.target) &&
     before.placeholder === after.placeholder &&
-    before.speaking === after.speaking &&
-    (
-      before.gaze !== "panel" ||
-      sameTarget(before.panelTarget, after.panelTarget)
-    );
-}
-
-export function pointerEasingFactor(delta: number): number {
-  return 1 - Math.exp(-8 * Math.max(0, delta));
+    before.speaking === after.speaking;
 }
 
 function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
   let expression: BehaviorExpression = "neutral";
-  let gaze: BehaviorGaze = "ambient";
+  let attention: ResolvedAttention<SemanticAttentionCategory> =
+    cloneAttention(NEUTRAL_ATTENTION);
   let expressionWeight = 1;
   let placeholder = false;
 
@@ -316,24 +311,23 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
       break;
     case "connecting":
       expression = "searching";
-      gaze = "searching";
       break;
     case "needsFolder":
-      gaze = "panel";
+      attention = panelOrUserAttention(snapshot.panelTarget);
       break;
     case "working":
       expression = "focused";
-      gaze = "focused";
+      attention = cloneAttention(WORK_ATTENTION);
       placeholder = !snapshot.isStreaming;
       break;
     case "needsApproval":
     case "needsAttention":
       expression = "surprised";
-      gaze = "panel";
+      attention = panelOrUserAttention(snapshot.panelTarget);
       break;
     case "needsInput":
       expression = "surprised";
-      gaze = "user";
+      attention = panelOrUserAttention(snapshot.panelTarget);
       break;
     case "error":
       expression = "sad";
@@ -348,10 +342,26 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
     motion: "breathing_idle",
     expression,
     expressionWeight,
-    gaze,
+    attention,
     placeholder,
     speaking: snapshot.isStreaming,
-    panelTarget: snapshot.panelTarget,
+  };
+}
+
+function panelOrUserAttention(
+  panelTarget: CharacterSnapshot["panelTarget"],
+): ResolvedAttention<SemanticAttentionCategory> {
+  return panelTarget === null
+    ? cloneAttention(USER_ATTENTION)
+    : { category: "panel", target: { ...panelTarget } };
+}
+
+function cloneAttention<Category extends AttentionCategory>(
+  attention: ResolvedAttention<Category>,
+): ResolvedAttention<Category> {
+  return {
+    category: attention.category,
+    target: { ...attention.target },
   };
 }
 
@@ -395,3 +405,16 @@ function eventPriority(event: CharacterEvent): number {
       return 3;
   }
 }
+
+const NEUTRAL_ATTENTION: ResolvedAttention<"neutral"> = {
+  category: "neutral",
+  target: { x: 0.5, y: 0.5 },
+};
+const USER_ATTENTION: ResolvedAttention<"user"> = {
+  category: "user",
+  target: { x: 0.5, y: 0.35 },
+};
+const WORK_ATTENTION: ResolvedAttention<"work"> = {
+  category: "work",
+  target: { x: 0.5, y: 0.45 },
+};

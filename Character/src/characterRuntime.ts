@@ -191,7 +191,6 @@ export class ProductionCharacterRuntime {
       this.rejectedAvatar = null;
     }
     this.options.ambient.configure({
-      reducedMotion: snapshot.reducedMotion,
       speaking: snapshot.isStreaming,
     });
     this.options.playback.setReducedMotion(snapshot.reducedMotion);

@@ -7,11 +7,15 @@ import type {
   PersistentBehavior,
   ProceduralBehavior,
 } from "./behaviorDirector";
+import type { AttentionCategory, ResolvedAttention } from "./attention";
+import {
+  BehaviorTuning,
+  type AttentionTuning,
+} from "./behaviorTuning";
 import {
   PERSISTENT_MOTION_ID,
   type MotionId,
 } from "./catalog";
-import type { NormalizedTarget } from "./protocol";
 
 export interface BehaviorMotionPort {
   requestMotion(id: MotionId): void;
@@ -27,30 +31,34 @@ const DEFAULT_PERSISTENT: PersistentBehavior = {
   motion: "breathing_idle",
   expression: "neutral",
   expressionWeight: 1,
-  gaze: "ambient",
+  attention: { category: "neutral", target: { x: 0.5, y: 0.5 } },
   placeholder: false,
   speaking: false,
-  panelTarget: null,
 };
 const DEFAULT_PROCEDURAL: ProceduralBehavior = {
+  attention: { category: "neutral", target: { x: 0.5, y: 0.5 } },
   blinkWeight: 0,
-  unattendedGaze: null,
   vowelWeight: 0,
-  pointer: null,
 };
 
 export class VrmBehaviorApplicator implements BehaviorSink {
   private persistent = DEFAULT_PERSISTENT;
   private procedural = DEFAULT_PROCEDURAL;
+  private interpolatedTarget = { x: 0.5, y: 0.5 };
 
-  public constructor(private readonly motionPort: BehaviorMotionPort) {}
+  public constructor(
+    private readonly motionPort: BehaviorMotionPort,
+    private readonly attentionTuning: AttentionTuning = BehaviorTuning.attention,
+  ) {}
 
   public applyPersistent(behavior: PersistentBehavior): void {
     this.persistent = {
       ...behavior,
-      panelTarget: behavior.panelTarget === null
-        ? null
-        : { ...behavior.panelTarget },
+      attention: cloneAttention(behavior.attention),
+    };
+    this.procedural = {
+      ...this.procedural,
+      attention: cloneAttention(behavior.attention),
     };
     this.motionPort.requestMotion(behavior.motion);
   }
@@ -58,10 +66,7 @@ export class VrmBehaviorApplicator implements BehaviorSink {
   public applyProcedural(behavior: ProceduralBehavior): void {
     this.procedural = {
       ...behavior,
-      pointer: behavior.pointer === null ? null : { ...behavior.pointer },
-      unattendedGaze: behavior.unattendedGaze === null
-        ? null
-        : { ...behavior.unattendedGaze },
+      attention: cloneAttention(behavior.attention),
     };
   }
 
@@ -78,7 +83,7 @@ export class VrmBehaviorApplicator implements BehaviorSink {
     this.motionPort.requestMotion(PERSISTENT_MOTION_ID);
   }
 
-  public applyTo(vrm: VRM): void {
+  public applyTo(vrm: VRM, deltaSeconds: number): void {
     const expressions = vrm.expressionManager;
     if (expressions !== undefined) {
       expressions.resetValues();
@@ -87,24 +92,50 @@ export class VrmBehaviorApplicator implements BehaviorSink {
       expressions.setValue("aa", this.procedural.vowelWeight);
     }
 
+    const factor = gazeInterpolationFactor(
+      deltaSeconds,
+      this.attentionTuning.gazeTimeConstantMilliseconds,
+    );
+    const target = this.procedural.attention.target;
+    this.interpolatedTarget = {
+      x: this.interpolatedTarget.x +
+        (target.x - this.interpolatedTarget.x) * factor,
+      y: this.interpolatedTarget.y +
+        (target.y - this.interpolatedTarget.y) * factor,
+    };
+
     const lookAt = vrm.lookAt;
     if (lookAt === undefined) {
       return;
     }
     lookAt.autoUpdate = false;
-    const target = gazeTarget(this.persistent, this.procedural);
-    if (target === null) {
-      lookAt.reset();
-      return;
-    }
     const worldTarget = new Vector3(
-      (target.x - 0.5) * 2,
-      1.4 + (0.5 - target.y) * 1.5,
+      (this.interpolatedTarget.x - 0.5) * 2,
+      1.4 + (0.5 - this.interpolatedTarget.y) * 1.5,
       2.5,
     );
     vrm.scene.localToWorld(worldTarget);
     lookAt.lookAt(worldTarget);
   }
+}
+
+function cloneAttention<Category extends AttentionCategory>(
+  attention: ResolvedAttention<Category>,
+): ResolvedAttention<Category> {
+  return {
+    category: attention.category,
+    target: { ...attention.target },
+  };
+}
+
+function gazeInterpolationFactor(
+  deltaSeconds: number,
+  timeConstantMilliseconds: number,
+): number {
+  const elapsedMilliseconds = Number.isFinite(deltaSeconds)
+    ? Math.max(0, deltaSeconds) * 1_000
+    : 0;
+  return 1 - Math.exp(-elapsedMilliseconds / timeConstantMilliseconds);
 }
 
 interface ExpressionWriter {
@@ -133,23 +164,5 @@ function applyStateExpression(
       break;
     case "neutral":
       break;
-  }
-}
-
-function gazeTarget(
-  persistent: PersistentBehavior,
-  procedural: ProceduralBehavior,
-): NormalizedTarget | null {
-  switch (persistent.gaze) {
-    case "panel":
-      return persistent.panelTarget;
-    case "user":
-      return { x: 0.5, y: 0.35 };
-    case "focused":
-      return { x: 0.5, y: 0.45 };
-    case "searching":
-      return { x: 0.65, y: 0.42 };
-    case "ambient":
-      return procedural.pointer ?? procedural.unattendedGaze;
   }
 }
