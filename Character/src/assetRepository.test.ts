@@ -54,7 +54,7 @@ describe("AssetRepository", () => {
   it("clears a failed motion request so initialization can retry", async () => {
     let attempt = 0;
     const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
-      if (url.endsWith("standing_idle.vrma") && attempt++ === 0) {
+      if (url.endsWith("Standard Idle.vrma") && attempt++ === 0) {
         throw new Error("offline");
       }
 
@@ -63,12 +63,12 @@ describe("AssetRepository", () => {
     const repository = new AssetRepository({ loadAsync }, "/");
 
     await expect(repository.loadMotions()).rejects.toThrow(
-      "Unable to load motions/standing_idle.vrma: offline",
+      "Unable to load motions-v2/Standard Idle.vrma: offline",
     );
     const retried = await repository.loadMotions();
 
-    expect(retried.size).toBe(6);
-    expect(loadAsync).toHaveBeenCalledTimes(12);
+    expect(retried.size).toBe(MOTIONS.length);
+    expect(loadAsync).toHaveBeenCalledTimes(MOTIONS.length * 2);
   });
 
   it("rejects malformed motion files", async () => {
@@ -78,7 +78,7 @@ describe("AssetRepository", () => {
     const repository = new AssetRepository({ loadAsync }, "/");
 
     await expect(repository.loadMotions()).rejects.toThrow(
-      "motions/standing_idle.vrma did not contain exactly one VRM animation",
+      "motions-v2/Standard Idle.vrma did not contain exactly one VRM animation",
     );
   });
 

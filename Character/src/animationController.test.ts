@@ -131,7 +131,7 @@ describe("AnimationController", () => {
 
     expect(harness.assets.loadMotions).toHaveBeenCalledOnce();
     expect(harness.assets.loadAvatar).toHaveBeenCalledWith("female");
-    expect(harness.clips.size).toBe(6);
+    expect(harness.clips.size).toBe(MOTIONS.length);
     expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
     expect(harness.committed).toEqual([harness.avatars.female]);
     expect(harness.controller.snapshot).toEqual({
@@ -162,9 +162,9 @@ describe("AnimationController", () => {
 
     expect(harness.assets.loadMotions).toHaveBeenCalledOnce();
     expect(harness.assets.loadAvatar).toHaveBeenNthCalledWith(2, "male");
-    expect(harness.createdClips).toHaveLength(12);
-    expect(harness.createdClips.slice(6).map(({ vrm }) => vrm)).toEqual(
-      Array(6).fill(harness.avatars.male),
+    expect(harness.createdClips).toHaveLength(MOTIONS.length * 2);
+    expect(harness.createdClips.slice(MOTIONS.length).map(({ vrm }) => vrm)).toEqual(
+      Array(MOTIONS.length).fill(harness.avatars.male),
     );
     expect(harness.disposed).toEqual([harness.avatars.female]);
     expect(harness.scene.children).toEqual([harness.avatars.male.scene]);
@@ -196,7 +196,7 @@ describe("AnimationController", () => {
     await expect(first).resolves.toBe("superseded");
 
     expect(harness.loadAvatar).toHaveBeenCalledTimes(2);
-    expect(harness.createdClips).toHaveLength(6);
+    expect(harness.createdClips).toHaveLength(MOTIONS.length);
     expect(harness.disposed).toEqual([harness.avatars.male]);
     expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
     expect(harness.controller.snapshot).toMatchObject({
@@ -321,24 +321,24 @@ describe("AnimationController", () => {
 
     harness.controller.requestMotion("arms_dance");
     harness.controller.update(0.125);
-    harness.controller.requestMotion("talking");
+    harness.controller.requestMotion("standing_greeting");
     harness.controller.requestMotion("snake_dance");
     harness.controller.update(0.125);
 
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
-    const talking = mixer.existingAction(harness.clips.get("talking")!)!;
+    const standingGreeting = mixer.existingAction(harness.clips.get("standing_greeting")!)!;
     const snake_dance = mixer.existingAction(harness.clips.get("snake_dance")!)!;
     expect(harness.controller.snapshot.motion).toBe("snake_dance");
     expect(pose.isRunning()).toBe(false);
     expect(arms_dance.isRunning()).toBe(true);
-    expect(talking.isRunning()).toBe(false);
+    expect(standingGreeting.isRunning()).toBe(false);
     expect(snake_dance.isRunning()).toBe(true);
 
     harness.controller.update(0.25);
 
     expect(arms_dance.isRunning()).toBe(false);
-    expect(talking.isRunning()).toBe(false);
+    expect(standingGreeting.isRunning()).toBe(false);
     expect(snake_dance.isRunning()).toBe(true);
   });
 

@@ -10,6 +10,8 @@
     "dev": "vite",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "sync:assets": "node scripts/sync-asset-manifest.mjs",
+    "check:asset-sync": "node scripts/sync-asset-manifest.mjs --check",
     "build": "npm run typecheck && vite build",
     "build:production": "npm run typecheck && vite build --config vite.production.config.ts --configLoader native",
     "sync:embedded": "npm run typecheck && vite build --config vite.embedded.config.ts --configLoader native",

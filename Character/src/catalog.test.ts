@@ -5,6 +5,8 @@ import {
   MOTIONS,
   ONE_SHOT_MOTION_IDS,
   PERSISTENT_MOTION_ID,
+  QUARANTINED_MOTIONS,
+  persistentMotionFor,
 } from "./catalog";
 
 describe("asset catalog", () => {
@@ -15,59 +17,19 @@ describe("asset catalog", () => {
     ]);
   });
 
-  it("contains all six supplied motions with Standing Idle persistent", () => {
-    expect(MOTIONS).toEqual([
-      {
-        id: "standing_idle",
-        label: "Standing Idle",
-        path: "motions/standing_idle.vrma",
-        role: "persistent",
-        persistentSuitable: true,
-      },
-      {
-        id: "talking",
-        label: "Talking",
-        path: "motions/talking.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "nod",
-        label: "Thoughtful Head Nod",
-        path: "motions/thoughtful_head_nod.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "head_shake",
-        label: "Thoughtful Head Shake",
-        path: "motions/thoughtful_head_shake.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "arms_dance",
-        label: "Arms Hip Hop Dance",
-        path: "motions/arms_hip_hop_dance.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "snake_dance",
-        label: "Snake Hip Hop Dance",
-        path: "motions/snake_hip_hop_dance.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-    ]);
-
+  it("contains the production and quarantined motion inventory", () => {
+    expect(AVATARS.map(({ id }) => id)).toEqual(["female", "male"]);
+    expect(MOTIONS).toHaveLength(31);
+    expect(MOTIONS[0]).toEqual({
+      id: "standing_idle",
+      label: "Standard Idle",
+      path: "motions-v2/Standard Idle.vrma",
+      role: "persistent",
+      loop: "repeat",
+    });
+    expect(QUARANTINED_MOTIONS.map(({ id }) => id)).toEqual(["idle_transition"]);
     expect(PERSISTENT_MOTION_ID).toBe("standing_idle");
-    expect(ONE_SHOT_MOTION_IDS).toEqual([
-      "talking",
-      "nod",
-      "head_shake",
-      "arms_dance",
-      "snake_dance",
-    ]);
+    expect(ONE_SHOT_MOTION_IDS).toHaveLength(30);
+    expect(persistentMotionFor("talking")).toBe("standing_idle");
   });
 });

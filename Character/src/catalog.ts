@@ -1,66 +1,24 @@
-export const AVATARS = [
-  { id: "female", label: "Female", path: "models/female.vrm" },
-  { id: "male", label: "Male", path: "models/male.vrm" },
-] as const;
+import {
+  GENERATED_AVATARS,
+  GENERATED_MOTIONS,
+  GENERATED_QUARANTINED_MOTIONS,
+} from "./catalog.generated";
 
+export const AVATARS = GENERATED_AVATARS;
+export const MOTIONS = GENERATED_MOTIONS;
+export const QUARANTINED_MOTIONS = GENERATED_QUARANTINED_MOTIONS;
 export type AvatarId = (typeof AVATARS)[number]["id"];
+type MotionDefinition = (typeof MOTIONS)[number];
+export type MotionId = MotionDefinition["id"];
+export type PersistentMotionId = Extract<MotionDefinition, { role: "persistent" }>["id"];
+export type OneShotMotionId = Extract<MotionDefinition, { role: "oneShot" }>["id"];
 
-export const MOTIONS = [
-  {
-    id: "standing_idle",
-    label: "Standing Idle",
-    path: "motions/standing_idle.vrma",
-    role: "persistent",
-    persistentSuitable: true,
-  },
-  {
-    id: "talking",
-    label: "Talking",
-    path: "motions/talking.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "nod",
-    label: "Thoughtful Head Nod",
-    path: "motions/thoughtful_head_nod.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "head_shake",
-    label: "Thoughtful Head Shake",
-    path: "motions/thoughtful_head_shake.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "arms_dance",
-    label: "Arms Hip Hop Dance",
-    path: "motions/arms_hip_hop_dance.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "snake_dance",
-    label: "Snake Hip Hop Dance",
-    path: "motions/snake_hip_hop_dance.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-] as const;
-
-export type MotionId = (typeof MOTIONS)[number]["id"];
-export type MotionRole = (typeof MOTIONS)[number]["role"];
-
-export const PERSISTENT_MOTION_ID = "standing_idle" as const;
-export const ONE_SHOT_MOTION_IDS = [
-  "talking",
-  "nod",
-  "head_shake",
-  "arms_dance",
-  "snake_dance",
-] as const satisfies readonly MotionId[];
+export const PERSISTENT_MOTION_ID: PersistentMotionId = "standing_idle";
+export const ONE_SHOT_MOTION_IDS = MOTIONS
+  .filter((motion): motion is Extract<MotionDefinition, { role: "oneShot" }> =>
+    motion.role === "oneShot"
+  )
+  .map(({ id }) => id);
 
 export function avatarDefinition(id: AvatarId): (typeof AVATARS)[number] {
   const definition = AVATARS.find((candidate) => candidate.id === id);
@@ -72,7 +30,7 @@ export function avatarDefinition(id: AvatarId): (typeof AVATARS)[number] {
   return definition;
 }
 
-export function motionDefinition(id: MotionId): (typeof MOTIONS)[number] {
+export function motionDefinition(id: MotionId): MotionDefinition {
   const definition = MOTIONS.find((candidate) => candidate.id === id);
 
   if (definition === undefined) {
@@ -82,6 +40,8 @@ export function motionDefinition(id: MotionId): (typeof MOTIONS)[number] {
   return definition;
 }
 
-export function persistentMotionFor(id: "standing_idle" | "talking"): MotionId {
-  return motionDefinition(id).persistentSuitable ? id : PERSISTENT_MOTION_ID;
+export function persistentMotionFor(
+  _id: "standing_idle" | "talking",
+): PersistentMotionId {
+  return PERSISTENT_MOTION_ID;
 }
