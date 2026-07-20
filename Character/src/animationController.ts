@@ -17,6 +17,10 @@ import {
   type AvatarId,
   type MotionId,
 } from "./catalog";
+import {
+  BehaviorTuning,
+  type PlaybackTuning,
+} from "./behaviorTuning";
 
 export type AvatarSwitchResult = "applied" | "superseded";
 
@@ -52,7 +56,19 @@ export interface AnimationControllerOptions {
   preflightAvatar?: (vrm: VRM) => void;
   onTransitionStarted?: (motion: MotionId) => void;
   applyBehavior?: (vrm: VRM, delta: number) => void;
+  playbackTuning?: PlaybackTuning;
 }
+
+export type OneShotLifecyclePhase = "started" | "finished" | "cancelled";
+
+export interface OneShotLifecycleEvent {
+  generation: number;
+  phase: OneShotLifecyclePhase;
+}
+
+export type OneShotLifecycleListener = (
+  event: OneShotLifecycleEvent,
+) => void;
 
 interface PlaybackBundle {
   vrm: VRM;
@@ -70,29 +86,29 @@ interface AvatarRequest {
 interface ActiveFade {
   source: AnimationAction;
   target: AnimationAction;
-  targetId: MotionId;
   remaining: number;
 }
 
 interface ActiveOneShot {
+  id: MotionId;
   action: AnimationAction;
   generation: number;
+  playbackGeneration: number;
   returnTo: MotionId;
-  onFinished?: () => void;
+  notify: OneShotLifecycleListener;
+  terminal: boolean;
 }
 
 interface QueuedReturn {
-  generation: number;
-  motion: MotionId;
-  onFinished?: () => void;
+  playbackGeneration: number;
 }
 
-interface MotionRequest {
+interface OneShotRequest {
   id: MotionId;
-  onFinished?: () => void;
+  generation: number;
+  notify: OneShotLifecycleListener;
+  terminal: boolean;
 }
-
-const FADE_DURATION = 0.25;
 
 export class AnimationController {
   private state: ControllerSnapshot = {
@@ -107,14 +123,20 @@ export class AnimationController {
   private avatarGeneration = 0;
   private avatarRequest: AvatarRequest | null = null;
   private fade: ActiveFade | null = null;
-  private pendingRequest: MotionRequest | null = null;
+  private pendingOneShot: OneShotRequest | null = null;
   private playbackGeneration = 0;
   private persistentMotion: MotionId = PERSISTENT_MOTION_ID;
   private oneShot: ActiveOneShot | null = null;
   private queuedReturn: QueuedReturn | null = null;
+  private highestOneShotGeneration: number | null = null;
+  private oneShotCancellationFloor: number | null = null;
+  private acceptsOneShotRequests = true;
   private disposed = false;
+  private readonly playbackTuning: PlaybackTuning;
 
-  public constructor(private readonly options: AnimationControllerOptions) {}
+  public constructor(private readonly options: AnimationControllerOptions) {
+    this.playbackTuning = options.playbackTuning ?? BehaviorTuning.playback;
+  }
 
   public get snapshot(): ControllerSnapshot {
     return { ...this.state };
@@ -184,44 +206,112 @@ export class AnimationController {
     return promise;
   }
 
-  public requestMotion(id: MotionId, onFinished?: () => void): void {
-    if (this.bundle === null || this.state.motion === null) {
+  public requestPersistentMotion(id: MotionId): void {
+    if (motionDefinition(id).role !== "persistent") {
       return;
     }
 
-    const role = motionDefinition(id).role;
-    if (role === "persistent") {
-      this.persistentMotion = id;
-    }
-
-    if (this.fade !== null) {
-      if (id === this.fade.targetId) {
-        this.pendingRequest = null;
-        if (
-          role === "oneShot" &&
-          this.oneShot?.action === this.fade.target
-        ) {
-          this.playbackGeneration += 1;
-          this.queuedReturn = null;
-          this.oneShot = {
-            action: this.oneShot.action,
-            generation: this.playbackGeneration,
-            returnTo: this.persistentMotion,
-            onFinished,
-          };
-        }
-      } else if (id !== this.pendingRequest?.id) {
-        this.pendingRequest = { id, onFinished };
-      }
+    this.persistentMotion = id;
+    if (this.oneShot !== null) {
+      this.oneShot.returnTo = id;
       return;
     }
-
-    if (id === this.state.motion) {
+    if (this.pendingOneShot !== null) {
+      return;
+    }
+    if (
+      this.bundle === null ||
+      this.state.motion === null ||
+      id === this.state.motion
+    ) {
       return;
     }
 
     this.playbackGeneration += 1;
-    this.startTransition(id, onFinished);
+    this.startPersistentTransition(id);
+  }
+
+  public requestOneShot(
+    id: MotionId,
+    generation: number,
+    notify: OneShotLifecycleListener,
+  ): void {
+    const request: OneShotRequest = {
+      id,
+      generation,
+      notify,
+      terminal: false,
+    };
+    if (
+      this.highestOneShotGeneration !== null &&
+      generation <= this.highestOneShotGeneration
+    ) {
+      return;
+    }
+    this.highestOneShotGeneration = generation;
+    if (
+      this.oneShotCancellationFloor !== null &&
+      generation <= this.oneShotCancellationFloor
+    ) {
+      this.cancelRequest(request);
+      return;
+    }
+    if (
+      this.disposed ||
+      !this.acceptsOneShotRequests ||
+      this.bundle === null ||
+      this.state.motion === null ||
+      motionDefinition(id).role !== "oneShot"
+    ) {
+      this.cancelRequest(request);
+      return;
+    }
+
+    if (this.state.motion === id) {
+      this.cancelOutstandingOneShots();
+      this.playbackGeneration += 1;
+      this.cancelRequest(request);
+      this.returnToPersistentMotion();
+      return;
+    }
+
+    this.cancelOutstandingOneShots();
+
+    if (this.fade !== null) {
+      this.pendingOneShot = request;
+      return;
+    }
+
+    this.startOneShot(request);
+  }
+
+  public cancelOneShot(generation: number): void {
+    this.oneShotCancellationFloor = Math.max(
+      this.oneShotCancellationFloor ?? generation,
+      generation,
+    );
+    let cancelled = false;
+    if (
+      this.pendingOneShot !== null &&
+      this.pendingOneShot.generation <= generation
+    ) {
+      const pending = this.pendingOneShot;
+      this.pendingOneShot = null;
+      this.cancelRequest(pending);
+      cancelled = true;
+    }
+    if (this.oneShot !== null && this.oneShot.generation <= generation) {
+      const active = this.oneShot;
+      this.oneShot = null;
+      this.queuedReturn = null;
+      this.playbackGeneration += 1;
+      this.cancelRequest(active);
+      cancelled = true;
+    }
+
+    if (cancelled) {
+      this.returnToPersistentMotion();
+    }
   }
 
   public update(delta: number): void {
@@ -238,11 +328,10 @@ export class AnimationController {
       if (this.fade.remaining <= 0) {
         this.fade.source.stop();
         this.fade = null;
-        const pending = this.pendingRequest;
-        this.pendingRequest = null;
-        if (pending !== null && pending.id !== this.state.motion) {
-          this.playbackGeneration += 1;
-          this.startTransition(pending.id, pending.onFinished);
+        const pending = this.pendingOneShot;
+        this.pendingOneShot = null;
+        if (pending !== null) {
+          this.startOneShot(pending);
         }
       }
     }
@@ -251,11 +340,10 @@ export class AnimationController {
     this.queuedReturn = null;
     if (
       queuedReturn !== null &&
-      queuedReturn.generation === this.playbackGeneration &&
-      this.oneShot?.generation === queuedReturn.generation
+      queuedReturn.playbackGeneration === this.playbackGeneration &&
+      this.oneShot?.playbackGeneration === queuedReturn.playbackGeneration
     ) {
-      this.requestMotion(queuedReturn.motion);
-      queuedReturn.onFinished?.();
+      this.finishOneShot(this.oneShot);
     }
   }
 
@@ -271,10 +359,9 @@ export class AnimationController {
     this.disposed = true;
     this.avatarGeneration += 1;
     this.avatarRequest = null;
+    this.cancelOutstandingOneShots();
     this.playbackGeneration += 1;
     this.fade = null;
-    this.pendingRequest = null;
-    this.oneShot = null;
     this.queuedReturn = null;
 
     const bundle = this.bundle;
@@ -314,26 +401,30 @@ export class AnimationController {
       }
       const previous = this.bundle;
 
-      this.options.scene.add(replacement.vrm.scene);
-      this.bundle = replacement;
-      this.playbackGeneration += 1;
-      this.fade = null;
-      this.pendingRequest = null;
-      this.persistentMotion = PERSISTENT_MOTION_ID;
-      this.oneShot = null;
-      this.queuedReturn = null;
-      this.startPersistentPose(replacement);
-      if (previous !== null) {
-        this.disposeBundle(previous);
-      }
+      this.acceptsOneShotRequests = false;
+      try {
+        this.options.scene.add(replacement.vrm.scene);
+        this.cancelOutstandingOneShots();
+        this.bundle = replacement;
+        this.playbackGeneration += 1;
+        this.fade = null;
+        this.persistentMotion = PERSISTENT_MOTION_ID;
+        this.queuedReturn = null;
+        this.startPersistentPose(replacement);
+        if (previous !== null) {
+          this.disposeBundle(previous);
+        }
 
-      this.updateState({
-        avatar: id,
-        requestedAvatar: null,
-        motion: PERSISTENT_MOTION_ID,
-        loading: false,
-        error: null,
-      });
+        this.updateState({
+          avatar: id,
+          requestedAvatar: null,
+          motion: PERSISTENT_MOTION_ID,
+          loading: false,
+          error: null,
+        });
+      } finally {
+        this.acceptsOneShotRequests = !this.disposed;
+      }
       return "applied";
     } catch (error) {
       if (vrm !== null) {
@@ -395,12 +486,11 @@ export class AnimationController {
         this.bundle?.mixer === mixer &&
         oneShot !== null &&
         event.action === oneShot.action &&
-        oneShot.generation === this.playbackGeneration
+        oneShot.playbackGeneration === this.playbackGeneration &&
+        this.queuedReturn === null
       ) {
         this.queuedReturn = {
-          generation: oneShot.generation,
-          motion: oneShot.returnTo,
-          onFinished: oneShot.onFinished,
+          playbackGeneration: oneShot.playbackGeneration,
         };
       }
     };
@@ -423,9 +513,44 @@ export class AnimationController {
     pose.play();
   }
 
-  private startTransition(id: MotionId, onFinished?: () => void): void {
-    if (this.bundle === null || this.state.motion === null) {
+  private startPersistentTransition(id: MotionId): void {
+    const target = this.startTransition(id, "persistent");
+    if (target === null) {
       return;
+    }
+
+    this.persistentMotion = id;
+  }
+
+  private startOneShot(request: OneShotRequest): void {
+    if (this.bundle === null || this.state.motion === null) {
+      this.cancelRequest(request);
+      return;
+    }
+
+    this.playbackGeneration += 1;
+    const playbackGeneration = this.playbackGeneration;
+    const action = this.startTransition(request.id, "oneShot");
+    if (action === null) {
+      this.cancelRequest(request);
+      return;
+    }
+
+    this.oneShot = {
+      ...request,
+      action,
+      playbackGeneration,
+      returnTo: this.persistentMotion,
+    };
+    this.notify(request, "started");
+  }
+
+  private startTransition(
+    id: MotionId,
+    role: "persistent" | "oneShot",
+  ): AnimationAction | null {
+    if (this.bundle === null || this.state.motion === null) {
+      return null;
     }
 
     const source = this.bundle.actions.get(this.state.motion);
@@ -434,7 +559,6 @@ export class AnimationController {
       throw new Error(`Missing action for transition to ${id}`);
     }
 
-    const role = motionDefinition(id).role;
     target
       .reset()
       .setLoop(
@@ -445,27 +569,94 @@ export class AnimationController {
       .setEffectiveWeight(1);
     target.clampWhenFinished = role === "oneShot";
     target.play();
-    source.crossFadeTo(target, FADE_DURATION, false);
+    const crossfadeSeconds = this.playbackTuning.crossfadeMilliseconds / 1_000;
+    source.crossFadeTo(target, crossfadeSeconds, false);
 
-    if (role === "persistent") {
-      this.persistentMotion = id;
-      this.oneShot = null;
-    } else {
-      this.oneShot = {
-        action: target,
-        generation: this.playbackGeneration,
-        returnTo: this.persistentMotion,
-        onFinished,
-      };
-    }
     this.fade = {
       source,
       target,
-      targetId: id,
-      remaining: FADE_DURATION,
+      remaining: crossfadeSeconds,
     };
     this.updateState({ motion: id });
     this.options.onTransitionStarted?.(id);
+    return target;
+  }
+
+  private finishOneShot(oneShot: ActiveOneShot): void {
+    if (this.oneShot !== oneShot) {
+      return;
+    }
+
+    this.oneShot = null;
+    this.queuedReturn = null;
+    this.playbackGeneration += 1;
+    this.startPersistentTransition(oneShot.returnTo);
+    this.notify(oneShot, "finished");
+  }
+
+  private returnToPersistentMotion(): void {
+    if (
+      this.bundle === null ||
+      this.state.motion === null ||
+      this.state.motion === this.persistentMotion
+    ) {
+      return;
+    }
+
+    this.playbackGeneration += 1;
+    this.startPersistentTransition(this.persistentMotion);
+  }
+
+  private cancelOutstandingOneShots(): void {
+    const wasAcceptingRequests = this.acceptsOneShotRequests;
+    this.acceptsOneShotRequests = false;
+    try {
+      if (this.pendingOneShot !== null) {
+        const pending = this.pendingOneShot;
+        this.pendingOneShot = null;
+        this.cancelRequest(pending);
+      }
+      if (this.oneShot !== null) {
+        const active = this.oneShot;
+        this.oneShot = null;
+        this.cancelRequest(active);
+      }
+      this.queuedReturn = null;
+    } finally {
+      this.acceptsOneShotRequests = wasAcceptingRequests && !this.disposed;
+    }
+  }
+
+  private cancelRequest(request: OneShotRequest): void {
+    if (request.terminal) {
+      return;
+    }
+    request.terminal = true;
+    this.deliverLifecycle(request, "cancelled");
+  }
+
+  private notify(
+    request: OneShotRequest,
+    phase: Exclude<OneShotLifecyclePhase, "cancelled">,
+  ): void {
+    if (request.terminal) {
+      return;
+    }
+    if (phase === "finished") {
+      request.terminal = true;
+    }
+    this.deliverLifecycle(request, phase);
+  }
+
+  private deliverLifecycle(
+    request: OneShotRequest,
+    phase: OneShotLifecyclePhase,
+  ): void {
+    try {
+      request.notify({ generation: request.generation, phase });
+    } catch {
+      // Lifecycle observers must not compromise mixer/resource ownership.
+    }
   }
 
   private disposeBundle(bundle: PlaybackBundle): void {

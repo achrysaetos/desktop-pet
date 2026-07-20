@@ -5,6 +5,7 @@ import { AssetRepository, createAssetLoader } from "./assetRepository";
 import {
   AVATARS,
   MOTIONS,
+  motionDefinition,
   type AvatarId,
   type MotionId,
 } from "./catalog";
@@ -54,8 +55,15 @@ const controller = new AnimationController({
   preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
 });
 
+let oneShotGeneration = 0;
 for (const [id, button] of motionButtons) {
-  button.addEventListener("click", () => controller.requestMotion(id));
+  button.addEventListener("click", () => {
+    if (motionDefinition(id).role === "persistent") {
+      controller.requestPersistentMotion(id);
+    } else {
+      controller.requestOneShot(id, ++oneShotGeneration, () => undefined);
+    }
+  });
 }
 
 avatarSelect.addEventListener("change", () => {

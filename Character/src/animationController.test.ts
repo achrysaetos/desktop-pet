@@ -13,9 +13,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AnimationController,
   type AnimationAssets,
+  type OneShotLifecycleEvent,
   type PlaybackAdapters,
 } from "./animationController";
 import { MOTIONS, type AvatarId, type MotionId } from "./catalog";
+
+const ignoreLifecycle = (): void => undefined;
 
 function fakeVrm(name: string): VRM {
   const scene = new Group();
@@ -295,7 +298,7 @@ describe("AnimationController", () => {
     const mixer = harness.mixers[0]!;
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
     harness.controller.update(0.125);
 
@@ -319,10 +322,10 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.125);
-    harness.controller.requestMotion("talking");
-    harness.controller.requestMotion("snake_dance");
+    harness.controller.requestOneShot("talking", 2, ignoreLifecycle);
+    harness.controller.requestOneShot("snake_dance", 3, ignoreLifecycle);
     harness.controller.update(0.125);
 
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
@@ -346,9 +349,9 @@ describe("AnimationController", () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.125);
-    harness.controller.requestMotion("snake_dance");
+    harness.controller.requestOneShot("snake_dance", 2, ignoreLifecycle);
 
     expect(harness.transitionStarts).toEqual(["arms_dance"]);
     harness.controller.update(0.125);
@@ -360,16 +363,21 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance");
+    const lifecycle: OneShotLifecycleEvent[] = [];
+    const notify = (event: OneShotLifecycleEvent): void => {
+      lifecycle.push(event);
+    };
+    harness.controller.requestOneShot("arms_dance", 1, notify);
     harness.controller.update(0.25);
     harness.controller.update(1);
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
     const timeBeforeDuplicate = arms_dance.time;
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, notify);
 
     expect(arms_dance.time).toBe(timeBeforeDuplicate);
     expect(harness.controller.snapshot.motion).toBe("arms_dance");
+    expect(lifecycle).toEqual([{ generation: 1, phase: "started" }]);
   });
 
   it("returns a completed one-shot to the previous persistent motion", async () => {
@@ -380,7 +388,7 @@ describe("AnimationController", () => {
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.25);
     harness.controller.update(0.3);
 
@@ -400,7 +408,7 @@ describe("AnimationController", () => {
     harness.durations.set("arms_dance", 0.5);
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.25);
     harness.controller.update(0.3);
 
@@ -412,10 +420,10 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.25);
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
-    harness.controller.requestMotion("snake_dance");
+    harness.controller.requestOneShot("snake_dance", 2, ignoreLifecycle);
     mixer.dispatchEvent({ type: "finished", action: arms_dance, direction: 1 });
     harness.controller.update(0.25);
 
@@ -427,7 +435,7 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const oldMixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.25);
     const oldGreeting = oldMixer.existingAction(
       harness.clips.get("arms_dance")!,
@@ -448,16 +456,17 @@ describe("AnimationController", () => {
     expect(newPose.isRunning()).toBe(true);
   });
 
-  it("preserves one-shot return when a pending motion is cancelled back to the fade target", async () => {
+  it("returns to persistent when the latest request targets the current physical action", async () => {
     const harness = createHarness();
     harness.durations.set("arms_dance", 0.5);
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("arms_dance", 1, ignoreLifecycle);
     harness.controller.update(0.125);
-    harness.controller.requestMotion("snake_dance");
-    harness.controller.requestMotion("arms_dance");
+    harness.controller.requestOneShot("snake_dance", 2, ignoreLifecycle);
+    harness.controller.requestOneShot("arms_dance", 3, ignoreLifecycle);
     harness.controller.update(0.125);
+    harness.controller.update(0.3);
     harness.controller.update(0.3);
 
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
@@ -486,6 +495,364 @@ describe("AnimationController", () => {
       motion: null,
       loading: false,
       error: null,
+    });
+  });
+});
+
+describe("AnimationController one-shot lifecycle", () => {
+  function lifecycleHarness() {
+    const harness = createHarness();
+    const lifecycle: OneShotLifecycleEvent[] = [];
+    const notify = (event: OneShotLifecycleEvent): void => {
+      lifecycle.push(event);
+    };
+    return { ...harness, lifecycle, notify };
+  }
+
+  it("cancels a one-shot rejected before playback is ready without reporting started", () => {
+    const harness = lifecycleHarness();
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 1, phase: "cancelled" },
+    ]);
+  });
+
+  it("reports started only when the latest queued one-shot actually begins", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+    harness.controller.update(0.125);
+    harness.controller.requestOneShot("snake_dance", 2, harness.notify);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 1, phase: "started" },
+      { generation: 1, phase: "cancelled" },
+    ]);
+
+    harness.controller.update(0.125);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 1, phase: "started" },
+      { generation: 1, phase: "cancelled" },
+      { generation: 2, phase: "started" },
+    ]);
+  });
+
+  it("cancels a displaced queued generation before starting only the latest request", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+    harness.controller.update(0.125);
+    harness.controller.requestOneShot("snake_dance", 2, harness.notify);
+    harness.controller.requestOneShot("nod", 3, harness.notify);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 1, phase: "started" },
+      { generation: 1, phase: "cancelled" },
+      { generation: 2, phase: "cancelled" },
+    ]);
+
+    harness.controller.update(0.125);
+    expect(harness.lifecycle.at(-1)).toEqual({
+      generation: 3,
+      phase: "started",
+    });
+  });
+
+  it("cancels a reentrant request during ordinary supersession without orphaning it", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+    const lifecycle: OneShotLifecycleEvent[] = [];
+    const notify = (event: OneShotLifecycleEvent): void => {
+      lifecycle.push(event);
+      if (event.generation === 1 && event.phase === "cancelled") {
+        harness.controller.requestOneShot("nod", 3, notify);
+      }
+    };
+
+    harness.controller.requestOneShot("arms_dance", 1, notify);
+    harness.controller.update(0.125);
+    harness.controller.requestOneShot("snake_dance", 2, notify);
+
+    expect(lifecycle).toEqual([
+      { generation: 1, phase: "started" },
+      { generation: 1, phase: "cancelled" },
+      { generation: 3, phase: "cancelled" },
+    ]);
+    harness.controller.update(0.125);
+    expect(lifecycle.at(-1)).toEqual({ generation: 2, phase: "started" });
+
+    harness.controller.dispose();
+    expect(lifecycle.filter(({ generation }) => generation === 3)).toEqual([
+      { generation: 3, phase: "cancelled" },
+    ]);
+  });
+
+  it("cancels a same-motion supersession rather than reusing action ownership", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+    const mixer = harness.mixers[0]!;
+    const action = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+    harness.controller.update(0.5);
+    harness.controller.requestOneShot("arms_dance", 2, harness.notify);
+    mixer.dispatchEvent({ type: "finished", action, direction: 1 });
+    harness.controller.update(0.25);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 1, phase: "started" },
+      { generation: 1, phase: "cancelled" },
+      { generation: 2, phase: "cancelled" },
+    ]);
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+  });
+
+  it("ignores a below-watermark generation without superseding its newer active owner", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 2, harness.notify);
+    harness.controller.requestOneShot("snake_dance", 1, harness.notify);
+
+    expect(harness.controller.snapshot.motion).toBe("arms_dance");
+    expect(harness.lifecycle).toEqual([
+      { generation: 2, phase: "started" },
+    ]);
+  });
+
+  it("does not emit a second terminal event when a finished generation is reused below the watermark", async () => {
+    const harness = lifecycleHarness();
+    harness.durations.set("arms_dance", 0.5);
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+    harness.controller.update(0.55);
+    harness.controller.update(0.25);
+    harness.controller.requestOneShot("snake_dance", 2, harness.notify);
+    const beforeReuse = [...harness.lifecycle];
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+
+    expect(harness.lifecycle).toEqual(beforeReuse);
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    expect(harness.lifecycle.filter(({ generation }) => generation === 1))
+      .toEqual([
+        { generation: 1, phase: "started" },
+        { generation: 1, phase: "finished" },
+      ]);
+  });
+
+  it("does not emit a second terminal event when a cancelled generation is reused below the watermark", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+    harness.controller.cancelOneShot(1);
+    harness.controller.update(0.25);
+    harness.controller.requestOneShot("snake_dance", 2, harness.notify);
+    const beforeReuse = [...harness.lifecycle];
+
+    harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+
+    expect(harness.lifecycle).toEqual(beforeReuse);
+    expect(harness.lifecycle.filter(({ generation }) => generation === 1))
+      .toEqual([
+        { generation: 1, phase: "started" },
+        { generation: 1, phase: "cancelled" },
+      ]);
+  });
+
+  it("reports finished when the return-to-idle crossfade begins", async () => {
+    const harness = lifecycleHarness();
+    harness.durations.set("arms_dance", 0.5);
+    await harness.controller.initialize("female");
+    const mixer = harness.mixers[0]!;
+    const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
+    const armsDance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+
+    harness.controller.requestOneShot("arms_dance", 7, harness.notify);
+    harness.controller.update(0.25);
+    harness.controller.update(0.3);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 7, phase: "started" },
+      { generation: 7, phase: "finished" },
+    ]);
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+    expect(armsDance.paused).toBe(true);
+    expect(armsDance.isScheduled()).toBe(true);
+    expect(pose.isRunning()).toBe(true);
+  });
+
+  it("cancels an active one-shot explicitly exactly once", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 3, harness.notify);
+    harness.controller.cancelOneShot(3);
+    harness.controller.cancelOneShot(3);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 3, phase: "started" },
+      { generation: 3, phase: "cancelled" },
+    ]);
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+  });
+
+  it("retains an explicit cancellation threshold for delayed generations", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.cancelOneShot(8);
+    harness.controller.requestOneShot("arms_dance", 7, harness.notify);
+    harness.controller.requestOneShot("arms_dance", 7, harness.notify);
+    harness.controller.requestOneShot("snake_dance", 9, harness.notify);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 7, phase: "cancelled" },
+      { generation: 9, phase: "started" },
+    ]);
+    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+  });
+
+  it.each(["pending", "active"] as const)(
+    "cancels a %s one-shot when an avatar replacement is applied",
+    async (state) => {
+      const harness = lifecycleHarness();
+      await harness.controller.initialize("female");
+
+      harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+      if (state === "pending") {
+        harness.controller.update(0.125);
+        harness.controller.requestOneShot("snake_dance", 2, harness.notify);
+      }
+      await harness.controller.switchAvatar("male");
+
+      expect(harness.lifecycle.at(-1)).toEqual({
+        generation: state === "pending" ? 2 : 1,
+        phase: "cancelled",
+      });
+      expect(harness.lifecycle.filter(({ phase }) => phase === "cancelled"))
+        .toHaveLength(state === "pending" ? 2 : 1);
+      expect(harness.controller.snapshot).toMatchObject({
+        avatar: "male",
+        motion: "standing_idle",
+      });
+    },
+  );
+
+  it("rejects a one-shot requested reentrantly from avatar-replacement cancellation", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+    const lifecycle: OneShotLifecycleEvent[] = [];
+    const notify = (event: OneShotLifecycleEvent): void => {
+      lifecycle.push(event);
+      if (event.generation === 1 && event.phase === "cancelled") {
+        harness.controller.requestOneShot("snake_dance", 2, notify);
+      }
+    };
+
+    harness.controller.requestOneShot("arms_dance", 1, notify);
+    await harness.controller.switchAvatar("male");
+
+    expect(lifecycle).toEqual([
+      { generation: 1, phase: "started" },
+      { generation: 1, phase: "cancelled" },
+      { generation: 2, phase: "cancelled" },
+    ]);
+    harness.controller.cancelOneShot(2);
+    harness.controller.dispose();
+    expect(lifecycle).toHaveLength(3);
+  });
+
+  it.each(["pending", "active"] as const)(
+    "cancels a %s one-shot when the controller is disposed",
+    async (state) => {
+      const harness = lifecycleHarness();
+      await harness.controller.initialize("female");
+
+      harness.controller.requestOneShot("arms_dance", 1, harness.notify);
+      if (state === "pending") {
+        harness.controller.update(0.125);
+        harness.controller.requestOneShot("snake_dance", 2, harness.notify);
+      }
+      harness.controller.dispose();
+
+      expect(harness.lifecycle.at(-1)).toEqual({
+        generation: state === "pending" ? 2 : 1,
+        phase: "cancelled",
+      });
+      expect(harness.lifecycle.filter(({ phase }) => phase === "cancelled"))
+        .toHaveLength(state === "pending" ? 2 : 1);
+    },
+  );
+
+  it("ignores stale mixer completion after cancellation and overlapping teardown", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+    const mixer = harness.mixers[0]!;
+    const action = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+
+    harness.controller.requestOneShot("arms_dance", 4, harness.notify);
+    harness.controller.cancelOneShot(4);
+    mixer.dispatchEvent({ type: "finished", action, direction: 1 });
+    await harness.controller.switchAvatar("male");
+    harness.controller.dispose();
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 4, phase: "started" },
+      { generation: 4, phase: "cancelled" },
+    ]);
+  });
+
+  it("isolates lifecycle listener failures from playback and deterministic disposal", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    expect(() => harness.controller.requestOneShot(
+      "arms_dance",
+      1,
+      () => {
+        throw new Error("listener failed");
+      },
+    )).not.toThrow();
+    expect(() => harness.controller.dispose()).not.toThrow();
+    expect(harness.scene.children).toEqual([]);
+    expect(harness.disposed).toEqual([harness.avatars.female]);
+  });
+
+  it("rejects a persistent asset requested through the one-shot interface", async () => {
+    const harness = lifecycleHarness();
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("standing_idle", 9, harness.notify);
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 9, phase: "cancelled" },
+    ]);
+    expect(harness.controller.snapshot.motion).toBe("standing_idle");
+  });
+
+  it("keeps persistent replacement independent from an active one-shot lifecycle", async () => {
+    const harness = lifecycleHarness();
+    harness.durations.set("arms_dance", 0.5);
+    await harness.controller.initialize("female");
+
+    harness.controller.requestOneShot("arms_dance", 5, harness.notify);
+    harness.controller.requestPersistentMotion("standing_idle");
+
+    expect(harness.lifecycle).toEqual([
+      { generation: 5, phase: "started" },
+    ]);
+    harness.controller.update(0.55);
+    expect(harness.lifecycle.at(-1)).toEqual({
+      generation: 5,
+      phase: "finished",
     });
   });
 });

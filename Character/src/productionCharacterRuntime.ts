@@ -22,11 +22,15 @@ export function createProductionCharacterRuntime(
   const repository = new AssetRepository(createAssetLoader(), baseUrl);
   let controller: AnimationController;
   const motionPort: BehaviorMotionPort = {
-    requestMotion: (id) => controller.requestMotion(id),
-    playReaction: (id, _generation, completion) => {
-      controller.requestMotion(id, completion);
+    requestMotion: (id) => controller.requestPersistentMotion(id),
+    playReaction: (id, generation, completion) => {
+      controller.requestOneShot(id, generation, ({ phase }) => {
+        if (phase === "finished") {
+          completion();
+        }
+      });
     },
-    cancelReaction: (_generation) => undefined,
+    cancelReaction: (generation) => controller.cancelOneShot(generation),
   };
   const applicator = new VrmBehaviorApplicator(motionPort);
   const ambient = new AmbientScheduler(
