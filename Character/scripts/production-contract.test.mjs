@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import manifest from "../asset-manifest.json" with { type: "json" };
+import { renderArtifacts } from "./sync-asset-manifest.mjs";
 
 const root = new URL("../", import.meta.url);
 
@@ -63,7 +65,9 @@ describe("production character build contract", () => {
     expect(config).not.toContain("scrubForbiddenOutputLiterals");
     expect(config).not.toContain("replaceAll");
     expect(config).toContain('import { classicFileEntryPlugin } from "./vite.file-entry.ts"');
-    expect(config).toContain("plugins: [classicFileEntryPlugin]");
+    expect(config).toContain("publicDir: false");
+    expect(config).toContain("copyPublicDir: false");
+    expect(config).toContain("plugins: [classicFileEntryPlugin, productionCatalogAssetsPlugin()]");
 
   });
 
@@ -126,37 +130,9 @@ describe("production character build contract", () => {
     expect(builder).not.toContain("--configLoader");
     expect(builder).toContain("cmp -s");
     expect(builder).toContain("Unexpected character resource inventory");
-    expect(inputs.trim().split("\n")).toEqual([
-      "$(SRCROOT)/Character/scripts/build-xcode-resources.sh",
-      "$(SRCROOT)/Character/Embedded/production.html",
-      "$(SRCROOT)/Character/Embedded/assets/character.js",
-      "$(SRCROOT)/Character/Embedded/assets/production.css",
-      "$(SRCROOT)/Character/public/models/female.vrm",
-      "$(SRCROOT)/Character/public/models/male.vrm",
-      "$(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma",
-      "$(SRCROOT)/Character/public/motions/snake_hip_hop_dance.vrma",
-      "$(SRCROOT)/Character/public/motions/standing_idle.vrma",
-      "$(SRCROOT)/Character/public/motions/talking.vrma",
-      "$(SRCROOT)/Character/public/motions/thoughtful_head_nod.vrma",
-      "$(SRCROOT)/Character/public/motions/thoughtful_head_shake.vrma",
-    ]);
-    expect(outputs.trim().split("\n")).toEqual([
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/production.html",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/character.js",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/production.css",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models/female.vrm",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models/male.vrm",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/arms_hip_hop_dance.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/snake_hip_hop_dance.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/standing_idle.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/talking.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/thoughtful_head_nod.vrma",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions/thoughtful_head_shake.vrma",
-    ]);
+    const artifacts = renderArtifacts(manifest, "unused-by-xcode-file-lists");
+    expect(inputs).toBe(artifacts.xcodeInputs);
+    expect(outputs).toBe(artifacts.xcodeOutputs);
     expect(project).toContain("XcodeCharacterOutputs.xcfilelist");
     expect(project).toContain("ENABLE_USER_SCRIPT_SANDBOXING = YES");
     expect(project).not.toContain("desktop-pet-character.stamp");

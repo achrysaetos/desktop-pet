@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import manifest from "../asset-manifest.json" with { type: "json" };
-import { loadManifest, renderCatalog, validateManifest } from "./sync-asset-manifest.mjs";
+import {
+  loadManifest,
+  productionAssetPaths,
+  renderArtifacts,
+  renderCatalog,
+  validateManifest,
+} from "./sync-asset-manifest.mjs";
 
 const characterDirectory = fileURLToPath(new URL("..", import.meta.url));
 const syncScript = join(characterDirectory, "scripts", "sync-asset-manifest.mjs");
@@ -37,6 +43,22 @@ describe("asset manifest", () => {
     expect(renderCatalog(manifest)).toContain('id: "standing_idle"');
     expect(renderCatalog(manifest)).toContain('id: "idle_transition"');
   });
+
+  it("renders exact production packaging artifacts", () => {
+    const artifacts = renderArtifacts(manifest, "fixture-hash");
+    expect(artifacts.catalogAssetsShell).toContain("manifest_sha256='fixture-hash'");
+    expect(artifacts.xcodeInputs).toContain(
+      "$(SRCROOT)/Character/public/motions-v2/Standard Idle.vrma",
+    );
+    expect(artifacts.xcodeOutputs).not.toContain("Idle Transition.vrma");
+    expect(productionAssetPaths(manifest)).toHaveLength(33);
+  });
+
+  it("structurally validates every production motion", async () => {
+    const { validateProductionMotionAssets } = await import("./validate-motion-assets.mjs");
+
+    await expect(validateProductionMotionAssets()).resolves.toBe(31);
+  }, 30_000);
 
   it("reports invalid manifest records deterministically", () => {
     expect(validateManifest({

@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit",
     "sync:assets": "node scripts/sync-asset-manifest.mjs",
     "check:asset-sync": "node scripts/sync-asset-manifest.mjs --check",
+    "validate:motions": "node scripts/validate-motion-assets.mjs",
+    "check:assets": "npm run check:asset-sync && npm run validate:motions",
     "build": "npm run typecheck && vite build",
     "build:production": "npm run typecheck && vite build --config vite.production.config.ts --configLoader native",
     "sync:embedded": "npm run typecheck && vite build --config vite.embedded.config.ts --configLoader native",
@@ -19,7 +21,7 @@
     "verify:embedded": "node scripts/verify-embedded-build.mjs Embedded",
     "check:embedded": "node scripts/check-embedded-build.mjs",
     "check:production": "npm run build:production && npm run verify:production",
-    "check": "npm test && npm run build && npm run check:production && npm run check:embedded"
+    "check": "npm run check:assets && npm test && npm run build && npm run check:production && npm run check:embedded"
   },
   "dependencies": {
     "@pixiv/three-vrm": "3.5.5",

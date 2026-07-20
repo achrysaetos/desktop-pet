@@ -5,22 +5,18 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
+import manifest from "../asset-manifest.json" with { type: "json" };
+import { productionAssetPaths } from "./sync-asset-manifest.mjs";
 
 const execFileAsync = promisify(execFile);
 const fixtureRoots = [];
-const expectedFiles = [
+const embeddedFiles = [
   "assets/character.js",
   "assets/production.css",
-  "models/female.vrm",
-  "models/male.vrm",
-  "motions/arms_hip_hop_dance.vrma",
-  "motions/snake_hip_hop_dance.vrma",
-  "motions/standing_idle.vrma",
-  "motions/talking.vrma",
-  "motions/thoughtful_head_nod.vrma",
-  "motions/thoughtful_head_shake.vrma",
   "production.html",
 ];
+const catalogFiles = productionAssetPaths(manifest);
+const expectedFiles = [...embeddedFiles, ...catalogFiles];
 
 afterEach(async () => {
   await Promise.all(fixtureRoots.splice(0).map((root) =>
@@ -37,22 +33,17 @@ describe("Xcode character resource staging", () => {
 
     await execFileAsync("/bin/bash", [fixture.builder, fixture.destination]);
 
-    expect(await listEntries(fixture.destination)).toEqual([
+    const entries = await listEntries(fixture.destination);
+    expect(entries).toEqual([
       "assets/",
-      "assets/character.js",
-      "assets/production.css",
       "models/",
-      "models/female.vrm",
-      "models/male.vrm",
+      "motions-v2/",
       "motions/",
-      "motions/arms_hip_hop_dance.vrma",
-      "motions/snake_hip_hop_dance.vrma",
-      "motions/standing_idle.vrma",
-      "motions/talking.vrma",
-      "motions/thoughtful_head_nod.vrma",
-      "motions/thoughtful_head_shake.vrma",
-      "production.html",
-    ]);
+      ...expectedFiles,
+    ].sort());
+    expect(entries).not.toContain("motions-v2/Idle Transition.vrma");
+    expect(entries).not.toContain("dances/Dance A.vrma");
+    expect(entries).not.toContain("motions/talking.vrma");
   });
 
   it("rejects a required source that is a symlink", async () => {
@@ -66,6 +57,18 @@ describe("Xcode character resource staging", () => {
     await expect(
       execFileAsync("/bin/bash", [fixture.builder, fixture.destination]),
     ).rejects.toMatchObject({ stderr: expect.stringContaining("production.html") });
+  });
+
+  it("rejects generated catalog assets from a different manifest", async () => {
+    const fixture = await createFixture();
+    await writeFile(
+      join(fixture.character, "asset-manifest.json"),
+      `${await readFile(join(fixture.character, "asset-manifest.json"), "utf8")}\n`,
+    );
+
+    await expect(
+      execFileAsync("/bin/bash", [fixture.builder, fixture.destination]),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("manifest hash") });
   });
 });
 
@@ -81,8 +84,17 @@ async function createFixture() {
     builder,
     await readFile(new URL("build-xcode-resources.sh", import.meta.url)),
   );
+  await mkdir(join(character, "generated"), { recursive: true });
+  await writeFile(
+    join(character, "asset-manifest.json"),
+    await readFile(new URL("../asset-manifest.json", import.meta.url)),
+  );
+  await writeFile(
+    join(character, "generated/catalog-assets.sh"),
+    await readFile(new URL("../generated/catalog-assets.sh", import.meta.url)),
+  );
   for (const relativePath of expectedFiles) {
-    const sourceRoot = relativePath.startsWith("assets/") || relativePath === "production.html"
+    const sourceRoot = embeddedFiles.includes(relativePath)
       ? join(character, "Embedded")
       : join(character, "public");
     const source = join(sourceRoot, relativePath);
