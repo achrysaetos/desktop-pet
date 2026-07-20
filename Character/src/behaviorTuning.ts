@@ -2,6 +2,15 @@ export interface PlaybackTuning {
   readonly crossfadeMilliseconds: number;
 }
 
+export interface DirectorTuning {
+  readonly noticeMilliseconds: number;
+  readonly defaultSettleMilliseconds: number;
+  readonly completionSettleMilliseconds: number;
+  readonly requestProtectedMilliseconds: number;
+  readonly requestMaximumAgeMilliseconds: number;
+  readonly terminalMaximumAgeMilliseconds: number;
+}
+
 export interface AttentionTuning {
   readonly gazeTimeConstantMilliseconds: number;
 }
@@ -21,6 +30,14 @@ export interface PhysiologyTuning {
 }
 
 export const BehaviorTuning = Object.freeze({
+  director: Object.freeze({
+    noticeMilliseconds: 160,
+    defaultSettleMilliseconds: 800,
+    completionSettleMilliseconds: 1_200,
+    requestProtectedMilliseconds: 350,
+    requestMaximumAgeMilliseconds: 1_500,
+    terminalMaximumAgeMilliseconds: 4_000,
+  }) satisfies DirectorTuning,
   attention: Object.freeze({
     gazeTimeConstantMilliseconds: 100,
   }) satisfies AttentionTuning,

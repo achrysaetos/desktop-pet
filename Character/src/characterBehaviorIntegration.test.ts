@@ -19,13 +19,13 @@ import {
 } from "./vrmBehaviorApplicator";
 
 describe("character behavior integration", () => {
-  it("cancels a fading generation before the latest reaction actually starts", async () => {
+  it("preempts Hand Raising after its protected start and completes the terminal settle", async () => {
     const vrm = {
       scene: new Group(),
       update: vi.fn(),
     } as unknown as VRM;
     const durations = new Map<MotionId, number>([
-      ["acknowledging", 0.6],
+      ["hand_raising", 0.6],
       ["thoughtful_head_shake", 0.5],
     ]);
     const transitionStarts: MotionId[] = [];
@@ -56,58 +56,52 @@ describe("character behavior integration", () => {
 
     const motionPort: BehaviorMotionPort = {
       cancelReaction: (generation) => controller.cancelOneShot(generation),
-      playReaction: (id, generation, completion) => {
+      playReaction: (id, generation, lifecycle) => {
         controller.requestOneShot(id, generation, ({ phase }) => {
-          if (phase === "finished") {
-            completion();
-          }
+          lifecycle(phase);
         });
       },
       requestMotion: (id) => controller.requestPersistentMotion(id),
     };
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
     const completed: bigint[] = [];
     const director = new BehaviorDirector(
       new VrmBehaviorApplicator(motionPort),
       (sequence) => completed.push(sequence),
+      undefined,
+      clock,
     );
-    director.setSnapshot(snapshot(1n));
+    director.setSnapshot(snapshot(1n, { mode: "needsInput" }));
     director.dispatchEvent(event(1n, "requestArrived"));
-    controller.update(0.1);
+    clock.now = 160;
+    director.tick(0.16, { blinkWeight: 0, vowelWeight: 0 });
+    expect(transitionStarts).toEqual(["hand_raising"]);
 
     director.setSnapshot(snapshot(2n, {
-      isStreaming: true,
-      mode: "working",
+      mode: "error",
     }));
-    director.dispatchEvent(event(2n, "requestArrived"));
-    director.dispatchEvent(event(3n, "turnFailed"));
-    expect(transitionStarts).toEqual(["acknowledging", "breathing_idle"]);
-
+    director.dispatchEvent(event(2n, "turnFailed"));
     controller.update(0.25);
+    expect(transitionStarts).toEqual(["hand_raising"]);
+
+    clock.now += 350;
+    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
     expect(completed).toEqual([]);
-    expect(transitionStarts).toEqual(["acknowledging", "breathing_idle", "acknowledging"]);
+    expect(transitionStarts).toEqual(["hand_raising", "breathing_idle"]);
 
-    controller.update(0.61);
-
-    expect(completed).toEqual([2n]);
-    expect(controller.snapshot.motion).toBe("breathing_idle");
-    expect(director.hasActiveReaction).toBe(true);
-    expect(transitionStarts).toEqual([
-      "acknowledging",
-      "breathing_idle",
-      "acknowledging",
-      "breathing_idle",
-    ]);
-
+    clock.now += 160;
+    director.tick(0.16, { blinkWeight: 0, vowelWeight: 0 });
     controller.update(0.25);
     expect(controller.snapshot.motion).toBe("thoughtful_head_shake");
     controller.update(0.5);
 
-    expect(completed).toEqual([2n, 3n]);
+    expect(completed).toEqual([]);
+    clock.now += 800;
+    director.tick(0.8, { blinkWeight: 0, vowelWeight: 0 });
+    expect(completed).toEqual([2n]);
     expect(director.hasActiveReaction).toBe(false);
     expect(transitionStarts).toEqual([
-      "acknowledging",
-      "breathing_idle",
-      "acknowledging",
+      "hand_raising",
       "breathing_idle",
       "thoughtful_head_shake",
       "breathing_idle",

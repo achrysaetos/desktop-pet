@@ -31,6 +31,8 @@ describe("VrmBehaviorApplicator", () => {
     applicator.applyProcedural({
       attention: { category: "panel", target: { x: 0.75, y: 0.25 } },
       blinkWeight: 0.5,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0.2,
     });
     applicator.applyTo(vrm, 0.1);
@@ -56,6 +58,8 @@ describe("VrmBehaviorApplicator", () => {
     const behavior = {
       attention: { category: "user" as const, target: { x: 0.9, y: 0.2 } },
       blinkWeight: 0,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0,
     };
     oneStep.applyProcedural(behavior);
@@ -85,6 +89,8 @@ describe("VrmBehaviorApplicator", () => {
     applicator.applyProcedural({
       attention: { category: "work", target: { x: 1, y: 0.5 } },
       blinkWeight: 0,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0,
     });
     applicator.applyTo(vrm, 0.1);
@@ -93,6 +99,8 @@ describe("VrmBehaviorApplicator", () => {
     applicator.applyProcedural({
       attention: { category: "pointer", target: { x: 0, y: 0.5 } },
       blinkWeight: 0,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0,
     });
     applicator.applyTo(vrm, 0.05);
@@ -111,6 +119,8 @@ describe("VrmBehaviorApplicator", () => {
     applicator.applyProcedural({
       attention: { category: "user", target: { x: 0.8, y: 0.2 } },
       blinkWeight: 0,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0,
     });
     applicator.applyTo(vrm, 0.1);
@@ -135,6 +145,47 @@ describe("VrmBehaviorApplicator", () => {
 
     expect(port.playReaction).toHaveBeenCalledWith("acknowledging", 7, completion);
     expect(port.cancelReaction).toHaveBeenCalledWith(8);
+  });
+
+  it("applies a transient semantic expression and restores persistent presentation", () => {
+    const expressionManager = {
+      resetValues: vi.fn(),
+      setValue: vi.fn(),
+    };
+    const applicator = new VrmBehaviorApplicator(fakePort());
+    const vrm = fakeVrm({ expressionManager });
+    applicator.applyPersistent({
+      motion: "breathing_idle",
+      expression: "neutral",
+      expressionWeight: 1,
+      attention: { category: "neutral", target: { x: 0.5, y: 0.5 } },
+      placeholder: false,
+      speaking: false,
+    });
+
+    applicator.applyProcedural({
+      attention: { category: "user", target: { x: 0.5, y: 0.35 } },
+      blinkWeight: 0,
+      vowelWeight: 0,
+      expression: "subdued",
+      expressionWeight: 1,
+    });
+    applicator.applyTo(vrm, 0.1);
+    expect(expressionManager.setValue).toHaveBeenCalledWith("relaxed", 0.15);
+
+    expressionManager.setValue.mockClear();
+    applicator.applyProcedural({
+      attention: { category: "neutral", target: { x: 0.5, y: 0.5 } },
+      blinkWeight: 0,
+      vowelWeight: 0,
+      expression: null,
+      expressionWeight: 0,
+    });
+    applicator.applyTo(vrm, 0.1);
+    expect(expressionManager.setValue).not.toHaveBeenCalledWith(
+      "relaxed",
+      expect.anything(),
+    );
   });
 });
 

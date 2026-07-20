@@ -28,18 +28,17 @@ export function createProductionCharacterRuntime(
   let controller: AnimationController;
   const motionPort: BehaviorMotionPort = {
     requestMotion: (id) => controller.requestPersistentMotion(id),
-    playReaction: (id, generation, completion) => {
+    playReaction: (id, generation, lifecycle) => {
       controller.requestOneShot(id, generation, ({ phase }) => {
-        if (phase === "finished") {
-          completion();
-        }
+        lifecycle(phase);
       });
     },
     cancelReaction: (generation) => controller.cancelOneShot(generation),
   };
   const applicator = new VrmBehaviorApplicator(motionPort);
+  const monotonicClock = { nowMilliseconds: () => performance.now() };
   const ambient = new AmbientScheduler(
-    { nowMilliseconds: () => performance.now() },
+    monotonicClock,
     Math.random,
   );
   let runtime: ProductionCharacterRuntime | null = null;
@@ -49,6 +48,7 @@ export function createProductionCharacterRuntime(
       nativeNotify("reactionCompleted", sequence.toString());
     },
     (category) => ambient.noteAttentionCategory(category),
+    monotonicClock,
   );
   controller = new AnimationController({
     scene: renderer.scene,
@@ -67,6 +67,7 @@ export function createProductionCharacterRuntime(
     page: document,
     playback: controller,
     view: renderer,
+    frameClock: monotonicClock,
   });
   return runtime;
 }

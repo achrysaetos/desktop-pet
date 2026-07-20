@@ -10,6 +10,10 @@ import type {
   NormalizedPointer,
   NormalizedTarget,
 } from "./protocol";
+import {
+  BehaviorTuning,
+  type DirectorTuning,
+} from "./behaviorTuning";
 
 export type BehaviorMotion =
   | "breathing_idle"
@@ -40,8 +44,16 @@ export interface BehaviorReaction {
   restrained: boolean;
 }
 
+export type ReactionLifecyclePhase = "started" | "finished" | "cancelled";
+
+export interface BehaviorClock {
+  nowMilliseconds(): number;
+}
+
 export interface ProceduralBehavior extends AmbientFrame {
   attention: ResolvedAttention;
+  expression: BehaviorExpression | null;
+  expressionWeight: number;
 }
 
 export interface BehaviorSink {
@@ -50,19 +62,29 @@ export interface BehaviorSink {
   playReaction(
     reaction: BehaviorReaction,
     generation: number,
-    completion: () => void,
+    lifecycle: (phase: ReactionLifecyclePhase) => void,
   ): void;
   cancelReaction(generation: number): void;
 }
 
 interface QueuedReaction {
   event: CharacterEvent;
-  priority: number;
+  expiresAtMilliseconds: number;
 }
 
 interface ActiveReaction extends QueuedReaction {
   generation: number;
+  phase: "notice" | "requesting" | "perform" | "settle";
+  reaction: BehaviorReaction | null;
+  attention: ResolvedAttention<SemanticAttentionCategory>;
+  noticeUntil: number;
+  protectedUntil: number | null;
+  settleUntil: number | null;
 }
+
+const DEFAULT_CLOCK: BehaviorClock = {
+  nowMilliseconds: () => performance.now(),
+};
 
 export class BehaviorDirector {
   private snapshot: CharacterSnapshot | null = null;
@@ -71,6 +93,7 @@ export class BehaviorDirector {
   private pending: QueuedReaction | null = null;
   private generation = 0;
   private pointerTarget: NormalizedTarget | null = null;
+  private reportedAttentionCategory: SemanticAttentionCategory | null = null;
   private disposed = false;
 
   public constructor(
@@ -79,10 +102,32 @@ export class BehaviorDirector {
     private readonly onAttentionCategoryChanged?: (
       category: SemanticAttentionCategory,
     ) => void,
+    private readonly clock: BehaviorClock = DEFAULT_CLOCK,
+    private readonly tuning: DirectorTuning = BehaviorTuning.director,
   ) {}
 
   public get hasActiveReaction(): boolean {
     return this.active !== null;
+  }
+
+  public prepareSnapshot(snapshot: CharacterSnapshot): void {
+    if (this.disposed || this.snapshot === null) {
+      return;
+    }
+    if (snapshot.contextEpoch > this.snapshot.contextEpoch) {
+      this.resetEpochState();
+      return;
+    }
+    if (snapshot.contextEpoch < this.snapshot.contextEpoch) {
+      return;
+    }
+    if (
+      snapshot.avatar !== this.snapshot.avatar ||
+      snapshot.reducedMotion !== this.snapshot.reducedMotion ||
+      snapshot.renderPolicy === "suspended"
+    ) {
+      this.dropActiveReaction();
+    }
   }
 
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
@@ -99,10 +144,8 @@ export class BehaviorDirector {
       ) {
         return false;
       }
-      if (snapshot.contextEpoch !== this.snapshot.contextEpoch) {
-        this.resetEpochState();
-      }
     }
+    this.prepareSnapshot(snapshot);
 
     this.applySnapshot(snapshot, false);
     return true;
@@ -121,23 +164,44 @@ export class BehaviorDirector {
     return true;
   }
 
-  public dispatchEvent(event: CharacterEvent): boolean {
+  public dispatchEvent(
+    event: CharacterEvent,
+    expiresAtMilliseconds = Number.POSITIVE_INFINITY,
+  ): boolean {
     if (
       this.disposed ||
       this.snapshot === null ||
       event.contextEpoch !== this.snapshot.contextEpoch ||
-      (this.highestSequence !== null && event.sequence <= this.highestSequence)
+      (this.highestSequence !== null && event.sequence <= this.highestSequence) ||
+      !Number.isFinite(expiresAtMilliseconds) &&
+        expiresAtMilliseconds !== Number.POSITIVE_INFINITY
     ) {
       return false;
     }
     this.highestSequence = event.sequence;
 
-    const queued = { event, priority: eventPriority(event) };
-    if (this.active === null) {
-      this.startReaction(queued);
-    } else if (this.pending === null || queued.priority >= this.pending.priority) {
-      this.pending = queued;
+    const queued = {
+      event,
+      expiresAtMilliseconds,
+    };
+    if (!this.reactionIsEligible(queued)) {
+      return false;
     }
+    if (this.active === null) {
+      return this.startReaction(queued);
+    }
+
+    if (this.pending !== null && !this.reactionIsEligible(this.pending)) {
+      this.pending = null;
+    }
+    if (this.canPreemptActiveRequest(queued)) {
+      const selected = coalescedPending(this.pending, queued);
+      this.pending = null;
+      this.preemptActiveReaction();
+      return this.startReaction(selected);
+    }
+
+    this.pending = coalescedPending(this.pending, queued);
     return true;
   }
 
@@ -154,11 +218,15 @@ export class BehaviorDirector {
       return;
     }
 
+    this.advanceActiveReaction();
+
     const reducedMotion = this.snapshot?.reducedMotion ?? false;
     let attention: ResolvedAttention = this.snapshot === null
       ? cloneAttention(NEUTRAL_ATTENTION)
       : persistentBehavior(this.snapshot).attention;
-    if (
+    if (this.active !== null) {
+      attention = cloneAttention(this.active.attention);
+    } else if (
       attention.category === "neutral" &&
       !reducedMotion &&
       this.pointerTarget !== null
@@ -172,6 +240,8 @@ export class BehaviorDirector {
     this.sink.applyProcedural({
       attention,
       blinkWeight: ambient.blinkWeight,
+      expression: this.active?.event.kind === "turnFailed" ? "subdued" : null,
+      expressionWeight: this.active?.event.kind === "turnFailed" ? 1 : 0,
       vowelWeight: ambient.vowelWeight,
     });
   }
@@ -182,10 +252,8 @@ export class BehaviorDirector {
     }
     this.disposed = true;
     this.pending = null;
-    this.generation += 1;
     if (this.active !== null) {
-      this.sink.cancelReaction(this.generation);
-      this.active = null;
+      this.dropActiveReaction();
     }
   }
 
@@ -197,37 +265,28 @@ export class BehaviorDirector {
     const persistent = persistentBehavior(snapshot);
     const behaviorChanged = forcePersistent || previous === null ||
       !samePersistentBehavior(persistentBehavior(previous), persistent);
-    const invalidatesReaction = previous !== null &&
-      (forcePersistent || reactionInvalidatedBy(previous, snapshot));
-    if (invalidatesReaction) {
-      this.cancelReactionGeneration(false);
+    if (forcePersistent) {
+      this.dropActiveReaction(false);
     }
     this.snapshot = snapshot;
     if (behaviorChanged) {
       this.sink.applyPersistent(persistent);
     }
-    if (
-      previous === null ||
-      persistentBehavior(previous).attention.category !==
-        persistent.attention.category
-    ) {
-      this.onAttentionCategoryChanged?.(persistent.attention.category);
+    if (this.active === null) {
+      this.reportAttentionCategory(persistent.attention.category);
     }
-    if (this.active === null && this.pending !== null) {
-      const pending = this.pending;
-      this.pending = null;
-      this.startReaction(pending);
-    }
+    this.startPendingIfIdle();
   }
 
   private resetEpochState(): void {
-    this.cancelReactionGeneration();
+    this.dropActiveReaction();
     this.snapshot = null;
     this.highestSequence = null;
     this.pointerTarget = null;
+    this.reportedAttentionCategory = null;
   }
 
-  private cancelReactionGeneration(clearPending = true): void {
+  private dropActiveReaction(clearPending = true): void {
     if (clearPending) {
       this.pending = null;
     }
@@ -240,49 +299,222 @@ export class BehaviorDirector {
     this.sink.cancelReaction(this.generation);
   }
 
-  private startReaction(queued: QueuedReaction): void {
-    if (this.snapshot?.reducedMotion === true) {
-      this.onReactionCompleted?.(queued.event.sequence);
-      return;
+  private startReaction(queued: QueuedReaction): boolean {
+    const snapshot = this.snapshot;
+    if (snapshot === null || !this.reactionIsEligible(queued)) {
+      return false;
     }
-    const generation = ++this.generation;
-    this.active = { ...queued, generation };
-    const reaction = reactionForEvent(queued.event);
-    this.sink.playReaction(reaction, generation, () => {
-      if (
-        this.disposed ||
-        this.active === null ||
-        this.active.generation !== generation
-      ) {
-        return;
-      }
-      const completedSequence = this.active.event.sequence;
-      this.active = null;
-      this.onReactionCompleted?.(completedSequence);
-      const pending = this.pending;
-      this.pending = null;
-      if (pending !== null) {
-        this.startReaction(pending);
-      }
-    });
-  }
-}
+    const now = this.clock.nowMilliseconds();
 
-function reactionInvalidatedBy(
-  previous: CharacterSnapshot,
-  next: CharacterSnapshot,
-): boolean {
-  if (
-    previous.avatar !== next.avatar ||
-    previous.reducedMotion !== next.reducedMotion
-  ) {
+    const generation = ++this.generation;
+    const reaction = reactionForEvent(queued.event);
+    const attention = attentionForEvent(queued.event, snapshot);
+    this.active = {
+      ...queued,
+      generation,
+      phase: "notice",
+      reaction,
+      attention,
+      noticeUntil: now + this.tuning.noticeMilliseconds,
+      protectedUntil: null,
+      settleUntil: null,
+    };
+    this.reportAttentionCategory(attention.category);
     return true;
   }
 
-  return !samePersistentBehavior(
-    persistentBehavior(previous),
-    persistentBehavior(next),
-  );
+  private advanceActiveReaction(): void {
+    const active = this.active;
+    if (active === null) {
+      this.startPendingIfIdle();
+      return;
+    }
+    const now = this.clock.nowMilliseconds();
+    if (
+      active.event.kind === "requestArrived" &&
+      active.phase === "perform" &&
+      active.protectedUntil !== null &&
+      now >= active.protectedUntil &&
+      this.pending !== null &&
+      isTerminalEvent(this.pending.event)
+    ) {
+      const pending = this.pending;
+      if (!this.reactionIsEligible(pending)) {
+        this.pending = null;
+        return;
+      }
+      this.pending = null;
+      this.preemptActiveReaction();
+      this.startReaction(pending);
+      return;
+    }
+
+    if (active.phase === "notice" && now >= active.noticeUntil) {
+      this.requestReactionOrSettle(active);
+      return;
+    }
+    if (
+      active.phase === "settle" &&
+      active.settleUntil !== null &&
+      now >= active.settleUntil
+    ) {
+      this.finishReaction(active.generation);
+    }
+  }
+
+  private requestReactionOrSettle(active: ActiveReaction): void {
+    if (this.active?.generation !== active.generation) {
+      return;
+    }
+    const now = this.clock.nowMilliseconds();
+    if (
+      active.expiresAtMilliseconds < now ||
+      this.snapshot === null ||
+      !eventCompatibleWithSnapshot(active.event, this.snapshot)
+    ) {
+      this.active = null;
+      this.reportPersistentAttention();
+      this.startPendingIfIdle();
+      return;
+    }
+    if (active.reaction === null || this.snapshot?.reducedMotion === true) {
+      this.beginSettle(active.generation);
+      return;
+    }
+
+    active.phase = "requesting";
+    this.sink.playReaction(active.reaction, active.generation, (phase) => {
+      this.handleReactionLifecycle(active.generation, phase);
+    });
+  }
+
+  private handleReactionLifecycle(
+    generation: number,
+    phase: ReactionLifecyclePhase,
+  ): void {
+    const active = this.active;
+    if (this.disposed || active === null || active.generation !== generation) {
+      return;
+    }
+    switch (phase) {
+      case "started":
+        if (active.phase !== "requesting") {
+          return;
+        }
+        active.phase = "perform";
+        active.protectedUntil = active.event.kind === "requestArrived"
+          ? this.clock.nowMilliseconds() + this.tuning.requestProtectedMilliseconds
+          : null;
+        break;
+      case "finished":
+      case "cancelled":
+        if (active.phase !== "requesting" && active.phase !== "perform") {
+          return;
+        }
+        this.beginSettle(generation);
+        break;
+    }
+  }
+
+  private beginSettle(generation: number): void {
+    const active = this.active;
+    if (active === null || active.generation !== generation) {
+      return;
+    }
+    active.phase = "settle";
+    active.settleUntil = this.clock.nowMilliseconds() + settleMilliseconds(
+      active.event,
+      this.tuning,
+    );
+
+    if (
+      active.event.kind === "requestArrived" &&
+      this.pending !== null &&
+      isTerminalEvent(this.pending.event)
+    ) {
+      const pending = this.pending;
+      if (!this.reactionIsEligible(pending)) {
+        this.pending = null;
+        return;
+      }
+      this.pending = null;
+      this.active = null;
+      this.startReaction(pending);
+    }
+  }
+
+  private finishReaction(generation: number): void {
+    const active = this.active;
+    if (active === null || active.generation !== generation) {
+      return;
+    }
+    const completedSequence = active.event.sequence;
+    this.active = null;
+    this.onReactionCompleted?.(completedSequence);
+    this.reportPersistentAttention();
+    this.startPendingIfIdle();
+  }
+
+  private startPendingIfIdle(): void {
+    if (this.active !== null || this.pending === null) {
+      return;
+    }
+    const pending = this.pending;
+    this.pending = null;
+    if (!this.startReaction(pending)) {
+      this.reportPersistentAttention();
+    }
+  }
+
+  private canPreemptActiveRequest(incoming: QueuedReaction): boolean {
+    const active = this.active;
+    if (
+      active === null ||
+      active.event.kind !== "requestArrived" ||
+      !isTerminalEvent(incoming.event)
+    ) {
+      return false;
+    }
+    if (active.phase === "notice" || active.phase === "requesting") {
+      return true;
+    }
+    if (active.phase === "settle") {
+      return true;
+    }
+    return active.protectedUntil !== null &&
+      this.clock.nowMilliseconds() >= active.protectedUntil;
+  }
+
+  private preemptActiveReaction(): void {
+    if (this.active === null) {
+      return;
+    }
+    this.generation += 1;
+    this.active = null;
+    this.sink.cancelReaction(this.generation);
+  }
+
+  private reportPersistentAttention(): void {
+    if (this.snapshot !== null) {
+      this.reportAttentionCategory(
+        persistentBehavior(this.snapshot).attention.category,
+      );
+    }
+  }
+
+  private reactionIsEligible(queued: QueuedReaction): boolean {
+    return this.snapshot !== null &&
+      queued.expiresAtMilliseconds >= this.clock.nowMilliseconds() &&
+      eventCompatibleWithSnapshot(queued.event, this.snapshot);
+  }
+
+  private reportAttentionCategory(category: SemanticAttentionCategory): void {
+    if (category === this.reportedAttentionCategory) {
+      return;
+    }
+    this.reportedAttentionCategory = category;
+    this.onAttentionCategoryChanged?.(category);
+  }
 }
 
 function samePersistentBehavior(
@@ -330,8 +562,6 @@ function persistentBehavior(snapshot: CharacterSnapshot): PersistentBehavior {
       attention = panelOrUserAttention(snapshot.panelTarget);
       break;
     case "error":
-      expression = "sad";
-      expressionWeight = 0.35;
       break;
     case "ready":
     case "unknown":
@@ -365,19 +595,22 @@ function cloneAttention<Category extends AttentionCategory>(
   };
 }
 
-function reactionForEvent(event: CharacterEvent): BehaviorReaction {
+function reactionForEvent(event: CharacterEvent): BehaviorReaction | null {
   let motion: BehaviorReaction["motion"];
   switch (event.kind) {
     case "turnCompleted":
-    case "exceptionalSuccess":
       motion = "acknowledging";
       break;
     case "turnInterrupted":
+      return null;
     case "turnFailed":
       motion = "thoughtful_head_shake";
       break;
     case "requestArrived":
-      motion = "acknowledging";
+      motion = "hand_raising";
+      break;
+    case "exceptionalSuccess":
+      motion = "fist_pump";
       break;
   }
 
@@ -393,17 +626,101 @@ function sameTarget(
     : after !== null && before.x === after.x && before.y === after.y;
 }
 
-function eventPriority(event: CharacterEvent): number {
-  switch (event.importance) {
-    case "ambient":
-      return 0;
-    case "normal":
-      return 1;
-    case "attention":
-      return 2;
-    case "critical":
-      return 3;
+function coalescedPending(
+  pending: QueuedReaction | null,
+  incoming: QueuedReaction,
+): QueuedReaction {
+  if (pending === null) {
+    return incoming;
   }
+  const pendingClass = semanticClass(pending.event);
+  const incomingClass = semanticClass(incoming.event);
+  if (pendingClass === incomingClass) {
+    return incoming;
+  }
+  if (
+    (pendingClass === "success" && incomingClass === "failure") ||
+    (pendingClass === "failure" && incomingClass === "success")
+  ) {
+    return incomingClass === "failure" ? incoming : pending;
+  }
+  if (pendingClass === "request" || incomingClass === "request") {
+    return incomingClass === "request" ? pending : incoming;
+  }
+  return incoming;
+}
+
+function semanticClass(
+  event: CharacterEvent,
+): "request" | "success" | "failure" | "interruption" {
+  switch (event.kind) {
+    case "requestArrived":
+      return "request";
+    case "turnCompleted":
+    case "exceptionalSuccess":
+      return "success";
+    case "turnFailed":
+      return "failure";
+    case "turnInterrupted":
+      return "interruption";
+  }
+}
+
+function isTerminalEvent(event: CharacterEvent): boolean {
+  return event.kind !== "requestArrived";
+}
+
+function eventCompatibleWithSnapshot(
+  event: CharacterEvent,
+  snapshot: CharacterSnapshot,
+): boolean {
+  if (
+    event.contextEpoch !== snapshot.contextEpoch ||
+    snapshot.renderPolicy === "suspended"
+  ) {
+    return false;
+  }
+  switch (event.kind) {
+    case "requestArrived":
+      return snapshot.mode === "needsApproval" ||
+        snapshot.mode === "needsInput" ||
+        snapshot.mode === "needsAttention";
+    case "turnCompleted":
+    case "turnInterrupted":
+    case "exceptionalSuccess":
+      return snapshot.mode === "ready" &&
+        !snapshot.isStreaming &&
+        !snapshot.hasActiveTool;
+    case "turnFailed":
+      return snapshot.mode === "error" &&
+        !snapshot.isStreaming &&
+        !snapshot.hasActiveTool;
+  }
+}
+
+function attentionForEvent(
+  event: CharacterEvent,
+  snapshot: CharacterSnapshot,
+): ResolvedAttention<SemanticAttentionCategory> {
+  switch (event.kind) {
+    case "requestArrived":
+      return panelOrUserAttention(snapshot.panelTarget);
+    case "turnInterrupted":
+      return cloneAttention(persistentBehavior(snapshot).attention);
+    case "turnCompleted":
+    case "turnFailed":
+    case "exceptionalSuccess":
+      return cloneAttention(USER_ATTENTION);
+  }
+}
+
+function settleMilliseconds(
+  event: CharacterEvent,
+  tuning: DirectorTuning,
+): number {
+  return event.kind === "turnCompleted"
+    ? tuning.completionSettleMilliseconds
+    : tuning.defaultSettleMilliseconds;
 }
 
 const NEUTRAL_ATTENTION: ResolvedAttention<"neutral"> = {

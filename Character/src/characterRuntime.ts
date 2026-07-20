@@ -6,6 +6,7 @@ import {
   type FrameScheduler,
 } from "./adaptiveFrameLoop";
 import type { AvatarSwitchResult } from "./animationController";
+import { BehaviorTuning } from "./behaviorTuning";
 import type { CharacterAvatar, CharacterScale } from "./protocol";
 import {
   parseCharacterEvent,
@@ -18,9 +19,10 @@ import {
 
 export interface RuntimeDirector {
   readonly hasActiveReaction: boolean;
+  prepareSnapshot(snapshot: CharacterSnapshot): void;
   setSnapshot(snapshot: CharacterSnapshot): boolean;
   replaySnapshot(snapshot: CharacterSnapshot): boolean;
-  dispatchEvent(event: CharacterEvent): boolean;
+  dispatchEvent(event: CharacterEvent, expiresAtMilliseconds: number): boolean;
   setPointer(pointer: NormalizedPointer | null): void;
   tick(delta: number, ambient: AmbientFrame): void;
   dispose(): void;
@@ -71,11 +73,19 @@ export interface ProductionCharacterRuntimeOptions {
   page: VisibilitySource;
   nativeNotify: NativeNotifier;
   frameClock?: FrameClock;
+  wallClock?: WallClock;
   frameScheduler?: FrameScheduler;
+}
+
+export interface WallClock {
+  nowMilliseconds(): bigint;
 }
 
 const DEFAULT_CLOCK: FrameClock = {
   nowMilliseconds: () => performance.now(),
+};
+const DEFAULT_WALL_CLOCK: WallClock = {
+  nowMilliseconds: () => BigInt(Math.trunc(Date.now())),
 };
 const INERT_FRAME_SCHEDULER: FrameScheduler = {
   request: () => 0,
@@ -84,13 +94,15 @@ const INERT_FRAME_SCHEDULER: FrameScheduler = {
 
 export class ProductionCharacterRuntime {
   private readonly loop: AdaptiveFrameLoop;
+  private readonly monotonicClock: FrameClock;
+  private readonly wallClock: WallClock;
   private currentEpoch: bigint | null = null;
   private currentRevision: bigint | null = null;
   private highestSequence: bigint | null = null;
   private latestSnapshot: CharacterSnapshot | null = null;
   private latestPointer: NormalizedPointer | null = null;
   private latestAcceptedEvent: CharacterEvent | null = null;
-  private pendingEvent: CharacterEvent | null = null;
+  private pendingEvent: PendingRuntimeEvent | null = null;
   private pendingRecoveryEvent: CharacterEvent | null = null;
   private allowedRecoveryEventRetry: CharacterEvent | null = null;
   private playbackReconciliation: Promise<void> | null = null;
@@ -103,12 +115,14 @@ export class ProductionCharacterRuntime {
   private disposed = false;
 
   public constructor(private readonly options: ProductionCharacterRuntimeOptions) {
+    this.monotonicClock = options.frameClock ?? DEFAULT_CLOCK;
+    this.wallClock = options.wallClock ?? DEFAULT_WALL_CLOCK;
     const scheduler = options.frameScheduler
       ?? (typeof window === "undefined"
         ? INERT_FRAME_SCHEDULER
         : BROWSER_FRAME_SCHEDULER);
     this.loop = new AdaptiveFrameLoop({
-      clock: options.frameClock ?? DEFAULT_CLOCK,
+      clock: this.monotonicClock,
       scheduler,
       hasContinuousActivity: () => options.director.hasActiveReaction,
       onFrame: this.renderFrame,
@@ -148,7 +162,7 @@ export class ProductionCharacterRuntime {
       snapshot.contextEpoch !== this.currentEpoch;
     const pendingEpochMismatch = this.currentEpoch === null &&
       this.pendingEvent !== null &&
-      this.pendingEvent.contextEpoch !== snapshot.contextEpoch;
+      this.pendingEvent.event.contextEpoch !== snapshot.contextEpoch;
 
     let replay = false;
     if (!epochChanged && this.currentRevision !== null) {
@@ -180,6 +194,8 @@ export class ProductionCharacterRuntime {
       this.replayRevision = null;
       this.rejectedAvatar = null;
     }
+
+    this.options.director.prepareSnapshot(snapshot);
 
     this.currentEpoch = snapshot.contextEpoch;
     this.currentRevision = snapshot.revision;
@@ -239,7 +255,10 @@ export class ProductionCharacterRuntime {
     const pending = this.pendingEvent;
     this.pendingEvent = null;
     if (pending !== null) {
-      this.options.director.dispatchEvent(pending);
+      this.options.director.dispatchEvent(
+        pending.event,
+        pending.expiresAtMilliseconds,
+      );
     }
     return true;
   }
@@ -271,13 +290,24 @@ export class ProductionCharacterRuntime {
     }
     this.clearRecoveryEventRetry();
     this.highestSequence = event.sequence;
+    const expiry = this.expiryForEvent(event);
+    if (
+      expiry === null ||
+      this.latestSnapshot?.renderPolicy === "suspended"
+    ) {
+      return true;
+    }
     this.latestAcceptedEvent = event;
     this.loop.noteActivity();
     if (!this.hydrated) {
-      this.pendingEvent = event;
+      this.pendingEvent = {
+        event,
+        expiresAtMilliseconds: expiry,
+      };
       return true;
     }
-    return this.options.director.dispatchEvent(event);
+    this.options.director.dispatchEvent(event, expiry);
+    return true;
   }
 
   public setPointer(value: unknown): boolean {
@@ -409,9 +439,31 @@ export class ProductionCharacterRuntime {
     this.allowedRecoveryEventRetry = null;
   }
 
+  private expiryForEvent(event: CharacterEvent): number | null {
+    const wallNow = this.wallClock.nowMilliseconds();
+    if (event.occurredAtMilliseconds > wallNow) {
+      return null;
+    }
+    const maximumAge = BigInt(
+      event.kind === "requestArrived"
+        ? BehaviorTuning.director.requestMaximumAgeMilliseconds
+        : BehaviorTuning.director.terminalMaximumAgeMilliseconds,
+    );
+    const age = wallNow - event.occurredAtMilliseconds;
+    if (age > maximumAge) {
+      return null;
+    }
+    return this.monotonicClock.nowMilliseconds() + Number(maximumAge - age);
+  }
+
   private readonly visibilityChanged = (): void => {
     this.loop.setVisible(!this.options.page.hidden);
   };
+}
+
+interface PendingRuntimeEvent {
+  event: CharacterEvent;
+  expiresAtMilliseconds: number;
 }
 
 function sameCharacterEvent(

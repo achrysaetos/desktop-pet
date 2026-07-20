@@ -6,6 +6,7 @@ import {
   type BehaviorSink,
   type PersistentBehavior,
   type ProceduralBehavior,
+  type ReactionLifecyclePhase,
 } from "./behaviorDirector";
 import type { CharacterEvent, CharacterSnapshot } from "./protocol";
 import {
@@ -25,7 +26,7 @@ describe("BehaviorDirector", () => {
     ["needsApproval", false, "surprised", "user", "breathing_idle", false, 1],
     ["needsAttention", false, "surprised", "user", "breathing_idle", false, 1],
     ["needsInput", false, "surprised", "user", "breathing_idle", false, 1],
-    ["error", false, "sad", "neutral", "breathing_idle", false, 0.35],
+    ["error", false, "neutral", "neutral", "breathing_idle", false, 1],
   ] as const)(
     "maps %s streaming=%s to persistent behavior",
     (mode, isStreaming, expression, category, motion, placeholder, expressionWeight) => {
@@ -105,22 +106,29 @@ describe("BehaviorDirector", () => {
 
   it("cancels active work but preserves pending semantics on same-epoch replay", () => {
     const harness = createHarness();
-    const snapshot = makeSnapshot(10n);
-    harness.director.setSnapshot(snapshot);
+    harness.director.setSnapshot(makeSnapshot(9n, { mode: "needsInput" }));
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    harness.advance(160);
+    harness.lifecycle(0, "started");
+    const snapshot = makeSnapshot(10n, { mode: "error" });
+    harness.director.setSnapshot(snapshot);
     harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
 
     expect(harness.director.replaySnapshot(snapshot)).toBe(true);
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.director.hasActiveReaction).toBe(true);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual(["hand_raising"]);
+    harness.lifecycle(0, "finished");
+    expect(harness.completed).toEqual([]);
+    harness.advance(160);
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "acknowledging",
+      "hand_raising",
       "thoughtful_head_shake",
     ]);
-    harness.complete(0);
-    expect(harness.completed).toEqual([]);
-    harness.complete(1);
+    harness.lifecycle(1, "started");
+    harness.lifecycle(1, "finished");
+    harness.advance(800);
     expect(harness.completed).toEqual([2n]);
   });
 
@@ -128,29 +136,38 @@ describe("BehaviorDirector", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
 
-    expect(harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"))).toBe(true);
+    expect(harness.director.dispatchEvent(makeCompletion(1n, "standard"))).toBe(true);
+    harness.advance(160);
+    harness.lifecycle(0, "started");
+    harness.director.setSnapshot(makeSnapshot(2n, { mode: "needsInput" }));
     expect(harness.director.dispatchEvent(makeEvent(2n, "ambient", "requestArrived"))).toBe(true);
+    harness.director.setSnapshot(makeSnapshot(3n, { mode: "error" }));
     expect(harness.director.dispatchEvent(makeEvent(3n, "critical", "turnFailed"))).toBe(true);
+    harness.director.setSnapshot(makeSnapshot(4n));
     expect(harness.director.dispatchEvent(makeEvent(4n, "attention", "turnInterrupted"))).toBe(true);
 
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual(["acknowledging"]);
-    harness.complete(0);
+    harness.lifecycle(0, "finished");
+    harness.advance(1_200);
+    harness.advance(160);
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
       "acknowledging",
-      "thoughtful_head_shake",
     ]);
-    harness.complete(1);
-    expect(harness.completed).toEqual([1n, 3n]);
+    harness.advance(800);
+    expect(harness.completed).toEqual([1n, 4n]);
   });
 
   it("reports active reaction state for adaptive frame scheduling", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "needsInput" }));
 
     expect(harness.director.hasActiveReaction).toBe(false);
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
     expect(harness.director.hasActiveReaction).toBe(true);
-    harness.complete(0);
+    harness.advance(160);
+    harness.lifecycle(0, "started");
+    harness.lifecycle(0, "finished");
+    harness.advance(800);
     expect(harness.director.hasActiveReaction).toBe(false);
   });
 
@@ -167,12 +184,14 @@ describe("BehaviorDirector", () => {
 
   it("preserves active and pending reactions across renderer-only snapshot changes", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "needsInput" }));
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
-    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
+    harness.advance(160);
+    harness.lifecycle(0, "started");
 
     expect(
       harness.director.setSnapshot(makeSnapshot(2n, {
+        mode: "needsInput",
         panelTarget: { x: 0.8, y: 0.35 },
         renderPolicy: "idle",
         scale: "large",
@@ -181,11 +200,7 @@ describe("BehaviorDirector", () => {
 
     expect(harness.cancelReaction).not.toHaveBeenCalled();
     expect(harness.director.hasActiveReaction).toBe(true);
-    harness.complete(0);
-    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "acknowledging",
-      "thoughtful_head_shake",
-    ]);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual(["hand_raising"]);
   });
 
   it("does not ask the motion port to return to idle for an orthogonal snapshot", () => {
@@ -196,7 +211,7 @@ describe("BehaviorDirector", () => {
     };
     const director = new BehaviorDirector(new VrmBehaviorApplicator(port));
     director.setSnapshot(makeSnapshot(1n));
-    director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
+    director.dispatchEvent(makeCompletion(1n, "standard"));
     vi.mocked(port.requestMotion).mockClear();
 
     director.setSnapshot(makeSnapshot(2n, {
@@ -209,48 +224,40 @@ describe("BehaviorDirector", () => {
     expect(port.requestMotion).not.toHaveBeenCalled();
   });
 
-  it("cancels the active reaction but preserves the pending event on a same-epoch change", () => {
+  it("does not cancel a committed semantic act for a same-epoch mode change", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "needsInput" }));
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
-    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnFailed"));
+    harness.advance(160);
+    harness.lifecycle(0, "started");
 
-    harness.director.setSnapshot(makeSnapshot(2n, { mode: "needsInput" }));
+    harness.director.setSnapshot(makeSnapshot(2n, { mode: "working" }));
 
-    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.cancelReaction).not.toHaveBeenCalled();
     expect(harness.director.hasActiveReaction).toBe(true);
-    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "acknowledging",
-      "thoughtful_head_shake",
-    ]);
-    harness.complete(0);
-    expect(harness.completed).toEqual([]);
-    harness.complete(1);
-    expect(harness.completed).toEqual([2n]);
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual(["hand_raising"]);
   });
 
   it("rejects duplicate and stale event sequences", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "needsInput" }));
 
     expect(harness.director.dispatchEvent(makeEvent(4n, "normal", "requestArrived"))).toBe(true);
     expect(harness.director.dispatchEvent(makeEvent(4n, "critical", "turnFailed"))).toBe(false);
     expect(harness.director.dispatchEvent(makeEvent(3n, "critical", "turnFailed"))).toBe(false);
-    expect(harness.reactions).toHaveLength(1);
+    expect(harness.director.hasActiveReaction).toBe(true);
   });
 
   it("clears epoch-bound reactions and dedupe state when the context epoch changes", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(10n));
+    harness.director.setSnapshot(makeSnapshot(10n, { mode: "needsInput" }));
     harness.director.dispatchEvent(makeEvent(9n, "normal", "requestArrived"));
-    harness.director.dispatchEvent(makeEvent(10n, "critical", "turnFailed"));
 
     expect(harness.director.setSnapshot(makeSnapshot(0n, {
       contextEpoch: 1n,
     }))).toBe(true);
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.director.hasActiveReaction).toBe(false);
-    harness.complete(0);
     expect(harness.completed).toEqual([]);
     expect(harness.director.dispatchEvent(
       makeEvent(11n, "normal", "requestArrived"),
@@ -258,46 +265,100 @@ describe("BehaviorDirector", () => {
     expect(harness.director.dispatchEvent(
       makeEvent(1n, "attention", "exceptionalSuccess", 1n),
     )).toBe(true);
+    harness.advance(160);
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "acknowledging",
-      "acknowledging",
+      "fist_pump",
     ]);
   });
 
-  it("maps both completion variants and exceptional success to nods", () => {
+  it("rejects stale critical snapshots without invalidating the current act", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(5n, {
+      contextEpoch: 2n,
+      mode: "needsInput",
+    }));
+    harness.director.dispatchEvent(
+      makeEvent(1n, "attention", "requestArrived", 2n),
+    );
+    harness.advance(160);
+    harness.lifecycle(0, "started");
+
+    expect(harness.director.setSnapshot(makeSnapshot(99n, {
+      avatar: "male",
+      contextEpoch: 1n,
+    }))).toBe(false);
+    expect(harness.director.setSnapshot(makeSnapshot(4n, {
+      avatar: "male",
+      contextEpoch: 2n,
+    }))).toBe(false);
+    expect(harness.cancelReaction).not.toHaveBeenCalled();
+    expect(harness.director.hasActiveReaction).toBe(true);
+  });
+
+  it.each([
+    { reducedMotion: true },
+    { renderPolicy: "suspended" as const },
+    { contextEpoch: 1n, revision: 0n },
+  ])("invalidates active semantics for critical snapshot changes", (overrides) => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "needsInput" }));
+    harness.director.dispatchEvent(makeEvent(1n, "attention", "requestArrived"));
+    harness.advance(160);
+    harness.lifecycle(0, "started");
+
+    harness.director.setSnapshot(makeSnapshot(
+      overrides.revision ?? 2n,
+      { mode: "needsInput", ...overrides },
+    ));
+    harness.lifecycle(0, "cancelled");
+    harness.lifecycle(0, "finished");
+    harness.advance(2_000);
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.completed).toEqual([]);
+    expect(harness.director.hasActiveReaction).toBe(false);
+  });
+
+  it("maps both completion variants to acknowledging and exceptional success to Fist Pump", () => {
     const cases: Array<[CharacterEvent, BehaviorReaction["motion"]]> = [
       [makeCompletion(1n, "standard"), "acknowledging"],
       [makeCompletion(1n, "external"), "acknowledging"],
-      [makeEvent(1n, "attention", "exceptionalSuccess"), "acknowledging"],
+      [makeEvent(1n, "attention", "exceptionalSuccess"), "fist_pump"],
     ];
 
     for (const [event, expected] of cases) {
       const harness = createHarness();
       harness.director.setSnapshot(makeSnapshot(1n));
       harness.director.dispatchEvent(event);
+      harness.advance(160);
       expect(harness.reactions[0]?.reaction.motion).toBe(expected);
     }
   });
 
   it("suppresses full-body reactions under reduced motion", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(1n, { reducedMotion: true }));
+    harness.director.setSnapshot(makeSnapshot(1n, {
+      mode: "error",
+      reducedMotion: true,
+    }));
 
     harness.director.dispatchEvent(makeEvent(1n, "critical", "turnFailed"));
-    harness.director.dispatchEvent(makeEvent(2n, "critical", "turnInterrupted"));
-
+    harness.advance(160);
+    harness.advance(800);
     expect(harness.reactions).toEqual([]);
-    expect(harness.completed).toEqual([1n, 2n]);
+    expect(harness.completed).toEqual([1n]);
     expect(harness.director.hasActiveReaction).toBe(false);
   });
 
   it("ignores obsolete completion callbacks after disposal advances generation", () => {
     const harness = createHarness();
-    harness.director.setSnapshot(makeSnapshot(1n));
+    harness.director.setSnapshot(makeSnapshot(1n, { mode: "needsInput" }));
     harness.director.dispatchEvent(makeEvent(1n, "normal", "requestArrived"));
     harness.director.dispose();
 
-    harness.complete(0);
+    harness.advance(160);
+    harness.lifecycle(0, "started");
+    harness.lifecycle(0, "finished");
 
     expect(harness.completed).toEqual([]);
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
@@ -318,6 +379,8 @@ describe("BehaviorDirector", () => {
         target: { x: 1, y: 0 },
       },
       blinkWeight: 0.5,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0.2,
     });
 
@@ -343,6 +406,8 @@ describe("BehaviorDirector", () => {
         target: { x: 0.5, y: 0.45 },
       },
       blinkWeight: 0.25,
+      expression: null,
+      expressionWeight: 0,
       vowelWeight: 0.2,
     });
   });
@@ -354,7 +419,7 @@ function createHarness() {
   const reactions: Array<{
     reaction: BehaviorReaction;
     generation: number;
-    completion: () => void;
+    lifecycle: (phase: ReactionLifecyclePhase) => void;
   }> = [];
   const completed: bigint[] = [];
   const attentionCategories: string[] = [];
@@ -363,20 +428,28 @@ function createHarness() {
     applyPersistent: (behavior) => persistent.push(behavior),
     applyProcedural: (behavior) => procedural.push(behavior),
     cancelReaction,
-    playReaction: (reaction, generation, completion) => {
-      reactions.push({ reaction, generation, completion });
+    playReaction: (reaction, generation, lifecycle) => {
+      reactions.push({ reaction, generation, lifecycle });
     },
   };
+  const clock = { now: 0, nowMilliseconds: () => clock.now };
   const director = new BehaviorDirector(
     sink,
     (sequence) => completed.push(sequence),
     (category) => attentionCategories.push(category),
+    clock,
   );
   return {
     attentionCategories,
     cancelReaction,
     completed,
-    complete: (index: number) => reactions[index]?.completion(),
+    advance: (milliseconds: number) => {
+      clock.now += milliseconds;
+      director.tick(milliseconds / 1_000, { blinkWeight: 0, vowelWeight: 0 });
+    },
+    lifecycle: (index: number, phase: ReactionLifecyclePhase) => {
+      reactions[index]?.lifecycle(phase);
+    },
     director,
     persistent,
     procedural,

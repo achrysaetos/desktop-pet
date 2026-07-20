@@ -21,6 +21,78 @@ import {
 } from "./characterRuntime";
 
 describe("ProductionCharacterRuntime", () => {
+  it("converts wall-clock freshness to one monotonic expiry at ingress", async () => {
+    const monotonic = { now: 200, nowMilliseconds: () => monotonic.now };
+    const wall = { now: 10_000n, nowMilliseconds: () => wall.now };
+    const harness = createHarness({ frameClock: monotonic, wallClock: wall });
+    await harness.runtime.setSnapshot(rawSnapshot("1", { mode: "needsInput" }));
+
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", {
+      occurredAtMilliseconds: "8500",
+    }))).toBe(true);
+    expect(harness.director.eventExpiries).toEqual([200]);
+
+    expect(harness.runtime.dispatchEvent(rawEvent("2", "requestArrived", {
+      occurredAtMilliseconds: "8499",
+    }))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("3", "turnCompleted", {
+      occurredAtMilliseconds: "6000",
+      completion: "standard",
+    }))).toBe(true);
+    expect(harness.director.eventExpiries).toEqual([200, 200]);
+    expect(harness.runtime.dispatchEvent(rawEvent("4", "turnFailed", {
+      occurredAtMilliseconds: "5999",
+    }))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("5", "turnFailed", {
+      occurredAtMilliseconds: "10001",
+    }))).toBe(true);
+  });
+
+  it("retains the ingress expiry while playback hydration is delayed", async () => {
+    const monotonic = { now: 1_000, nowMilliseconds: () => monotonic.now };
+    const wall = { now: 10_000n, nowMilliseconds: () => wall.now };
+    const harness = createHarness({
+      deferInitialization: true,
+      frameClock: monotonic,
+      wallClock: wall,
+    });
+    const hydration = harness.runtime.setSnapshot(rawSnapshot("1", {
+      mode: "needsApproval",
+    }));
+
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived", {
+      occurredAtMilliseconds: "9000",
+    }))).toBe(true);
+    wall.now = 999_999n;
+    monotonic.now = 1_600;
+    harness.resolveInitialization();
+    await hydration;
+
+    expect(harness.director.eventExpiries).toEqual([1_500]);
+  });
+
+  it("rejects semantic ingress while the authoritative snapshot is suspended", async () => {
+    const harness = createHarness({ wallClock: { nowMilliseconds: () => 1_000n } });
+    await harness.runtime.setSnapshot(rawSnapshot("1", {
+      mode: "needsInput",
+      renderPolicy: "suspended",
+    }));
+
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+    expect(harness.director.events).toEqual([]);
+  });
+
+  it("acknowledges and consumes a newer event the director drops semantically", async () => {
+    const harness = createHarness();
+    await harness.runtime.setSnapshot(rawSnapshot("1"));
+    harness.director.acceptEvents = false;
+
+    expect(harness.runtime.dispatchEvent(rawEvent("7", "requestArrived"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("7", "requestArrived"))).toBe(false);
+    expect(harness.runtime.dispatchEvent(rawEvent("6", "turnFailed"))).toBe(false);
+    expect(harness.director.events.map(({ sequence }) => sequence)).toEqual([7n]);
+  });
+
   it("sets reduced-motion playback state before initialization", async () => {
     const calls: string[] = [];
     const playback: RuntimePlayback = {
@@ -325,10 +397,17 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.replays).toEqual([]);
   });
 
-  it("cancels a one-shot invalidated by an avatar snapshot so later events can run", async () => {
+  it("fences an active one-shot before avatar playback mutation and ignores stale callbacks", async () => {
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
+    const maleSwitch = deferred<void>();
+    const controlled = createControlledPlayback(async (avatar) => {
+      if (avatar === "male") {
+        await maleSwitch.promise;
+      }
+    });
     const reactions: Array<{
       reaction: BehaviorReaction;
-      completion: () => void;
+      lifecycle: (phase: "started" | "finished" | "cancelled") => void;
     }> = [];
     const completed: bigint[] = [];
     const cancelReaction = vi.fn();
@@ -336,26 +415,57 @@ describe("ProductionCharacterRuntime", () => {
       applyPersistent: vi.fn(),
       applyProcedural: vi.fn(),
       cancelReaction,
-      playReaction: (reaction, _generation, completion) => {
-        reactions.push({ reaction, completion });
+      playReaction: (reaction, _generation, lifecycle) => {
+        reactions.push({ reaction, lifecycle });
       },
     };
-    const director = new BehaviorDirector(sink, (sequence) => completed.push(sequence));
-    const harness = createHarness({ runtimeDirector: director });
-    await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
+    const director = new BehaviorDirector(
+      sink,
+      (sequence) => completed.push(sequence),
+      undefined,
+      clock,
+    );
+    const harness = createHarness({
+      frameClock: clock,
+      runtimeDirector: director,
+      runtimePlayback: controlled.playback,
+    });
+    await harness.runtime.setSnapshot(rawSnapshot("1", {
+      avatar: "female",
+      mode: "needsInput",
+    }));
     expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+    clock.now = 160;
+    director.tick(0.16, { blinkWeight: 0, vowelWeight: 0 });
+    reactions[0]?.lifecycle("started");
 
-    await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
+    const replacement = harness.runtime.setSnapshot(rawSnapshot("2", {
+      avatar: "male",
+      mode: "needsInput",
+    }));
     expect(cancelReaction).toHaveBeenCalledOnce();
+    reactions[0]?.lifecycle("finished");
+    clock.now += 2_000;
+    director.tick(2, { blinkWeight: 0, vowelWeight: 0 });
+    expect(completed).toEqual([]);
+    maleSwitch.resolve();
+    await replacement;
+
+    await harness.runtime.setSnapshot(rawSnapshot("3", {
+      avatar: "male",
+      mode: "error",
+    }));
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
+    clock.now += 160;
+    director.tick(0.16, { blinkWeight: 0, vowelWeight: 0 });
     expect(reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "acknowledging",
+      "hand_raising",
       "thoughtful_head_shake",
     ]);
-
-    reactions[0]?.completion();
-    expect(completed).toEqual([]);
-    reactions[1]?.completion();
+    reactions[1]?.lifecycle("started");
+    reactions[1]?.lifecycle("finished");
+    clock.now += 800;
+    director.tick(0.8, { blinkWeight: 0, vowelWeight: 0 });
     expect(completed).toEqual([2n]);
   });
 
@@ -429,6 +539,7 @@ describe("ProductionCharacterRuntime", () => {
 function createHarness(options: {
   deferInitialization?: boolean;
   frameClock?: { nowMilliseconds(): number };
+  wallClock?: { nowMilliseconds(): bigint };
   runtimeDirector?: RuntimeDirector;
   runtimePlayback?: RuntimePlayback;
 } = {}) {
@@ -465,6 +576,7 @@ function createHarness(options: {
     ambient,
     director: options.runtimeDirector ?? director,
     frameClock: options.frameClock,
+    wallClock: options.wallClock ?? { nowMilliseconds: () => 1_000n },
     nativeNotify: native,
     page,
     playback: options.runtimePlayback ?? playback,
@@ -548,17 +660,21 @@ class FakeDirector implements RuntimeDirector {
   public snapshots: CharacterSnapshot[] = [];
   public replays: CharacterSnapshot[] = [];
   public events: CharacterEvent[] = [];
+  public eventExpiries: number[] = [];
   public pointers: Array<NormalizedPointer | null> = [];
   public dispose = vi.fn();
   public activeReaction = false;
+  public acceptEvents = true;
 
   public get hasActiveReaction(): boolean {
     return this.activeReaction;
   }
 
+  public prepareSnapshot(_snapshot: CharacterSnapshot): void {}
+
   public setSnapshot(snapshot: CharacterSnapshot): boolean {
     this.snapshots.push(snapshot);
-    return true;
+    return this.acceptEvents;
   }
 
   public replaySnapshot(snapshot: CharacterSnapshot): boolean {
@@ -566,8 +682,9 @@ class FakeDirector implements RuntimeDirector {
     return true;
   }
 
-  public dispatchEvent(event: CharacterEvent): boolean {
+  public dispatchEvent(event: CharacterEvent, expiresAtMilliseconds: number): boolean {
     this.events.push(event);
+    this.eventExpiries.push(expiresAtMilliseconds);
     return true;
   }
 

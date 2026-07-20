@@ -6,6 +6,7 @@ import type {
   BehaviorSink,
   PersistentBehavior,
   ProceduralBehavior,
+  ReactionLifecyclePhase,
 } from "./behaviorDirector";
 import type { AttentionCategory, ResolvedAttention } from "./attention";
 import {
@@ -22,7 +23,7 @@ export interface BehaviorMotionPort {
   playReaction(
     id: MotionId,
     generation: number,
-    completion: () => void,
+    lifecycle: (phase: ReactionLifecyclePhase) => void,
   ): void;
   cancelReaction(generation: number): void;
 }
@@ -38,6 +39,8 @@ const DEFAULT_PERSISTENT: PersistentBehavior = {
 const DEFAULT_PROCEDURAL: ProceduralBehavior = {
   attention: { category: "neutral", target: { x: 0.5, y: 0.5 } },
   blinkWeight: 0,
+  expression: null,
+  expressionWeight: 0,
   vowelWeight: 0,
 };
 
@@ -73,9 +76,9 @@ export class VrmBehaviorApplicator implements BehaviorSink {
   public playReaction(
     reaction: BehaviorReaction,
     generation: number,
-    completion: () => void,
+    lifecycle: (phase: ReactionLifecyclePhase) => void,
   ): void {
-    this.motionPort.playReaction(reaction.motion, generation, completion);
+    this.motionPort.playReaction(reaction.motion, generation, lifecycle);
   }
 
   public cancelReaction(generation: number): void {
@@ -87,7 +90,16 @@ export class VrmBehaviorApplicator implements BehaviorSink {
     const expressions = vrm.expressionManager;
     if (expressions !== undefined) {
       expressions.resetValues();
-      applyStateExpression(expressions, this.persistent);
+      applyStateExpression(
+        expressions,
+        this.procedural.expression === null
+          ? this.persistent
+          : {
+              ...this.persistent,
+              expression: this.procedural.expression,
+              expressionWeight: this.procedural.expressionWeight,
+            },
+      );
       expressions.setValue("blink", this.procedural.blinkWeight);
       expressions.setValue("aa", this.procedural.vowelWeight);
     }
