@@ -3,6 +3,86 @@ import XCTest
 @testable import DesktopPet
 
 final class ConversationPlacementTests: XCTestCase {
+    func testPanelTargetProjectsHorizontalVerticalAndDiagonalRaysToCharacterBoundary() throws {
+        let character = NSRect(x: 100, y: 200, width: 200, height: 100)
+
+        XCTAssertEqual(
+            try XCTUnwrap(
+                CharacterPlacement.panelTarget(
+                    characterFrame: character,
+                    panelFrame: NSRect(x: 400, y: 200, width: 100, height: 100)
+                )
+            ),
+            CharacterPanelTarget(x: 1, y: 0.5)
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(
+                CharacterPlacement.panelTarget(
+                    characterFrame: character,
+                    panelFrame: NSRect(x: 150, y: 400, width: 100, height: 100)
+                )
+            ),
+            CharacterPanelTarget(x: 0.5, y: 0)
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(
+                CharacterPlacement.panelTarget(
+                    characterFrame: character,
+                    panelFrame: NSRect(x: 400, y: 325, width: 100, height: 100)
+                )
+            ),
+            CharacterPanelTarget(x: 1, y: 0)
+        )
+    }
+
+    func testPanelTargetUsesTopOriginForPanelsBelowTheCharacter() throws {
+        let target = try XCTUnwrap(
+            CharacterPlacement.panelTarget(
+                characterFrame: NSRect(x: 100, y: 200, width: 200, height: 100),
+                panelFrame: NSRect(x: 150, y: 0, width: 100, height: 100)
+            )
+        )
+
+        XCTAssertEqual(target, CharacterPanelTarget(x: 0.5, y: 1))
+    }
+
+    func testPanelTargetRejectsEmptyNonfiniteCoincidentAndDegenerateFrames() {
+        let character = NSRect(x: 100, y: 200, width: 200, height: 100)
+
+        XCTAssertNil(
+            CharacterPlacement.panelTarget(characterFrame: .zero, panelFrame: character)
+        )
+        XCTAssertNil(
+            CharacterPlacement.panelTarget(
+                characterFrame: character,
+                panelFrame: NSRect(x: 0, y: 0, width: CGFloat.infinity, height: 10)
+            )
+        )
+        XCTAssertNil(
+            CharacterPlacement.panelTarget(
+                characterFrame: character,
+                panelFrame: NSRect(x: 100, y: 200, width: 200, height: 100)
+            )
+        )
+        XCTAssertNil(
+            CharacterPlacement.panelTarget(
+                characterFrame: NSRect(x: 100, y: 200, width: 0, height: 100),
+                panelFrame: character
+            )
+        )
+    }
+
+    func testPanelTargetRejectsFiniteFramesWhenDerivedGeometryOverflows() {
+        let tiny = CGFloat.leastNonzeroMagnitude
+
+        XCTAssertNil(
+            CharacterPlacement.panelTarget(
+                characterFrame: NSRect(x: -50, y: -50, width: 100, height: 100),
+                panelFrame: NSRect(x: tiny, y: tiny, width: tiny, height: tiny)
+            )
+        )
+    }
+
     func testResetPositionPlacesConversationAboveWithEighteenPercentOverlap() {
         let visible = NSRect(x: 0, y: 0, width: 1_600, height: 1_000)
         let characterSize = CharacterScale.medium.windowSize

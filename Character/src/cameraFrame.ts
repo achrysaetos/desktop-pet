@@ -6,6 +6,8 @@ export interface CameraFrame {
   distance: number;
 }
 
+export const CHARACTER_CAMERA_SAFETY_MARGIN = 1.03;
+
 export function computeCameraFrame(
   bounds: Box3,
   verticalFovDegrees: number,
@@ -45,7 +47,12 @@ export function framePerspectiveCamera(
   camera: PerspectiveCamera,
   bounds: Box3,
 ): CameraFrame {
-  const frame = computeCameraFrame(bounds, camera.fov, camera.aspect);
+  const frame = computeCameraFrame(
+    bounds,
+    camera.fov,
+    camera.aspect,
+    CHARACTER_CAMERA_SAFETY_MARGIN,
+  );
 
   camera.position.set(
     frame.target.x,

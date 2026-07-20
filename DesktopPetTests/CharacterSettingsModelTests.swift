@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class CharacterSettingsModelTests: XCTestCase {
-    func testPublishedStateIncludesEveryPanelControlAndReducedMotionSuppression() {
+    func testPublishedStateIncludesCompatibilityStateAndReducedMotionSuppression() {
         let model = CharacterSettingsModel()
         let state = CharacterSettingsState(
             avatar: .male,
@@ -24,7 +24,7 @@ final class CharacterSettingsModelTests: XCTestCase {
         XCTAssertTrue(model.state.canRetry)
     }
 
-    func testEveryPanelIntentIsForwardedWithoutMutatingPublishedState() {
+    func testSettingsAndCompatibilityIntentsAreForwardedWithoutMutatingPublishedState() {
         let model = CharacterSettingsModel()
         let delegate = CharacterSettingsDelegateSpy()
         model.delegate = delegate
@@ -52,6 +52,21 @@ final class CharacterSettingsModelTests: XCTestCase {
             ]
         )
         XCTAssertEqual(model.state, .default)
+    }
+
+    func testDancingCompatibilityStateDoesNotChangeReservedV3SnapshotValue() {
+        let snapshot = CharacterSnapshot(
+            revision: 1,
+            mode: .ready,
+            isStreaming: false,
+            hasActiveTool: false,
+            reducedMotion: false,
+            renderPolicy: .active,
+            avatar: .female,
+            scale: .medium
+        )
+
+        XCTAssertFalse(snapshot.dancing)
     }
 }
 

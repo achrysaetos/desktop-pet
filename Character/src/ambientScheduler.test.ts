@@ -1,105 +1,240 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AmbientScheduler, type AmbientClock } from "./ambientScheduler";
+import { BehaviorTuning } from "./behaviorTuning";
 
 describe("AmbientScheduler", () => {
-  it("uses the exact blink phase timing and schedules blinks 4-8 seconds apart", () => {
+  it("uses the bounded natural blink interval and exact blink phases", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);
 
-    expect(scheduler.tick()).toMatchObject({ blinkWeight: 0 });
-    clock.now = 4_045;
+    expect(scheduler.tick()).toEqual({ blinkWeight: 0, vowelWeight: 0 });
+    clock.now = BehaviorTuning.physiology.blinkMinimumMilliseconds +
+      BehaviorTuning.physiology.blinkAttackMilliseconds / 2;
     expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
-    clock.now = 4_090;
+    clock.now = BehaviorTuning.physiology.blinkMinimumMilliseconds +
+      BehaviorTuning.physiology.blinkAttackMilliseconds;
     expect(scheduler.tick().blinkWeight).toBe(1);
-    clock.now = 4_120;
+    clock.now = BehaviorTuning.physiology.blinkMinimumMilliseconds +
+      BehaviorTuning.physiology.blinkAttackMilliseconds +
+      BehaviorTuning.physiology.blinkHoldMilliseconds;
     expect(scheduler.tick().blinkWeight).toBe(1);
-    clock.now = 4_180;
+    clock.now = BehaviorTuning.physiology.blinkMinimumMilliseconds +
+      BehaviorTuning.physiology.blinkAttackMilliseconds +
+      BehaviorTuning.physiology.blinkHoldMilliseconds +
+      BehaviorTuning.physiology.blinkDecayMilliseconds / 2;
     expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
-    clock.now = 4_240;
+    clock.now = BehaviorTuning.physiology.blinkMinimumMilliseconds +
+      BehaviorTuning.physiology.blinkAttackMilliseconds +
+      BehaviorTuning.physiology.blinkHoldMilliseconds +
+      BehaviorTuning.physiology.blinkDecayMilliseconds;
     expect(scheduler.tick().blinkWeight).toBe(0);
-    clock.now = 8_239;
-    expect(scheduler.tick().blinkWeight).toBe(0);
-    clock.now = 8_285;
-    expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
   });
 
-  it("looks away every 8-16 seconds for 1-2 seconds", () => {
+  it("samples each held speech target only at its 120-250 ms boundary", () => {
     const clock = fakeClock();
-    const scheduler = new AmbientScheduler(clock, () => 0);
+    const random = vi.fn(() => 0);
+    const scheduler = new AmbientScheduler(clock, random);
+    expect(random).toHaveBeenCalledTimes(1); // initial blink deadline
 
-    clock.now = 7_999;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 8_000;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
-    clock.now = 8_999;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
-    clock.now = 9_000;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 16_999;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 17_000;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
+    scheduler.configure({ speaking: true });
+    expect(random).toHaveBeenCalledTimes(3); // target weight and duration
+    clock.now = 119;
+    scheduler.tick();
+    expect(random).toHaveBeenCalledTimes(3);
+
+    clock.now = 120;
+    scheduler.tick();
+    expect(random).toHaveBeenCalledTimes(5);
   });
 
-  it("keeps restrained blinking but disables unattended gaze under reduced motion", () => {
+  it("does not resample when an equivalent configuration is repeated", () => {
+    const clock = fakeClock();
+    const random = vi.fn(() => 0);
+    const scheduler = new AmbientScheduler(clock, random);
+    scheduler.configure({ speaking: true });
+    expect(random).toHaveBeenCalledTimes(3);
+
+    clock.now = 60;
+    scheduler.configure({ speaking: true });
+    expect(random).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds speaking targets and approaches them with the 80 ms attack", () => {
+    const clock = fakeClock();
+    const minimum = new AmbientScheduler(clock, () => 0);
+    minimum.configure({ speaking: true });
+    clock.now = 80;
+    expect(minimum.tick().vowelWeight).toBeCloseTo(
+      BehaviorTuning.physiology.mouthWeightMinimum * (1 - Math.exp(-1)),
+    );
+
+    const maximumClock = fakeClock();
+    const maximum = new AmbientScheduler(maximumClock, () => 1);
+    maximum.configure({ speaking: true });
+    maximumClock.now = 80;
+    expect(maximum.tick().vowelWeight).toBeCloseTo(
+      BehaviorTuning.physiology.mouthWeightMaximum * (1 - Math.exp(-1)),
+    );
+  });
+
+  it("decays smoothly to zero with the 140 ms time constant after speech ends", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);
-    scheduler.configure({ reducedMotion: true, speaking: false });
+    scheduler.configure({ speaking: true });
+    clock.now = 80;
+    const speakingWeight = scheduler.tick().vowelWeight;
 
-    clock.now = 4_090;
+    scheduler.configure({ speaking: false });
+    expect(scheduler.tick().vowelWeight).toBeCloseTo(speakingWeight);
+    clock.now += BehaviorTuning.physiology.mouthDecayMilliseconds;
+    expect(scheduler.tick().vowelWeight).toBeCloseTo(speakingWeight * Math.exp(-1));
+  });
+
+  it("advances speech to the stop time before applying decay", () => {
+    const clock = fakeClock();
+    const scheduler = new AmbientScheduler(clock, () => 0);
+    scheduler.configure({ speaking: true });
+    clock.now = 80;
+    scheduler.configure({ speaking: false });
+
+    const weightAtStop = BehaviorTuning.physiology.mouthWeightMinimum *
+      (1 - Math.exp(-1));
+    expect(scheduler.tick().vowelWeight).toBeCloseTo(weightAtStop);
+    clock.now += BehaviorTuning.physiology.mouthDecayMilliseconds;
+    expect(scheduler.tick().vowelWeight).toBeCloseTo(weightAtStop * Math.exp(-1));
+  });
+
+  it("uses the 80 ms speaking time constant even when the next held target is lower", () => {
+    const clock = fakeClock();
+    const values = [0, 1, 0, 0, 0];
+    const scheduler = new AmbientScheduler(clock, () => values.shift() ?? 0);
+    scheduler.configure({ speaking: true });
+    clock.now = 120;
+    const weightAtBoundary = scheduler.tick().vowelWeight;
+    clock.now = 200;
+
+    expect(scheduler.tick().vowelWeight).toBeCloseTo(
+      BehaviorTuning.physiology.mouthWeightMinimum +
+        (weightAtBoundary - BehaviorTuning.physiology.mouthWeightMinimum) *
+          Math.exp(-1),
+    );
+  });
+
+  it("integrates held speech targets identically across coarse and fine ticks", () => {
+    const randomValues = [0.5, 0, 0, 1, 0, 0.25, 0];
+    const coarseClock = fakeClock();
+    const fineClock = fakeClock();
+    const coarseValues = [...randomValues];
+    const fineValues = [...randomValues];
+    const coarse = new AmbientScheduler(
+      coarseClock,
+      () => coarseValues.shift() ?? 0,
+    );
+    const fine = new AmbientScheduler(fineClock, () => fineValues.shift() ?? 0);
+    coarse.configure({ speaking: true });
+    fine.configure({ speaking: true });
+
+    coarseClock.now = 300;
+    const coarseWeight = coarse.tick().vowelWeight;
+    for (const now of [60, 120, 180, 240, 300]) {
+      fineClock.now = now;
+      fine.tick();
+    }
+
+    expect(fine.tick().vowelWeight).toBeCloseTo(coarseWeight);
+    expect(coarseValues).toEqual(fineValues);
+  });
+
+  it("keeps bounded blinking and speech physiology together", () => {
+    const clock = fakeClock();
+    const scheduler = new AmbientScheduler(clock, () => 0);
+    scheduler.configure({ speaking: true });
+
+    clock.now = 80;
+    expect(scheduler.tick().vowelWeight).toBeGreaterThan(0);
+    clock.now = BehaviorTuning.physiology.blinkMinimumMilliseconds + 90;
     expect(scheduler.tick().blinkWeight).toBe(1);
-    clock.now = 8_000;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
   });
 
-  it("emits bounded speech vowel pulses only while speaking", () => {
-    const clock = fakeClock();
-    const scheduler = new AmbientScheduler(clock, () => 0.5);
-
-    expect(scheduler.tick().vowelWeight).toBe(0);
-    scheduler.configure({ reducedMotion: false, speaking: true });
-    expect(scheduler.tick().vowelWeight).toBeCloseTo(0.225);
-    scheduler.configure({ reducedMotion: false, speaking: false });
-    expect(scheduler.tick().vowelWeight).toBe(0);
-  });
-
-  it("resets active phases to neutral and reschedules from the current clock", () => {
+  it("ignores backward and non-finite clock samples without double advancing", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);
+    scheduler.configure({ speaking: true });
+    clock.now = 80;
+    const atEighty = scheduler.tick();
+    clock.now = 40;
+    expect(scheduler.tick()).toEqual(atEighty);
+    clock.now = Number.NaN;
+    expect(scheduler.tick()).toEqual(atEighty);
+    clock.now = 80;
+    expect(scheduler.tick()).toEqual(atEighty);
+  });
 
-    clock.now = 8_050;
-    expect(scheduler.tick()).toMatchObject({
-      blinkWeight: 0,
-      unattendedGaze: { x: 0, y: 0 },
-    });
+  it("optionally blinks once when semantic attention changes category", () => {
+    const clock = fakeClock();
+    const scheduler = new AmbientScheduler(clock, () => 1);
+
+    scheduler.noteAttentionCategory("neutral");
+    expect(scheduler.tick().blinkWeight).toBe(0);
+    clock.now = 1_000;
+    scheduler.noteAttentionCategory("work");
+    clock.now += 45;
+    expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
+
+    scheduler.noteAttentionCategory("panel");
+    clock.now += 45;
+    expect(scheduler.tick().blinkWeight).toBe(1);
+    clock.now += 150;
+    expect(scheduler.tick().blinkWeight).toBe(0);
+  });
+
+  it("resets active phases to neutral and resamples from the current clock", () => {
+    const clock = fakeClock();
+    const scheduler = new AmbientScheduler(clock, () => 0);
+    scheduler.configure({ speaking: true });
+    clock.now = 80;
+    expect(scheduler.tick().vowelWeight).toBeGreaterThan(0);
 
     scheduler.reset();
-    expect(scheduler.tick()).toMatchObject({
-      blinkWeight: 0,
-      unattendedGaze: null,
-    });
-    clock.now = 12_049;
-    expect(scheduler.tick().blinkWeight).toBe(0);
-    clock.now = 12_095;
+    expect(scheduler.tick()).toEqual({ blinkWeight: 0, vowelWeight: 0 });
+    clock.now += BehaviorTuning.physiology.blinkMinimumMilliseconds + 45;
     expect(scheduler.tick().blinkWeight).toBeCloseTo(0.5);
-    clock.now = 16_049;
-    expect(scheduler.tick().unattendedGaze).toBeNull();
-    clock.now = 16_050;
-    expect(scheduler.tick().unattendedGaze).toEqual({ x: 0, y: 0 });
   });
 
   it("stops all ambient output after disposal", () => {
     const clock = fakeClock();
     const scheduler = new AmbientScheduler(clock, () => 0);
+    scheduler.configure({ speaking: true });
     scheduler.dispose();
     clock.now = 8_100;
 
-    expect(scheduler.tick()).toEqual({
-      blinkWeight: 0,
-      unattendedGaze: null,
-      vowelWeight: 0,
-    });
+    expect(scheduler.tick()).toEqual({ blinkWeight: 0, vowelWeight: 0 });
+  });
+
+  it("clamps out-of-range and non-finite random samples", () => {
+    const belowClock = fakeClock();
+    const below = new AmbientScheduler(belowClock, () => -10);
+    below.configure({ speaking: true });
+    belowClock.now = 80;
+
+    const invalidClock = fakeClock();
+    const invalid = new AmbientScheduler(invalidClock, () => Number.NaN);
+    invalid.configure({ speaking: true });
+    invalidClock.now = 80;
+
+    const aboveClock = fakeClock();
+    const above = new AmbientScheduler(aboveClock, () => 10);
+    above.configure({ speaking: true });
+    aboveClock.now = 80;
+
+    expect(below.tick().vowelWeight).toBeCloseTo(invalid.tick().vowelWeight);
+    expect(below.tick().vowelWeight).toBeCloseTo(
+      BehaviorTuning.physiology.mouthWeightMinimum * (1 - Math.exp(-1)),
+    );
+    expect(above.tick().vowelWeight).toBeCloseTo(
+      BehaviorTuning.physiology.mouthWeightMaximum * (1 - Math.exp(-1)),
+    );
   });
 });
 

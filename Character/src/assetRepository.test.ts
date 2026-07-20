@@ -3,7 +3,7 @@ import type { VRM } from "@pixiv/three-vrm";
 import { VRMAnimation } from "@pixiv/three-vrm-animation";
 import { describe, expect, it, vi } from "vitest";
 
-import { MOTIONS } from "./catalog";
+import { MOTIONS, PRODUCTION_MOTIONS } from "./catalog";
 import {
   AssetRepository,
   BUNDLED_ASSET_BASE_URL,
@@ -34,7 +34,11 @@ describe("AssetRepository", () => {
     const loadAsync = vi.fn(async (_url: string): Promise<LoadedAsset> => ({
       userData: { vrmAnimations: [new VRMAnimation()] },
     }));
-    const repository = new AssetRepository({ loadAsync }, "/base/");
+    const repository = new AssetRepository(
+      { loadAsync },
+      "/base/",
+      PRODUCTION_MOTIONS,
+    );
 
     const first = repository.loadMotions();
     const concurrent = repository.loadMotions();
@@ -54,31 +58,48 @@ describe("AssetRepository", () => {
   it("clears a failed motion request so initialization can retry", async () => {
     let attempt = 0;
     const loadAsync = vi.fn(async (url: string): Promise<LoadedAsset> => {
-      if (url.endsWith("standing_idle.vrma") && attempt++ === 0) {
+      if (url.endsWith("Breathing Idle.vrma") && attempt++ === 0) {
         throw new Error("offline");
       }
 
       return { userData: { vrmAnimations: [new VRMAnimation()] } };
     });
-    const repository = new AssetRepository({ loadAsync }, "/");
+    const repository = new AssetRepository({ loadAsync }, "/", PRODUCTION_MOTIONS);
 
     await expect(repository.loadMotions()).rejects.toThrow(
-      "Unable to load motions/standing_idle.vrma: offline",
+      "Unable to load motions-v2/Breathing Idle.vrma: offline",
     );
     const retried = await repository.loadMotions();
 
-    expect(retried.size).toBe(6);
-    expect(loadAsync).toHaveBeenCalledTimes(12);
+    expect(retried.size).toBe(7);
+    expect(loadAsync).toHaveBeenCalledTimes(14);
   });
 
   it("rejects malformed motion files", async () => {
     const loadAsync = vi.fn(async (): Promise<LoadedAsset> => ({
       userData: { vrmAnimations: [] },
     }));
-    const repository = new AssetRepository({ loadAsync }, "/");
+    const repository = new AssetRepository({ loadAsync }, "/", PRODUCTION_MOTIONS);
 
     await expect(repository.loadMotions()).rejects.toThrow(
-      "motions/standing_idle.vrma did not contain exactly one VRM animation",
+      "motions-v2/Breathing Idle.vrma did not contain exactly one VRM animation",
+    );
+  });
+
+  it("rejects expression or look-at ownership in an injected motion", async () => {
+    const contaminated = new VRMAnimation();
+    contaminated.lookAtTrack = {} as never;
+    const loadAsync = vi.fn(async (): Promise<LoadedAsset> => ({
+      userData: { vrmAnimations: [contaminated] },
+    }));
+    const repository = new AssetRepository(
+      { loadAsync },
+      "/",
+      PRODUCTION_MOTIONS.slice(0, 1),
+    );
+
+    await expect(repository.loadMotions()).rejects.toThrow(
+      "must contain humanoid tracks only",
     );
   });
 
@@ -87,7 +108,11 @@ describe("AssetRepository", () => {
     const loadAsync = vi.fn(async (): Promise<LoadedAsset> => ({
       userData: { vrm },
     }));
-    const repository = new AssetRepository({ loadAsync }, "/character/");
+    const repository = new AssetRepository(
+      { loadAsync },
+      "/character/",
+      PRODUCTION_MOTIONS,
+    );
 
     await expect(repository.loadAvatar("male")).resolves.toBe(vrm);
     expect(loadAsync).toHaveBeenCalledWith("/character/models/male.vrm");
@@ -97,7 +122,7 @@ describe("AssetRepository", () => {
     const loadAsync = vi.fn(async (): Promise<LoadedAsset> => ({
       userData: { vrm: {} },
     }));
-    const repository = new AssetRepository({ loadAsync }, "/");
+    const repository = new AssetRepository({ loadAsync }, "/", PRODUCTION_MOTIONS);
 
     await expect(repository.loadAvatar("female")).rejects.toThrow(
       "models/female.vrm did not contain a valid VRM",

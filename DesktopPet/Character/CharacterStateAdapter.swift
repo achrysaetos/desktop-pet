@@ -5,23 +5,20 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
     var renderPolicy: CharacterRenderPolicy
     var avatar: CharacterAvatar
     var scale: CharacterScale
-    var panelSide: CharacterPanelSide?
-    var dancing: Bool
+    var panelTarget: CharacterPanelTarget?
 
     init(
         reducedMotion: Bool,
         renderPolicy: CharacterRenderPolicy,
         avatar: CharacterAvatar,
         scale: CharacterScale,
-        panelSide: CharacterPanelSide?,
-        dancing: Bool = false
+        panelTarget: CharacterPanelTarget? = nil
     ) {
         self.reducedMotion = reducedMotion
         self.renderPolicy = renderPolicy
         self.avatar = avatar
         self.scale = scale
-        self.panelSide = panelSide
-        self.dancing = dancing
+        self.panelTarget = panelTarget
     }
 
     static let `default` = CharacterSnapshotConfiguration(
@@ -29,18 +26,7 @@ struct CharacterSnapshotConfiguration: Equatable, Sendable {
         renderPolicy: .active,
         avatar: .female,
         scale: .medium,
-        panelSide: nil,
-        dancing: false
-    )
-}
-
-struct CharacterCelebrationState: Equatable, Sendable {
-    var lastCelebrationTime: Date?
-    var nextDance: CharacterDance
-
-    static let `default` = CharacterCelebrationState(
-        lastCelebrationTime: nil,
-        nextDance: .arms
+        panelTarget: nil
     )
 }
 
@@ -86,26 +72,23 @@ private final class CharacterTaskDebounceCancellation: CharacterDebounceCancella
 @MainActor
 final class CharacterStateAdapter {
     static let streamingDebounceSeconds: TimeInterval = 0.7
-    static let celebrationMinimumTurnSeconds: TimeInterval = 20
-    static let celebrationCooldownSeconds: TimeInterval = 15 * 60
 
     private struct SnapshotContent: Equatable {
         let mode: CharacterMode
+        let contextEpoch: UInt64
         let isStreaming: Bool
         let hasActiveTool: Bool
         let reducedMotion: Bool
         let renderPolicy: CharacterRenderPolicy
         let avatar: CharacterAvatar
         let scale: CharacterScale
-        let panelSide: CharacterPanelSide?
-        let dancing: Bool
+        let panelTarget: CharacterPanelTarget?
     }
 
     private struct TrackedTurn {
         let taskID: String?
         let turnID: String
         let petOwned: Bool
-        let startedAt: Date
     }
 
     private struct TerminalIdentity: Hashable {
@@ -120,20 +103,19 @@ final class CharacterStateAdapter {
     }
 
     private let scheduler: any CharacterDebounceScheduling
-    private let now: @MainActor () -> Date
-    private let persistCelebrationState: @MainActor (CharacterCelebrationState) -> Void
+    private let nowMilliseconds: @MainActor () -> UInt64
     private let onSnapshot: @MainActor (CharacterSnapshot) -> Void
     private let onEvent: @MainActor (CharacterEvent) -> Void
 
     private(set) var snapshot: CharacterSnapshot?
-    private(set) var celebrationState: CharacterCelebrationState
     private var snapshotContent: SnapshotContent?
     private var snapshotRevision: UInt64 = 0
     private var nextEventSequence: UInt64 = 0
+    private var contextEpoch: UInt64 = 0
     private var currentTaskID: String?
     private var trackedTurn: TrackedTurn?
-    private var seenTerminalEvents: Set<TerminalIdentity> = []
-    private var seenRequestIDs: Set<RPCID> = []
+    private var latestTerminalIdentity: TerminalIdentity?
+    private var liveRequestIDs: Set<RPCID> = []
     private var lastResponseRevision: UInt64?
     private var isStreaming = false
     private var streamingGeneration: UInt64 = 0
@@ -144,16 +126,14 @@ final class CharacterStateAdapter {
 
     init(
         scheduler: any CharacterDebounceScheduling = CharacterTaskDebounceScheduler(),
-        now: @escaping @MainActor () -> Date = Date.init,
-        celebrationState: CharacterCelebrationState = .default,
-        persistCelebrationState: @escaping @MainActor (CharacterCelebrationState) -> Void = { _ in },
+        nowMilliseconds: @escaping @MainActor () -> UInt64 = {
+            UInt64(Date().timeIntervalSince1970 * 1_000)
+        },
         onSnapshot: @escaping @MainActor (CharacterSnapshot) -> Void,
         onEvent: @escaping @MainActor (CharacterEvent) -> Void
     ) {
         self.scheduler = scheduler
-        self.now = now
-        self.celebrationState = celebrationState
-        self.persistCelebrationState = persistCelebrationState
+        self.nowMilliseconds = nowMilliseconds
         self.onSnapshot = onSnapshot
         self.onEvent = onEvent
     }
@@ -203,10 +183,6 @@ final class CharacterStateAdapter {
         )
     }
 
-    func explicitCelebration(_ dance: CharacterDance) {
-        emit(.explicitCelebration(dance), importance: .normal)
-    }
-
     func dispose() {
         streamingCancellation?.cancel()
         streamingCancellation = nil
@@ -220,11 +196,16 @@ final class CharacterStateAdapter {
         forceSnapshot: Bool
     ) {
         let taskChanged = hydrated && presentation.taskID != currentTaskID
+        if taskChanged {
+            contextEpoch &+= 1
+            cancelStreaming(clear: true)
+            lastResponseRevision = nil
+        }
         if !hydrated || taskChanged {
             currentTaskID = presentation.taskID
             trackedTurn = nil
-            seenTerminalEvents.removeAll()
-            seenRequestIDs.removeAll()
+            latestTerminalIdentity = nil
+            liveRequestIDs.removeAll()
         }
         let suppressEvents = suppressEvents || taskChanged
 
@@ -292,11 +273,16 @@ final class CharacterStateAdapter {
                 trackedTurn?.turnID != turnID
                     || trackedTurn?.taskID != presentation.taskID
             {
+                if
+                    latestTerminalIdentity?.taskID != presentation.taskID
+                        || latestTerminalIdentity?.turnID != turnID
+                {
+                    latestTerminalIdentity = nil
+                }
                 trackedTurn = TrackedTurn(
                     taskID: presentation.taskID,
                     turnID: turnID,
-                    petOwned: presentation.petOwnsTurn,
-                    startedAt: now()
+                    petOwned: presentation.petOwnsTurn
                 )
             }
             return []
@@ -309,7 +295,9 @@ final class CharacterStateAdapter {
             status: terminalStatusCode(status)
         )
         self.trackedTurn = nil
-        guard seenTerminalEvents.insert(identity).inserted, !suppressEvents else { return [] }
+        guard latestTerminalIdentity != identity else { return [] }
+        latestTerminalIdentity = identity
+        guard !suppressEvents else { return [] }
 
         switch status {
         case .completed:
@@ -324,35 +312,19 @@ final class CharacterStateAdapter {
     }
 
     private func completionEvent(for turn: TrackedTurn) -> PendingEvent {
-        guard turn.petOwned else {
-            return PendingEvent(kind: .turnCompleted(.external), importance: .normal)
-        }
-        let currentTime = now()
-        let lastedLongEnough = currentTime.timeIntervalSince(turn.startedAt)
-            >= Self.celebrationMinimumTurnSeconds
-        let cooldownPassed = celebrationState.lastCelebrationTime.map {
-            currentTime.timeIntervalSince($0) >= Self.celebrationCooldownSeconds
-        } ?? true
-        guard lastedLongEnough, cooldownPassed else {
-            return PendingEvent(kind: .turnCompleted(.standard), importance: .normal)
-        }
-
-        let dance = celebrationState.nextDance
-        celebrationState.lastCelebrationTime = currentTime
-        celebrationState.nextDance = dance.next
-        persistCelebrationState(celebrationState)
-        return PendingEvent(
-            kind: .turnCompleted(dance == .arms ? .celebrationArms : .celebrationSnake),
-            importance: .normal
-        )
+        let completion: CharacterTurnCompletion = turn.petOwned ? .standard : .external
+        return PendingEvent(kind: .turnCompleted(completion), importance: .normal)
     }
 
     private func updateRequests(
         _ requests: [PetPresentationRequest],
         suppressEvents: Bool
     ) -> [PendingEvent] {
+        let currentIDs = Set(requests.map(\.id))
+        let newIDs = currentIDs.subtracting(liveRequestIDs)
+        liveRequestIDs = currentIDs
         var events: [PendingEvent] = []
-        for request in requests where seenRequestIDs.insert(request.id).inserted {
+        for request in requests where newIDs.contains(request.id) {
             if !suppressEvents {
                 events.append(PendingEvent(kind: .requestArrived, importance: .attention))
             }
@@ -366,6 +338,8 @@ final class CharacterStateAdapter {
     ) {
         let event = CharacterEvent(
             sequence: nextEventSequence,
+            contextEpoch: contextEpoch,
+            occurredAtMilliseconds: nowMilliseconds(),
             importance: importance,
             kind: kind
         )
@@ -376,14 +350,14 @@ final class CharacterStateAdapter {
     private func publishSnapshot(force: Bool) {
         let content = SnapshotContent(
             mode: CharacterMode(latestPresentation.health),
+            contextEpoch: contextEpoch,
             isStreaming: isStreaming,
             hasActiveTool: latestPresentation.activeToolCount > 0,
             reducedMotion: latestConfiguration.reducedMotion,
             renderPolicy: latestConfiguration.renderPolicy,
             avatar: latestConfiguration.avatar,
             scale: latestConfiguration.scale,
-            panelSide: latestConfiguration.panelSide,
-            dancing: latestConfiguration.dancing
+            panelTarget: latestConfiguration.panelTarget
         )
         if snapshotContent != nil, snapshotContent != content {
             snapshotRevision &+= 1
@@ -392,6 +366,7 @@ final class CharacterStateAdapter {
         snapshotContent = content
         let snapshot = CharacterSnapshot(
             revision: snapshotRevision,
+            contextEpoch: content.contextEpoch,
             mode: content.mode,
             isStreaming: content.isStreaming,
             hasActiveTool: content.hasActiveTool,
@@ -399,8 +374,7 @@ final class CharacterStateAdapter {
             renderPolicy: content.renderPolicy,
             avatar: content.avatar,
             scale: content.scale,
-            panelSide: content.panelSide,
-            dancing: content.dancing
+            panelTarget: content.panelTarget
         )
         self.snapshot = snapshot
         onSnapshot(snapshot)

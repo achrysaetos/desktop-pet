@@ -7,6 +7,7 @@ import {
   type NativeNotifier,
 } from "./characterRuntime";
 import { CharacterRenderer } from "./characterRenderer";
+import { PRODUCTION_MOTIONS } from "./catalog";
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 import {
   VrmBehaviorApplicator,
@@ -19,29 +20,42 @@ export function createProductionCharacterRuntime(
   nativeNotify: NativeNotifier,
 ): ProductionCharacterRuntime {
   const renderer = new CharacterRenderer(container);
-  const repository = new AssetRepository(createAssetLoader(), baseUrl);
+  const repository = new AssetRepository(
+    createAssetLoader(),
+    baseUrl,
+    PRODUCTION_MOTIONS,
+  );
   let controller: AnimationController;
   const motionPort: BehaviorMotionPort = {
-    requestMotion: (id) => controller.requestMotion(id),
-    playReaction: (id, _generation, completion) => {
-      controller.requestMotion(id, completion);
+    requestMotion: (id) => controller.requestPersistentMotion(id),
+    playReaction: (id, generation, lifecycle) => {
+      controller.requestOneShot(id, generation, ({ phase }) => {
+        lifecycle(phase);
+      });
     },
-    cancelReaction: (_generation) => undefined,
+    cancelReaction: (generation) => controller.cancelOneShot(generation),
   };
   const applicator = new VrmBehaviorApplicator(motionPort);
+  const monotonicClock = { nowMilliseconds: () => performance.now() };
   const ambient = new AmbientScheduler(
-    { nowMilliseconds: () => performance.now() },
+    monotonicClock,
     Math.random,
   );
   let runtime: ProductionCharacterRuntime | null = null;
-  const director = new BehaviorDirector(applicator, (sequence) => {
-    nativeNotify("reactionCompleted", sequence.toString());
-  });
+  const director = new BehaviorDirector(
+    applicator,
+    (sequence) => {
+      nativeNotify("reactionCompleted", sequence.toString());
+    },
+    (category) => ambient.noteAttentionCategory(category),
+    monotonicClock,
+  );
   controller = new AnimationController({
     scene: renderer.scene,
     assets: repository,
     adapters: THREE_VRM_PLAYBACK,
-    applyBehavior: (vrm) => applicator.applyTo(vrm),
+    motionDefinitions: PRODUCTION_MOTIONS,
+    applyBehavior: (vrm, delta) => applicator.applyTo(vrm, delta),
     preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
     onTransitionStarted: () => runtime?.noteAnimationTransition(),
   });
@@ -53,6 +67,7 @@ export function createProductionCharacterRuntime(
     page: document,
     playback: controller,
     view: renderer,
+    frameClock: monotonicClock,
   });
   return runtime;
 }

@@ -140,6 +140,8 @@ final class CharacterInteractionTests: XCTestCase {
 
         XCTAssertEqual(delegate.directInteractionChanges, [true])
         XCTAssertEqual(delegate.hoverPoints, [NSPoint(x: 0.25, y: 0.25)])
+        XCTAssertEqual(delegate.pointerDirectInteractions, [true])
+        XCTAssertEqual(delegate.callbacks, ["pointer:true", "press:true"])
     }
 
     func testPointerNormalizationUsesRendererTopOriginAndClamps() {
@@ -181,18 +183,16 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
-                panelSide: .left,
+                panelTarget: CharacterPanelTarget(x: 1, y: 0.25),
                 systemReducedMotion: true,
-                renderPolicy: .suspended,
-                dancing: true
+                renderPolicy: .suspended
             ),
             CharacterSnapshotConfiguration(
                 reducedMotion: true,
                 renderPolicy: .suspended,
                 avatar: .male,
                 scale: .large,
-                panelSide: .left,
-                dancing: true
+                panelTarget: CharacterPanelTarget(x: 1, y: 0.25)
             )
         )
 
@@ -201,20 +201,16 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
-                panelSide: nil,
                 systemReducedMotion: false,
-                renderPolicy: .idle,
-                dancing: false
+                renderPolicy: .idle
             ).renderPolicy,
             .idle
         )
         XCTAssertTrue(
             CharacterCoordinator.snapshotConfiguration(
                 preferences: preferences,
-                panelSide: nil,
                 systemReducedMotion: false,
-                renderPolicy: .idle,
-                dancing: false
+                renderPolicy: .idle
             ).reducedMotion
         )
     }
@@ -309,6 +305,8 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
     private(set) var requestOpenCount = 0
     private(set) var hoverPoints: [NSPoint?] = []
     private(set) var directInteractionChanges: [Bool] = []
+    private(set) var pointerDirectInteractions: [Bool] = []
+    private(set) var callbacks: [String] = []
 
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
         toggleCount += 1
@@ -325,9 +323,12 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didPointAt point: NSPoint?,
+        directInteraction: Bool
     ) {
         hoverPoints.append(point)
+        pointerDirectInteractions.append(directInteraction)
+        callbacks.append("pointer:\(directInteraction)")
     }
 
     func characterInteractionOverlay(
@@ -335,6 +336,7 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
         didChangeDirectInteraction isActive: Bool
     ) {
         directInteractionChanges.append(isActive)
+        callbacks.append("press:\(isActive)")
     }
 
 }

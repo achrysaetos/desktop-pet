@@ -5,9 +5,16 @@ import {
   MOTIONS,
   ONE_SHOT_MOTION_IDS,
   PERSISTENT_MOTION_ID,
+  PRODUCTION_MOTIONS,
+  motionDefinition,
 } from "./catalog";
+import {
+  AUDITION_ONLY_MOTIONS,
+  DEVELOPMENT_MOTIONS,
+} from "./developmentMotionCatalog.generated";
+import { QUARANTINED_MOTIONS } from "./quarantinedMotionCatalog.generated";
 
-describe("asset catalog", () => {
+describe("generated asset catalog", () => {
   it("contains exactly the two supplied avatars", () => {
     expect(AVATARS).toEqual([
       { id: "female", label: "Female", path: "models/female.vrm" },
@@ -15,59 +22,49 @@ describe("asset catalog", () => {
     ]);
   });
 
-  it("contains all six supplied motions with Standing Idle persistent", () => {
-    expect(MOTIONS).toEqual([
-      {
-        id: "standing_idle",
-        label: "Standing Idle",
-        path: "motions/standing_idle.vrma",
-        role: "persistent",
-        persistentSuitable: true,
-      },
-      {
-        id: "talking",
-        label: "Talking",
-        path: "motions/talking.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "nod",
-        label: "Thoughtful Head Nod",
-        path: "motions/thoughtful_head_nod.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "head_shake",
-        label: "Thoughtful Head Shake",
-        path: "motions/thoughtful_head_shake.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "arms_dance",
-        label: "Arms Hip Hop Dance",
-        path: "motions/arms_hip_hop_dance.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
-      {
-        id: "snake_dance",
-        label: "Snake Hip Hop Dance",
-        path: "motions/snake_hip_hop_dance.vrma",
-        role: "oneShot",
-        persistentSuitable: false,
-      },
+  it("exposes only the seven primary motions to production", () => {
+    expect(PRODUCTION_MOTIONS.map(({ id, path, role, loop }) => ({
+      id,
+      path,
+      role,
+      loop,
+    }))).toEqual([
+      { id: "breathing_idle", path: "motions-v2/Breathing Idle.vrma", role: "idle", loop: "repeat" },
+      { id: "acknowledging", path: "motions-v2/Acknowledging.vrma", role: "gesture", loop: "once" },
+      { id: "fist_pump", path: "motions-v2/Fist Pump.vrma", role: "gesture", loop: "once" },
+      { id: "hand_raising", path: "motions-v2/Hand Raising.vrma", role: "gesture", loop: "once" },
+      { id: "thinking", path: "motions-v2/Thinking.vrma", role: "gesture", loop: "once" },
+      { id: "thoughtful_head_shake", path: "motions-v2/Thoughtful Head Shake.vrma", role: "gesture", loop: "once" },
+      { id: "weight_shift", path: "motions-v2/Weight Shift.vrma", role: "gesture", loop: "once" },
     ]);
-
-    expect(PERSISTENT_MOTION_ID).toBe("standing_idle");
+    expect(MOTIONS).toBe(PRODUCTION_MOTIONS);
+    expect(PERSISTENT_MOTION_ID).toBe("breathing_idle");
     expect(ONE_SHOT_MOTION_IDS).toEqual([
-      "talking",
-      "nod",
-      "head_shake",
-      "arms_dance",
-      "snake_dance",
+      "acknowledging",
+      "fist_pump",
+      "hand_raising",
+      "thinking",
+      "thoughtful_head_shake",
+      "weight_shift",
     ]);
+  });
+
+  it("keeps development audition separate and makes quarantine inaccessible", () => {
+    expect(AUDITION_ONLY_MOTIONS).toHaveLength(38);
+    expect(QUARANTINED_MOTIONS).toHaveLength(7);
+    expect(DEVELOPMENT_MOTIONS).toHaveLength(45);
+    expect(DEVELOPMENT_MOTIONS.some(({ availability }) =>
+      String(availability) === "quarantined"
+    )).toBe(false);
+    expect(DEVELOPMENT_MOTIONS.some(({ id }) =>
+      String(id) === "legacy_arms_hip_hop_dance"
+    )).toBe(false);
+  });
+
+  it("looks up motions only inside the injected catalog", () => {
+    expect(motionDefinition(PRODUCTION_MOTIONS, "acknowledging")?.path).toBe(
+      "motions-v2/Acknowledging.vrma",
+    );
+    expect(motionDefinition(PRODUCTION_MOTIONS, "dance_a")).toBeUndefined();
   });
 });

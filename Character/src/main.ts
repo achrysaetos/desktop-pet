@@ -4,10 +4,11 @@ import { AnimationController, type ControllerSnapshot } from "./animationControl
 import { AssetRepository, createAssetLoader } from "./assetRepository";
 import {
   AVATARS,
-  MOTIONS,
+  motionDefinition,
   type AvatarId,
   type MotionId,
 } from "./catalog";
+import { DEVELOPMENT_MOTIONS } from "./developmentMotionCatalog.generated";
 import { CharacterRenderer } from "./characterRenderer";
 import { THREE_VRM_PLAYBACK } from "./threeVrmPlayback";
 
@@ -24,7 +25,7 @@ for (const avatar of AVATARS) {
 }
 
 const motionButtons = new Map<MotionId, HTMLButtonElement>();
-for (const motion of MOTIONS) {
+for (const motion of DEVELOPMENT_MOTIONS) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = motion.label;
@@ -45,17 +46,26 @@ try {
 const repository = new AssetRepository(
   createAssetLoader(),
   import.meta.env.BASE_URL,
+  DEVELOPMENT_MOTIONS,
 );
 const controller = new AnimationController({
   scene: renderer.scene,
   assets: repository,
   adapters: THREE_VRM_PLAYBACK,
+  motionDefinitions: DEVELOPMENT_MOTIONS,
   onStateChange: renderState,
   preflightAvatar: (vrm) => renderer.frameAvatar(vrm),
 });
 
+let oneShotGeneration = 0;
 for (const [id, button] of motionButtons) {
-  button.addEventListener("click", () => controller.requestMotion(id));
+  button.addEventListener("click", () => {
+    if (motionDefinition(DEVELOPMENT_MOTIONS, id)?.role === "idle") {
+      controller.requestPersistentMotion(id);
+    } else {
+      controller.requestOneShot(id, ++oneShotGeneration, () => undefined);
+    }
+  });
 }
 
 avatarSelect.addEventListener("change", () => {
@@ -117,7 +127,7 @@ function labelForAvatar(id: AvatarId | null): string {
 }
 
 function labelForMotion(id: MotionId | null): string {
-  return MOTIONS.find((motion) => motion.id === id)?.label ?? "motion";
+  return DEVELOPMENT_MOTIONS.find((motion) => motion.id === id)?.label ?? "motion";
 }
 
 function isAvatarId(value: string): value is AvatarId {

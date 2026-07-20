@@ -1,87 +1,54 @@
+import {
+  PRODUCTION_MOTIONS,
+  type ProductionMotionId,
+} from "./productionMotionCatalog.generated";
+import type { DevelopmentMotionId } from "./developmentMotionCatalog.generated";
+import type { MotionDefinition } from "./motionCatalogTypes.generated";
+
+export {
+  PRODUCTION_MOTIONS,
+};
+export type {
+  MotionAvailability,
+  MotionDefinition,
+  MotionLoop,
+  MotionRole,
+} from "./motionCatalogTypes.generated";
+export type { DevelopmentMotionId } from "./developmentMotionCatalog.generated";
+export type { ProductionMotionId } from "./productionMotionCatalog.generated";
+
 export const AVATARS = [
   { id: "female", label: "Female", path: "models/female.vrm" },
   { id: "male", label: "Male", path: "models/male.vrm" },
 ] as const;
 
 export type AvatarId = (typeof AVATARS)[number]["id"];
+export type MotionId = DevelopmentMotionId;
 
-export const MOTIONS = [
-  {
-    id: "standing_idle",
-    label: "Standing Idle",
-    path: "motions/standing_idle.vrma",
-    role: "persistent",
-    persistentSuitable: true,
-  },
-  {
-    id: "talking",
-    label: "Talking",
-    path: "motions/talking.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "nod",
-    label: "Thoughtful Head Nod",
-    path: "motions/thoughtful_head_nod.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "head_shake",
-    label: "Thoughtful Head Shake",
-    path: "motions/thoughtful_head_shake.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "arms_dance",
-    label: "Arms Hip Hop Dance",
-    path: "motions/arms_hip_hop_dance.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-  {
-    id: "snake_dance",
-    label: "Snake Hip Hop Dance",
-    path: "motions/snake_hip_hop_dance.vrma",
-    role: "oneShot",
-    persistentSuitable: false,
-  },
-] as const;
-
-export type MotionId = (typeof MOTIONS)[number]["id"];
-export type MotionRole = (typeof MOTIONS)[number]["role"];
-
-export const PERSISTENT_MOTION_ID = "standing_idle" as const;
+// Compatibility alias for production-only consumers. Development tooling uses
+// DEVELOPMENT_MOTIONS explicitly and quarantine has no callable catalog.
+export const MOTIONS = PRODUCTION_MOTIONS;
+export const PERSISTENT_MOTION_ID = "breathing_idle" as const satisfies ProductionMotionId;
 export const ONE_SHOT_MOTION_IDS = [
-  "talking",
-  "nod",
-  "head_shake",
-  "arms_dance",
-  "snake_dance",
-] as const satisfies readonly MotionId[];
+  "acknowledging",
+  "fist_pump",
+  "hand_raising",
+  "thinking",
+  "thoughtful_head_shake",
+  "weight_shift",
+] as const satisfies readonly ProductionMotionId[];
 
 export function avatarDefinition(id: AvatarId): (typeof AVATARS)[number] {
   const definition = AVATARS.find((candidate) => candidate.id === id);
-
   if (definition === undefined) {
     throw new Error(`Unknown avatar: ${id}`);
   }
-
   return definition;
 }
 
-export function motionDefinition(id: MotionId): (typeof MOTIONS)[number] {
-  const definition = MOTIONS.find((candidate) => candidate.id === id);
-
-  if (definition === undefined) {
-    throw new Error(`Unknown motion: ${id}`);
-  }
-
-  return definition;
-}
-
-export function persistentMotionFor(id: "standing_idle" | "talking"): MotionId {
-  return motionDefinition(id).persistentSuitable ? id : PERSISTENT_MOTION_ID;
+export function motionDefinition(
+  definitions: readonly MotionDefinition[],
+  id: string,
+): MotionDefinition | undefined {
+  return definitions.find((candidate) => candidate.id === id);
 }

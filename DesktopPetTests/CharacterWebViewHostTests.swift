@@ -43,8 +43,7 @@ final class CharacterWebViewHostTests: XCTestCase {
             reducedMotion: false,
             renderPolicy: .active,
             avatar: .male,
-            scale: .large,
-            panelSide: .left
+            scale: .large
         )
         let event = CharacterEvent(
             sequence: 998_877,
@@ -615,8 +614,7 @@ final class CharacterWebViewHostTests: XCTestCase {
             reducedMotion: false,
             renderPolicy: .active,
             avatar: .female,
-            scale: .medium,
-            panelSide: nil
+            scale: .medium
         )
     }
 }

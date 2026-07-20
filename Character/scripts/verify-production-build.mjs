@@ -4,14 +4,19 @@ import { fileURLToPath } from "node:url";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 
 const EXPECTED_MODELS = ["models/female.vrm", "models/male.vrm"];
-const EXPECTED_MOTIONS = [
-  "motions/arms_hip_hop_dance.vrma",
-  "motions/snake_hip_hop_dance.vrma",
-  "motions/standing_idle.vrma",
-  "motions/talking.vrma",
-  "motions/thoughtful_head_nod.vrma",
-  "motions/thoughtful_head_shake.vrma",
-];
+const EXPECTED_MOTIONS = (await readFile(
+  new URL("../production-motion-assets.txt", import.meta.url),
+  "utf8",
+)).trim().split("\n");
+const CANONICAL_MANIFEST = JSON.parse(await readFile(
+  new URL("../motion-manifest.json", import.meta.url),
+  "utf8",
+));
+const NON_PRODUCTION_MOTIONS = CANONICAL_MANIFEST.motions
+  .filter(({ availability }) =>
+    availability === "auditionOnly" || availability === "quarantined"
+  )
+  .map(({ path }) => path);
 const EXPECTED_STATIC_FILES = new Set([
   "production.html",
   ...EXPECTED_MODELS,
@@ -70,7 +75,7 @@ export async function verifyProductionBuild(
   }
 
   const actualModels = files.filter((path) => path.startsWith("models/"));
-  const actualMotions = files.filter((path) => path.startsWith("motions/"));
+  const actualMotions = files.filter((path) => path.endsWith(".vrma"));
   const characterScripts = files.filter((path) => CHARACTER_SCRIPT.test(path));
   const productionStyles = files.filter((path) => PRODUCTION_STYLE.test(path));
   compareExactPaths("models", actualModels, EXPECTED_MODELS, errors);
@@ -80,6 +85,14 @@ export async function verifyProductionBuild(
   }
   if (productionStyles.length !== 1) {
     errors.push("assets: expected exactly one production CSS file");
+  }
+  for (const scriptPath of characterScripts) {
+    const source = await readFile(join(output, ...scriptPath.split("/")), "utf8");
+    for (const motionPath of NON_PRODUCTION_MOTIONS) {
+      if (source.includes(motionPath)) {
+        errors.push(`${scriptPath}: embeds non-production motion: ${motionPath}`);
+      }
+    }
   }
   for (const path of [...EXPECTED_MODELS, ...EXPECTED_MOTIONS]) {
     if (!files.includes(path)) {

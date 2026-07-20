@@ -1,8 +1,6 @@
 import { AnimationClip, AnimationMixer } from "three";
 import { VRMUtils } from "@pixiv/three-vrm";
 import {
-  createVRMAnimationClip,
-  createVRMAnimationExpressionTracks,
   createVRMAnimationHumanoidTracks,
 } from "@pixiv/three-vrm-animation";
 
@@ -18,10 +16,12 @@ export const THREE_VRM_PLAYBACK: PlaybackAdapters = {
   },
   createMixer: (root) => new AnimationMixer(root),
   createClip: (id, animation, vrm) => {
-    if (animation.lookAtTrack !== null) {
-      const clip = createVRMAnimationClip(animation, vrm);
-      clip.name = id;
-      return clip;
+    if (
+      animation.lookAtTrack !== null ||
+      animation.expressionTracks.preset.size > 0 ||
+      animation.expressionTracks.custom.size > 0
+    ) {
+      throw new Error(`Motion ${id} must contain humanoid tracks only`);
     }
 
     const tracks = [];
@@ -32,15 +32,6 @@ export const THREE_VRM_PLAYBACK: PlaybackAdapters = {
     );
     tracks.push(...humanoidTracks.translation.values());
     tracks.push(...humanoidTracks.rotation.values());
-
-    if (vrm.expressionManager != null) {
-      const expressionTracks = createVRMAnimationExpressionTracks(
-        animation,
-        vrm.expressionManager,
-      );
-      tracks.push(...expressionTracks.preset.values());
-      tracks.push(...expressionTracks.custom.values());
-    }
 
     return new AnimationClip(id, animation.duration, tracks);
   },

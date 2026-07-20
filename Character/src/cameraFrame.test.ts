@@ -1,7 +1,11 @@
 import { Box3, MathUtils, PerspectiveCamera, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
 
-import { computeCameraFrame, framePerspectiveCamera } from "./cameraFrame";
+import {
+  CHARACTER_CAMERA_SAFETY_MARGIN,
+  computeCameraFrame,
+  framePerspectiveCamera,
+} from "./cameraFrame";
 
 describe("computeCameraFrame", () => {
   it("uses exact avatar bounds by default while retaining depth clearance", () => {
@@ -42,6 +46,23 @@ describe("computeCameraFrame", () => {
 
     expect(narrow.distance).toBeGreaterThan(wide.distance);
     expect(camera.position.z - narrow.target.z).toBeCloseTo(narrow.distance);
+  });
+
+  it("uses one shared 3 percent safety margin for character framing", () => {
+    const bounds = new Box3(
+      new Vector3(-0.5, 0, -0.5),
+      new Vector3(0.5, 2, 0.5),
+    );
+    const camera = new PerspectiveCamera(30, 1, 0.01, 100);
+
+    const frame = framePerspectiveCamera(camera, bounds);
+    const exactFit = 1 / Math.tan(MathUtils.degToRad(15));
+
+    expect(CHARACTER_CAMERA_SAFETY_MARGIN).toBe(1.03);
+    expect(frame.distance).toBeCloseTo(
+      exactFit * CHARACTER_CAMERA_SAFETY_MARGIN + 0.5,
+      10,
+    );
   });
 
   it("rejects empty or degenerate bounds", () => {

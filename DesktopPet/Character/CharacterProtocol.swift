@@ -2,7 +2,7 @@ import CoreFoundation
 import Foundation
 
 enum CharacterProtocol {
-    static let version = 2
+    static let version = 3
     static let handlerName = "desktopPetCharacter"
 }
 
@@ -69,11 +69,6 @@ enum CharacterScale: String, Codable, CaseIterable, Equatable, Sendable {
     case large
 }
 
-enum CharacterPanelSide: String, Codable, CaseIterable, Equatable, Sendable {
-    case left
-    case right
-}
-
 enum CharacterEventImportance: String, Codable, CaseIterable, Equatable, Sendable {
     case ambient
     case normal
@@ -84,20 +79,12 @@ enum CharacterEventImportance: String, Codable, CaseIterable, Equatable, Sendabl
 enum CharacterTurnCompletion: String, Codable, CaseIterable, Equatable, Sendable {
     case external
     case standard
-    case celebrationArms
-    case celebrationSnake
-}
-
-enum CharacterDance: String, Codable, CaseIterable, Equatable, Sendable {
-    case arms
-    case snake
-
-    var next: CharacterDance { self == .arms ? .snake : .arms }
 }
 
 struct CharacterSnapshot: Codable, Equatable, Sendable {
     let protocolVersion: Int
     let revision: UInt64
+    let contextEpoch: UInt64
     let mode: CharacterMode
     let isStreaming: Bool
     let hasActiveTool: Bool
@@ -105,11 +92,12 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
     let renderPolicy: CharacterRenderPolicy
     let avatar: CharacterAvatar
     let scale: CharacterScale
-    let panelSide: CharacterPanelSide?
+    let panelTarget: CharacterPanelTarget?
     let dancing: Bool
 
     init(
         revision: UInt64,
+        contextEpoch: UInt64 = 0,
         mode: CharacterMode,
         isStreaming: Bool,
         hasActiveTool: Bool,
@@ -117,11 +105,11 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         renderPolicy: CharacterRenderPolicy,
         avatar: CharacterAvatar,
         scale: CharacterScale,
-        panelSide: CharacterPanelSide?,
-        dancing: Bool = false
+        panelTarget: CharacterPanelTarget? = nil
     ) {
         protocolVersion = CharacterProtocol.version
         self.revision = revision
+        self.contextEpoch = contextEpoch
         self.mode = mode
         self.isStreaming = isStreaming
         self.hasActiveTool = hasActiveTool
@@ -129,13 +117,14 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         self.renderPolicy = renderPolicy
         self.avatar = avatar
         self.scale = scale
-        self.panelSide = panelSide
-        self.dancing = dancing
+        self.panelTarget = panelTarget
+        dancing = false
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case protocolVersion
         case revision
+        case contextEpoch
         case mode
         case isStreaming
         case hasActiveTool
@@ -143,7 +132,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         case renderPolicy
         case avatar
         case scale
-        case panelSide
+        case panelTarget
         case dancing
     }
 
@@ -160,6 +149,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         }
         protocolVersion = version
         revision = try container.decode(CanonicalUInt64.self, forKey: .revision).value
+        contextEpoch = try container.decode(CanonicalUInt64.self, forKey: .contextEpoch).value
         mode = try container.decode(CharacterMode.self, forKey: .mode)
         isStreaming = try container.decode(Bool.self, forKey: .isStreaming)
         hasActiveTool = try container.decode(Bool.self, forKey: .hasActiveTool)
@@ -167,7 +157,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         renderPolicy = try container.decode(CharacterRenderPolicy.self, forKey: .renderPolicy)
         avatar = try container.decode(CharacterAvatar.self, forKey: .avatar)
         scale = try container.decode(CharacterScale.self, forKey: .scale)
-        panelSide = try container.decodeIfPresent(CharacterPanelSide.self, forKey: .panelSide)
+        panelTarget = try container.decodeIfPresent(CharacterPanelTarget.self, forKey: .panelTarget)
         dancing = try container.decode(Bool.self, forKey: .dancing)
     }
 
@@ -175,6 +165,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(protocolVersion, forKey: .protocolVersion)
         try container.encode(CanonicalUInt64(revision), forKey: .revision)
+        try container.encode(CanonicalUInt64(contextEpoch), forKey: .contextEpoch)
         try container.encode(mode, forKey: .mode)
         try container.encode(isStreaming, forKey: .isStreaming)
         try container.encode(hasActiveTool, forKey: .hasActiveTool)
@@ -182,7 +173,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         try container.encode(renderPolicy, forKey: .renderPolicy)
         try container.encode(avatar, forKey: .avatar)
         try container.encode(scale, forKey: .scale)
-        try container.encode(panelSide, forKey: .panelSide)
+        try container.encode(panelTarget, forKey: .panelTarget)
         try container.encode(dancing, forKey: .dancing)
     }
 
@@ -190,6 +181,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
         [
             "protocolVersion": protocolVersion,
             "revision": String(revision),
+            "contextEpoch": String(contextEpoch),
             "mode": mode.rawValue,
             "isStreaming": isStreaming,
             "hasActiveTool": hasActiveTool,
@@ -197,7 +189,7 @@ struct CharacterSnapshot: Codable, Equatable, Sendable {
             "renderPolicy": renderPolicy.rawValue,
             "avatar": avatar.rawValue,
             "scale": scale.rawValue,
-            "panelSide": panelSide?.rawValue ?? NSNull(),
+            "panelTarget": panelTarget?.propertyList ?? NSNull(),
             "dancing": dancing,
         ]
     }
@@ -208,22 +200,28 @@ enum CharacterEventKind: Equatable, Sendable {
     case turnInterrupted
     case turnFailed
     case requestArrived
-    case explicitCelebration(CharacterDance)
+    case exceptionalSuccess
 }
 
 struct CharacterEvent: Codable, Equatable, Sendable {
     let protocolVersion: Int
     let sequence: UInt64
+    let contextEpoch: UInt64
+    let occurredAtMilliseconds: UInt64
     let importance: CharacterEventImportance
     let kind: CharacterEventKind
 
     init(
         sequence: UInt64,
+        contextEpoch: UInt64 = 0,
+        occurredAtMilliseconds: UInt64 = 0,
         importance: CharacterEventImportance,
         kind: CharacterEventKind
     ) {
         protocolVersion = CharacterProtocol.version
         self.sequence = sequence
+        self.contextEpoch = contextEpoch
+        self.occurredAtMilliseconds = occurredAtMilliseconds
         self.importance = importance
         self.kind = kind
     }
@@ -231,10 +229,11 @@ struct CharacterEvent: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case protocolVersion
         case sequence
+        case contextEpoch
+        case occurredAtMilliseconds
         case importance
         case kind
         case completion
-        case dance
     }
 
     init(from decoder: any Decoder) throws {
@@ -249,12 +248,15 @@ struct CharacterEvent: Codable, Equatable, Sendable {
         }
         protocolVersion = version
         sequence = try container.decode(CanonicalUInt64.self, forKey: .sequence).value
+        contextEpoch = try container.decode(CanonicalUInt64.self, forKey: .contextEpoch).value
+        occurredAtMilliseconds = try container
+            .decode(CanonicalUInt64.self, forKey: .occurredAtMilliseconds).value
         importance = try container.decode(CharacterEventImportance.self, forKey: .importance)
         let rawKind = try container.decode(String.self, forKey: .kind)
         switch rawKind {
         case "turnCompleted":
             try requireExactKeys(
-                ["protocolVersion", "sequence", "importance", "kind", "completion"],
+                Self.commonKeys + ["completion"],
                 from: decoder
             )
             kind = .turnCompleted(
@@ -262,28 +264,25 @@ struct CharacterEvent: Codable, Equatable, Sendable {
             )
         case "turnInterrupted":
             try requireExactKeys(
-                ["protocolVersion", "sequence", "importance", "kind"],
+                Self.commonKeys,
                 from: decoder
             )
             kind = .turnInterrupted
         case "turnFailed":
             try requireExactKeys(
-                ["protocolVersion", "sequence", "importance", "kind"],
+                Self.commonKeys,
                 from: decoder
             )
             kind = .turnFailed
         case "requestArrived":
             try requireExactKeys(
-                ["protocolVersion", "sequence", "importance", "kind"],
+                Self.commonKeys,
                 from: decoder
             )
             kind = .requestArrived
-        case "explicitCelebration":
-            try requireExactKeys(
-                ["protocolVersion", "sequence", "importance", "kind", "dance"],
-                from: decoder
-            )
-            kind = .explicitCelebration(try container.decode(CharacterDance.self, forKey: .dance))
+        case "exceptionalSuccess":
+            try requireExactKeys(Self.commonKeys, from: decoder)
+            kind = .exceptionalSuccess
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind,
@@ -297,6 +296,11 @@ struct CharacterEvent: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(protocolVersion, forKey: .protocolVersion)
         try container.encode(CanonicalUInt64(sequence), forKey: .sequence)
+        try container.encode(CanonicalUInt64(contextEpoch), forKey: .contextEpoch)
+        try container.encode(
+            CanonicalUInt64(occurredAtMilliseconds),
+            forKey: .occurredAtMilliseconds
+        )
         try container.encode(importance, forKey: .importance)
         switch kind {
         case let .turnCompleted(completion):
@@ -308,9 +312,8 @@ struct CharacterEvent: Codable, Equatable, Sendable {
             try container.encode("turnFailed", forKey: .kind)
         case .requestArrived:
             try container.encode("requestArrived", forKey: .kind)
-        case let .explicitCelebration(dance):
-            try container.encode("explicitCelebration", forKey: .kind)
-            try container.encode(dance, forKey: .dance)
+        case .exceptionalSuccess:
+            try container.encode("exceptionalSuccess", forKey: .kind)
         }
     }
 
@@ -318,6 +321,8 @@ struct CharacterEvent: Codable, Equatable, Sendable {
         var result: [String: Any] = [
             "protocolVersion": protocolVersion,
             "sequence": String(sequence),
+            "contextEpoch": String(contextEpoch),
+            "occurredAtMilliseconds": String(occurredAtMilliseconds),
             "importance": importance.rawValue,
         ]
         switch kind {
@@ -330,20 +335,28 @@ struct CharacterEvent: Codable, Equatable, Sendable {
             result["kind"] = "turnFailed"
         case .requestArrived:
             result["kind"] = "requestArrived"
-        case let .explicitCelebration(dance):
-            result["kind"] = "explicitCelebration"
-            result["dance"] = dance.rawValue
+        case .exceptionalSuccess:
+            result["kind"] = "exceptionalSuccess"
         }
         return result
     }
+
+    private static let commonKeys = [
+        "protocolVersion",
+        "sequence",
+        "contextEpoch",
+        "occurredAtMilliseconds",
+        "importance",
+        "kind",
+    ]
 }
 
-struct CharacterPointer: Codable, Equatable, Sendable {
+struct CharacterPanelTarget: Codable, Equatable, Sendable {
     let x: Double
     let y: Double
 
     init?(x: Double, y: Double) {
-        guard x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else {
+        guard Self.hasValidCoordinates(x: x, y: y) else {
             return nil
         }
         self.x = x
@@ -360,7 +373,52 @@ struct CharacterPointer: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let x = try container.decode(Double.self, forKey: .x)
         let y = try container.decode(Double.self, forKey: .y)
-        guard let value = CharacterPointer(x: x, y: y) else {
+        guard let value = CharacterPanelTarget(x: x, y: y) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .x,
+                in: container,
+                debugDescription: "Panel target coordinates must be finite and normalized."
+            )
+        }
+        self = value
+    }
+
+    var propertyList: [String: Any] { ["x": x, "y": y] }
+
+    fileprivate static func hasValidCoordinates(x: Double, y: Double) -> Bool {
+        x.isFinite && y.isFinite && (0...1).contains(x) && (0...1).contains(y)
+    }
+}
+
+struct CharacterPointer: Codable, Equatable, Sendable {
+    let x: Double
+    let y: Double
+    let directInteraction: Bool
+
+    init?(x: Double, y: Double, directInteraction: Bool = false) {
+        guard CharacterPanelTarget.hasValidCoordinates(x: x, y: y) else { return nil }
+        self.x = x
+        self.y = y
+        self.directInteraction = directInteraction
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case x
+        case y
+        case directInteraction
+    }
+
+    init(from decoder: any Decoder) throws {
+        try requireExactKeys(CodingKeys.allCases.map(\.rawValue), from: decoder)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let x = try container.decode(Double.self, forKey: .x)
+        let y = try container.decode(Double.self, forKey: .y)
+        let directInteraction = try container.decode(Bool.self, forKey: .directInteraction)
+        guard let value = CharacterPointer(
+            x: x,
+            y: y,
+            directInteraction: directInteraction
+        ) else {
             throw DecodingError.dataCorruptedError(
                 forKey: .x,
                 in: container,
@@ -370,7 +428,9 @@ struct CharacterPointer: Codable, Equatable, Sendable {
         self = value
     }
 
-    var propertyList: [String: Any] { ["x": x, "y": y] }
+    var propertyList: [String: Any] {
+        ["x": x, "y": y, "directInteraction": directInteraction]
+    }
 }
 
 enum CharacterLoadFailureCategory: String, CaseIterable, Equatable, Sendable {

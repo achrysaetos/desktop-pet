@@ -2,7 +2,7 @@
 
 ## Summary
 
-Desktop Pet will become a quiet companion: continuously present, selectively
+Desktop Pet is implemented as a quiet companion: continuously present, selectively
 attentive, causally expressive, and restrained enough to remain comfortable in
 peripheral vision.
 
@@ -21,8 +21,8 @@ The impression of life comes from six observable properties:
 
 The implementation keeps the existing native semantic bridge, one behavioral
 authority, and one full-body VRMA playback owner. It uses one deterministic
-motion per semantic role, a seven-motion primary vocabulary, explicit-only
-dances, and a small quiet/notice/perform/settle lifecycle. One transient
+motion per semantic role, a seven-motion primary vocabulary, no enabled dances,
+and a small quiet/notice/requesting/perform/settle lifecycle. One transient
 `restlessness` value tracks quiet bodily continuity against a
 per-cycle randomized threshold. It excludes persisted personality values,
 weighted candidate selection, simulated emotional drives, contextual idle
@@ -53,9 +53,9 @@ Three approaches were considered:
 The third approach is selected. Internal state may change when the character
 moves, but it must never change what an external event means.
 
-## Current Baseline
+## Historical Baseline Before This Implementation
 
-The existing runtime already provides the mechanical foundation:
+Before this change, the runtime already provided the mechanical foundation:
 
 - `CharacterStateAdapter` produces privacy-safe snapshots and sequenced semantic
   events.
@@ -70,7 +70,7 @@ The existing runtime already provides the mechanical foundation:
 - `AmbientScheduler` owns blink and speech physiology.
 - `AdaptiveFrameLoop` reduces cadence and suspends rendering when appropriate.
 
-The current perceptual limitations are policy problems:
+The previous perceptual limitations were policy problems:
 
 - One standing idle represents nearly every persistent state.
 - Events map directly to nod, head shake, or dance without anticipation or
@@ -136,7 +136,8 @@ The current perceptual limitations are policy problems:
 7. Pointer attention has a fixed hold and cooldown and cannot be refreshed by
    continuous movement.
 8. Working and streaming never autonomously celebrate, dance, or adjust posture.
-9. Dances require explicit user intent and remain outside autonomous policy.
+9. Dances are unavailable: both legacy dances are quarantined, the Dancing
+   control is hidden, and the reserved protocol field is always `false`.
 10. Reduced motion preserves semantic gaze and expression while suppressing
     semantic and autonomous full-body gestures.
 11. Internal continuity may change timing and autonomous eligibility, never the
@@ -187,11 +188,11 @@ Native responsibilities remain in the existing Swift character pipeline:
 - `DesktopPet/Character/CharacterProtocol.swift` defines the exact version-3
   snapshot, event, and pointer DTOs.
 - `DesktopPet/Character/CharacterCoordinator.swift` supplies persisted
-  preferences, the actual panel attention target, direct-interaction state, and
-  the existing explicit dance-mode toggle. The panel owner reports its final
-  frame after `CharacterPlacement.conversationPlacement`; the coordinator does
-  not infer it from stale window state. No behavioral timing preference is
-  added.
+  preferences, the actual panel attention target, and direct-interaction state.
+  It publishes the reserved `dancing` field as `false`. The panel owner reports
+  its final frame after `CharacterPlacement.conversationPlacement`; the
+  coordinator does not infer it from stale window state. No behavioral timing
+  preference is added.
 - `DesktopPet/Character/CharacterCommandQueue.swift` keeps snapshot and pointer
   coalescing, latches `directInteraction == true` until delivery, and retains at
   most one pending event. It may drop an already-stale event, but renderer policy
@@ -211,26 +212,31 @@ Renderer responsibilities remain separated by the existing TypeScript modules:
 - `Character/src/vrmBehaviorApplicator.ts` interpolates the selected attention
   target and applies procedural expression; it never decides what to notice.
 - `Character/src/animationController.ts` owns loading, crossfades, completion,
-  return to idle, generation safety, and disposal; it reports whether a request
-  actually started and when it completed.
+  return to idle, generation safety, and disposal; it reports generation-scoped
+  `started`, `finished`, and exactly-once `cancelled` lifecycle events.
 - `Character/src/assetRepository.ts` loads only IDs supplied by the generated
   catalog and owns no release or behavior policy.
 
-The asset compiler reads one tracked versioned manifest, generates a dedicated
-`Character/src/motionCatalog.generated.ts` consumed by the existing
-`Character/src/catalog.ts`, regenerates
-`Character/XcodeCharacterInputs.xcfilelist` and
-`Character/XcodeCharacterOutputs.xcfilelist`, and supplies the production-build
-allowlist. The Xcode lists combine the manifest-derived motions with the fixed
-runtime artifacts and avatar files. Generated outputs are committed and verified
-for freshness. Exact script and manifest filenames may follow the repository's
-existing conventions, but no second handwritten motion inventory is permitted.
+The asset compiler reads the one tracked manifest and generates the separated
+catalog types and release views:
+
+- `Character/src/motionCatalogTypes.generated.ts`
+- `Character/src/productionMotionCatalog.generated.ts`
+- `Character/src/developmentMotionCatalog.generated.ts`
+- `Character/src/quarantinedMotionCatalog.generated.ts`
+- `Character/production-motion-assets.txt`
+- `Character/XcodeCharacterInputs.xcfilelist`
+- `Character/XcodeCharacterOutputs.xcfilelist`
+
+`Character/src/catalog.ts` exposes the appropriate generated definitions to each
+runtime. The Xcode lists combine the manifest-derived production motions with the
+fixed runtime artifacts and avatar files. Generated outputs are committed and
+verified for freshness; no second handwritten motion inventory is permitted.
 
 `CharacterCelebrationState`, persisted `lastCelebrationTime`, persisted
-`nextDance`, and their migration paths are removed. They exist only to support
-the duration-based automatic dance policy rejected by this design. A transient
-dance-mode alternation index may remain inside `BehaviorDirector` while the user
-has explicitly enabled dancing.
+`nextDance`, and their migration paths are removed. They existed only to support
+the duration-based automatic dance policy rejected by this design. No transient
+dance selection state remains in `BehaviorDirector`.
 
 Legacy celebration keys are ignored by backward-compatible preference decoding,
 and the next successful save writes only the current preference schema. This
@@ -245,8 +251,8 @@ Native code remains authoritative for:
 - Approval, input, and attention requirements.
 - Completion, failure, interruption, and explicit exceptional-success events. A
   turn's elapsed duration alone is not an exceptional-success signal.
-- Avatar, scale, actual panel attention target, explicit dancing, and
-  reduced-motion preferences.
+- Avatar, scale, actual panel attention target, and reduced-motion preferences.
+  `dancing` remains a reserved snapshot field and native always sends `false`.
 - Pointer position and whether an observation accompanies direct interaction.
 
 No prompt, response, path, command, tool argument, approval content, credential,
@@ -254,11 +260,10 @@ raw error, task ID, or protocol traffic enters the renderer.
 
 ### Protocol version 3
 
-The current native and renderer bridge validates exact version-2 object keys.
-This design therefore ships as one coordinated protocol-version-3 change across
-the Swift producer, command queue, JavaScript decoder, readiness handshake,
-recovery replay, fixtures, and tests. It must not add keys to a version-2 payload
-in place.
+The native and renderer bridge now validates exact version-3 object keys. The
+Swift producer, command queue, JavaScript decoder, readiness handshake, recovery
+replay, fixtures, and tests changed atomically so no mixed version-2/version-3
+runtime was committed.
 
 Every version-3 event retains the existing importance and sequence semantics and
 has these exact common fields in addition to any kind-specific payload:
@@ -296,10 +301,11 @@ introduced; the state adapter must not synthesize it from duration. Version 2's
 automatic celebration completion variants and unused `explicitCelebration`
 event are removed.
 
-The existing `dancing` snapshot field remains the explicit user-controlled dance
-mode. While true, the director may alternate only the two
-`productionExplicit` dances; turning it off cancels the mode. Dance selection
-state is transient renderer state and is not persisted as behavioral memory.
+The `dancing` snapshot field remains reserved for protocol compatibility, but
+native always publishes `false`, the renderer treats it as playback-inert, and
+the settings UI exposes no Dancing toggle. A future dance feature requires
+corrected assets and a coordinated protocol/behavior change; this implementation
+does not treat the dormant field as authorization to play a dance.
 
 ### Context replacement
 
@@ -321,9 +327,7 @@ which does not match the native placement algorithm.
 Native code increments `contextEpoch` whenever the selected task context changes.
 It does not encode or hash task identity. A new epoch clears the active act, the
 pending event, semantic settle state, pointer attention, and working-duration
-state. Here, active act means an epoch-bound semantic or autonomous act; an
-explicit dance mode remains active while the version-3 snapshot still says
-`dancing == true`. Context replacement preserves transient bodily restlessness
+state. Context replacement preserves transient bodily restlessness
 because it describes the character's recent visible activity, not the task.
 Rapid task switching therefore cannot manufacture an autonomous adjustment.
 
@@ -350,8 +354,8 @@ cannot be erased by a later move. Delivery consumes the latched value; a later
 ordinary move carries `false`. Pointer observations remain best-effort and
 nonsemantic.
 
-`directInteraction` must be wired from the native interaction state into the
-pointer command; changing native render policy alone is insufficient. Panel gaze
+`directInteraction` is wired from the native interaction state into the pointer
+command; changing native render policy alone would be insufficient. Panel gaze
 is disabled while `panelTarget` is `null`. Native reports the direction derived
 after actual panel layout instead of inventing a renderer-side direction.
 
@@ -367,7 +371,6 @@ after actual panel layout instead of inventing a renderer-side direction.
   cooldown deadline.
 - The time continuous non-streaming work began and whether its thinking gesture
   has played.
-- One transient alternation index while explicit dance mode is enabled.
 - One bounded transient `restlessness` value in `[0, 1]` and its sampled
   quiet-time threshold.
 
@@ -378,18 +381,19 @@ event history are stored.
 Decision precedence is:
 
 1. Critical lifecycle state, context replacement, or reduced-motion change.
-2. Explicit user-requested animation.
-3. Fresh semantic event.
-4. Eligible pointer attention.
-5. Eligible autonomous adjustment.
-6. Quiet presence and physiology.
+2. Fresh semantic event.
+3. Eligible pointer attention.
+4. Eligible autonomous adjustment.
+5. Quiet presence and physiology.
 
 The first eligible category wins. No cross-category score is calculated.
 
 ### Event freshness and coalescing
 
-An event must match the current `contextEpoch`, pass its maximum age, and remain
-compatible with the latest snapshot immediately before `notice` begins:
+At runtime ingress, wall-clock validation rejects events that are from the
+future or already older than their maximum age. The remaining freshness is
+converted once into a monotonic expiry so later clock changes cannot revive or
+prematurely expire an event:
 
 | Event | Maximum age |
 | --- | ---: |
@@ -399,8 +403,11 @@ compatible with the latest snapshot immediately before `notice` begins:
 | Interruption | 4,000 ms |
 | Explicit exceptional success | 4,000 ms |
 
-The newest event of the same semantic kind replaces the older one. Failure
-supersedes completion and request arrival. Completion supersedes request arrival.
+Immediately before `notice` begins, the director revalidates monotonic expiry,
+`contextEpoch`, the latest snapshot, suspension state, and pending-slot
+compatibility. The newest event of the same semantic kind replaces the older
+one. Failure supersedes completion and request arrival. Completion supersedes
+request arrival.
 Interruption clears a pending request reaction and settles without queueing a
 failure gesture. If no pending slot is available, a lower-priority event is
 dropped rather than accumulated.
@@ -424,22 +431,25 @@ settleUntil
 Its lifecycle is:
 
 1. `notice`: resolve semantic gaze and optional expression for 160 ms.
-2. `perform`: play exactly one full-body one-shot.
-3. `settle`: retain semantic gaze and expression for 800 ms, then return to
+2. `requesting`: submit the generation-scoped one-shot and wait for its
+   `started` lifecycle event without pretending rejected playback began.
+3. `perform`: hold the committed act while the one-shot plays.
+4. `settle`: begin when playback reports `finished` or `cancelled`, retain
+   semantic gaze and expression for 800 ms, then return to
    persistent presentation. A normal completion may use a 1,200 ms settle for a
    slightly calmer release; it does not select a different motion.
 
-The controller completion callback advances `perform` to `settle`. Generation
-checks discard stale callbacks. Critical lifecycle changes interrupt immediately.
-An autonomous `Weight Shift` is interruptible by any semantic or explicit act.
+Playback rejection or pre-start cancellation is generation-fenced and settles
+without inventing a start. Native receives `reactionCompleted` only after the
+semantic settle ends. Generation checks discard stale callbacks. Critical
+lifecycle changes interrupt immediately.
+An autonomous `Weight Shift` is interruptible by any semantic act.
 `Hand Raising` has a 350 ms protected entry window; after that, a completion,
 failure, or interruption may supersede it so a fast task does not produce a
 delayed reaction sequence. Other ordinary committed semantic gestures finish.
 
-An explicit dance is interrupted only by critical lifecycle state, reduced
-motion, avatar replacement, disposal, the user turning dance mode off, or a newer
-explicit user animation. Pending semantic events still expire while a dance is
-active.
+No dance act exists in the shipped director. Both legacy dances are quarantined,
+and the five newer dances are audition-only, so none can enter this lifecycle.
 
 ## Persistent and Semantic Behavior
 
@@ -453,12 +463,11 @@ active.
   the cycle so frame cadence cannot affect the result.
 - Accumulate `eligibleQuietDelta / sampledThreshold` and clamp restlessness to
   `1.0`. At `1.0`, play `Weight Shift` only if quiet eligibility still holds.
-- When the controller reports that any deliberate non-dance full-body motion
+- When the controller reports that any deliberate full-body motion
   actually started, including `Thinking`, subtract `0.6` from restlessness and
   clamp at zero.
 - A started `Weight Shift` resets restlessness to zero and samples the next
-  cycle's threshold. Entering dance mode resets restlessness and invalidates the
-  threshold; leaving dance mode samples a fresh threshold.
+  cycle's threshold.
 - Notice phases and rejected or cancelled motion requests do not mutate bodily
   continuity. If an eligible `Weight Shift` request is rejected or cancelled
   before starting, lower restlessness to `0.75`; the opportunity never queues.
@@ -473,7 +482,7 @@ activity rather than task state.
 - Suppress autonomous behavior.
 - After 25 continuous seconds of non-streaming work, play `Thinking` once for
   that working interval if no semantic act is active.
-- If any full-body act or explicit dance is active when the threshold is reached,
+- If any full-body act is active when the threshold is reached,
   skip `Thinking` for that working interval rather than queueing it.
 - Leaving working, beginning streaming, or changing context resets the interval.
 
@@ -583,17 +592,16 @@ The production policy uses exactly seven MVP motions:
 | Explicit exceptional success | `Fist Pump` | One-shot |
 | Autonomous adjustment | `Weight Shift` | One-shot |
 
-`Breathing Idle` is the required primary idle if its two-avatar audition passes.
-If it fails, `Standard Idle` replaces it before the production cohort is enabled;
-the two are never enabled simultaneously. The old `standing_idle` may remain a
-development bootstrap during migration, but the release must not combine it with
-the new v2 gesture cohort.
+`Breathing Idle` is the sole production idle. `Standard Idle` remains
+audition-only, and the old `standing_idle` is quarantined, so the release never
+combines either one with the primary cohort.
 
-The two dances already used by production remain explicit-only after two-avatar
-audition. The five newly added dances begin as audition-only because their raw
-rotational seams are not appropriate for automatic production inclusion. They
-may move to explicit-only individually after manual one-shot entry, exit, foot,
-framing, and semantic review.
+No dance is production-accessible. `Dance A` through `Dance E` are audition-only.
+The two formerly shipped dances, `arms_hip_hop_dance` and
+`snake_hip_hop_dance`, are quarantined because they do not satisfy the shared
+3 cm root-translation gate. Corrected replacements may be reconsidered only as
+a later isolated asset change after the same automated and two-avatar manual
+gates; this release grants no dance-gate waiver.
 
 `Talking`, `Happy Idle`, `Look Around`, `Clapping`, redundant variants,
 emotionally risky motions, premise-dependent motions, and `Idle Transition`
@@ -601,7 +609,11 @@ remain outside primary production policy.
 
 ## Motion Manifest and Packaging
 
-One versioned JSON manifest is the canonical asset inventory. Each motion declares
+`Character/motion-manifest.json` is the one versioned canonical asset inventory.
+It contains exactly 52 motions: seven `productionPrimary`, zero
+`productionExplicit`, 38 `auditionOnly`, and seven `quarantined`. The quarantined
+cohort is `Idle Transition`, four obsolete legacy motions, and both legacy
+dances. Each motion declares
 only physical and release facts:
 
 ```text
@@ -625,8 +637,9 @@ A development-time manifest compiler:
 
 Xcode never runs Node.js. Its resource phase consumes the generated tracked lists
 and performs filesystem-only staging. Production Vite builds disable broad public
-directory copying and copy only `productionPrimary` and `productionExplicit`
-assets. `auditionOnly`, `quarantined`, `.DS_Store`, source-map, development, and
+directory copying and copy only the seven current `productionPrimary` assets
+(`productionExplicit` is an empty reserved availability). `auditionOnly`,
+`quarantined`, `.DS_Store`, source-map, development, and
 unrelated public files are absent from production output. Development tooling may
 load audition-only assets through a separate explicit audition path; production
 runtime code cannot address them.
@@ -649,8 +662,9 @@ Every enabled motion must:
   meaning on both avatars.
 
 A motion requiring an asset-specific controller correction remains disabled.
-The chosen primary idle and six selected gestures become production-eligible as
-one seven-motion compatibility cohort.
+The chosen primary idle and six selected gestures form one seven-motion
+compatibility cohort. This release adds no asset-specific controller correction
+and grants no compatibility-gate waiver.
 
 ## VRMA Integration
 
@@ -673,17 +687,24 @@ The per-frame order remains:
 2. Apply procedural expression and the selected look-at target.
 3. Update the VRM, including spring bones.
 
-No root-motion stripper, per-file offsets, IK correction, or hidden animation
-layer is added. Assets with unacceptable root drift, seam, contact, or framing
-stay audition-only or quarantined. This makes asset quality an explicit release
+No root-motion stripping, per-file offset, IK correction, hidden animation layer,
+or asset-specific fade is added. Every transition uses the same 250 ms fade.
+Assets with unacceptable root drift, seam, contact, or framing stay
+audition-only or quarantined. This makes asset quality an explicit release
 decision rather than accumulating controller exceptions.
+
+The fixed 5:8 production viewport uses one 3% camera safety margin across both
+avatars and every motion. This is a presentation envelope, not an asset-specific
+correction. Automated integration samples the skinned vertices of all fourteen
+avatar/motion combinations and keeps an exact-fit Hand Raising control so the
+margin cannot silently disappear.
 
 ## Playback
 
 The MVP keeps playback intentionally eager and strict:
 
-- Readiness waits for the selected avatar and every production motion, including
-  `productionExplicit` dances.
+- Readiness waits for the selected avatar and all seven production-primary
+  motions.
 - All production animations are loaded and clips are constructed when an avatar
   becomes ready.
 - Any production motion load or clip-construction failure triggers the existing
@@ -708,10 +729,9 @@ states.
 
 ## Reduced Motion
 
-- Continue the primary idle only after it passes reduced-motion audition. If it
-  does not, hold a normalized static pose while retaining procedural physiology;
-  reduced-motion mode must not fail the renderer merely because the breathing
-  loop is unsuitable.
+- Hold a normalized static pose while retaining procedural physiology. Every
+  current manifest entry has `reducedMotionSafe: false`, so reduced-motion mode
+  never plays `Breathing Idle` or another VRMA.
 - Preserve bounded blinking, smooth mouth physiology, slow semantic gaze, and
   restrained expressions.
 - Suppress semantic full-body gestures, autonomous adjustment, and all dances.
@@ -769,23 +789,6 @@ Timing changes require explicit test updates. The only stochastic values are
 blink interval, mouth target and interval, and the sampled autonomous threshold
 duration. Clock and random sources are injected for deterministic tests.
 
-## Development Diagnostics
-
-Development builds retain a fixed-size trace of the last 32 behavioral decisions.
-Each entry contains only:
-
-```text
-monotonic time
-application mode
-cause
-selected motion or quiet presence
-fixed rejection reason
-quantized restlessness bucket
-```
-
-The trace contains no task identity, response content, paths, arguments, or raw
-errors. It is not persisted and is absent from production builds.
-
 ## Failure and Recovery
 
 - Required asset or clip failure uses the existing native fallback.
@@ -809,24 +812,23 @@ errors. It is not persisted and is absent from production builds.
 
 - The manifest and every generated derivative are fresh and internally
   consistent.
-- Production and Xcode motion inventories contain exactly `productionPrimary`
-  and `productionExplicit` assets.
+- Production and Xcode motion inventories contain exactly the seven
+  `productionPrimary` assets; `productionExplicit` is currently empty.
 - `auditionOnly`, `quarantined`, `.DS_Store`, source-map, and unrelated
   development files are rejected.
 - Asset paths and compatibility gates are enforced.
 
 ### Behavior timeline tests
 
-- Priority ordering and notice/perform/settle timing.
+- Priority ordering and notice/requesting/perform/settle timing.
 - One active act, one priority-aware pending event, same-kind coalescing, and
   terminal-event supersession.
 - Maximum event ages, timestamp validation, epoch checks, and latest-snapshot
-  revalidation immediately before performance.
+  revalidation immediately before notice.
 - Critical lifecycle interruption and generation-safe stale completion handling.
 - Request-reaction protected entry and terminal-event preemption.
 - Ready-only restlessness accumulation, pause behavior, act-driven reduction,
-  fixed per-cycle threshold, rejection backoff, dance reset, and Weight Shift
-  reset.
+  fixed per-cycle threshold, rejection backoff, and Weight Shift reset.
 - Threshold samples stay within 240 to 360 seconds and frame cadence does not
   affect accumulated restlessness.
 - One thinking gesture per continuous non-streaming work interval.
@@ -852,10 +854,11 @@ errors. It is not persisted and is absent from production builds.
 
 ### Manual evaluation
 
-Run one 30-minute representative desktop session on each avatar. Each session
-must include ready time, long work, streaming, an approval or input request,
-ordinary completion, explicit exceptional success, separate failure and
-interruption cases, pointer activity, reduced motion, suspension, and resume.
+Run one representative desktop session on each avatar. Each session includes
+ready time, long work, streaming, an approval or input request,
+ordinary completion, separate failure and interruption cases, pointer activity,
+reduced motion, suspension, and resume. The dormant `exceptionalSuccess` path is
+covered by deterministic renderer tests until a genuine native source exists.
 
 Review whether:
 
@@ -880,7 +883,7 @@ The bounded-continuity MVP is complete when:
    exact renderer decoding, readiness, recovery, fixtures, and tests.
 5. `contextEpoch` clears stale task behavior without exposing task identity.
 6. Event age, coalescing, and latest-state checks prevent delayed reactions.
-7. Every deliberate gesture follows notice, perform, and settle.
+7. Every deliberate gesture follows notice, requesting, perform, and settle.
 8. Interruption never maps to failure and elapsed duration never maps to
    exceptional success.
 9. Pointer movement cannot indefinitely refresh attention and direct interaction
@@ -890,7 +893,7 @@ The bounded-continuity MVP is complete when:
     fixed under every restlessness value and sampled threshold.
 12. Streaming uses stable idle, attention, and smooth mouth physiology only.
 13. Ordinary completion cannot celebrate or dance. Explicit exceptional success
-    can select only `Fist Pump`; dances remain explicit.
+    can select only `Fist Pump`; all dances remain unavailable to production.
 14. Reduced motion selects no semantic or autonomous full-body gesture and has a
     safe static fallback.
 15. Suspension and recovery cannot resume historical acts or events.

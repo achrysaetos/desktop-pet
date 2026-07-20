@@ -108,8 +108,17 @@ final class PetPanel: NSPanel {
 }
 
 @MainActor
+protocol PetPanelPlacementDelegate: AnyObject {
+    func petPanelController(
+        _ controller: PetPanelController,
+        didUpdateVisibleFrame frame: NSRect?
+    )
+}
+
+@MainActor
 final class PetPanelController: NSObject {
     private let session: PetSession
+    weak var placementDelegate: (any PetPanelPlacementDelegate)?
     private(set) var panel: PetPanel!
     private var contentMeasurement = PetPanelContentMeasurement()
     private var anchor: (characterFrame: NSRect, visibleFrame: NSRect)?
@@ -162,11 +171,12 @@ final class PetPanelController: NSObject {
 
     func show() {
         guard !session.isCollapsed else {
-            panel.orderOut(nil)
+            hidePanel()
             return
         }
         refitAndPosition(contentHeight: contentHeightForPresentation())
         panel.orderFrontRegardless()
+        reportVisibleFrame()
     }
 
     func open(activate: Bool) {
@@ -180,6 +190,7 @@ final class PetPanelController: NSObject {
         } else {
             panel.orderFrontRegardless()
         }
+        reportVisibleFrame()
     }
 
     func presentForPendingRequest() {
@@ -191,14 +202,14 @@ final class PetPanelController: NSObject {
         guard session.presentationState.pendingAttentionRequests.isEmpty else { return false }
         guard panel.isVisible else { return true }
         session.setCollapsed(true)
-        panel.orderOut(nil)
+        hidePanel()
         return true
     }
 
     func toggleFromUser() {
         if panel.isVisible {
             session.setCollapsed(true)
-            panel.orderOut(nil)
+            hidePanel()
         } else {
             open(activate: true)
         }
@@ -213,10 +224,11 @@ final class PetPanelController: NSObject {
 
     private func setVisibility(collapsed: Bool) {
         if collapsed {
-            panel.orderOut(nil)
+            hidePanel()
         } else {
             refitAndPosition(contentHeight: contentHeightForPresentation())
             panel.orderFrontRegardless()
+            reportVisibleFrame()
         }
     }
 
@@ -239,6 +251,7 @@ final class PetPanelController: NSObject {
     }
 
     private func refitAndPosition(contentHeight: CGFloat) {
+        defer { reportVisibleFrame() }
         let fallbackVisibleFrame = NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 324, height: 444)
         let visibleFrame = anchor?.visibleFrame ?? fallbackVisibleFrame
@@ -258,6 +271,18 @@ final class PetPanelController: NSObject {
             visibleFrame: anchor.visibleFrame
         ) else { return }
         panel.setFrame(frame, display: panel.isVisible)
+    }
+
+    private func hidePanel() {
+        panel.orderOut(nil)
+        reportVisibleFrame()
+    }
+
+    private func reportVisibleFrame() {
+        placementDelegate?.petPanelController(
+            self,
+            didUpdateVisibleFrame: panel.isVisible ? panel.frame : nil
+        )
     }
 
     private func observeOutsideDismissal() {
@@ -284,6 +309,6 @@ final class PetPanelController: NSObject {
             return
         }
         session.setCollapsed(true)
-        panel.orderOut(nil)
+        hidePanel()
     }
 }

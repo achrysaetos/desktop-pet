@@ -19,18 +19,19 @@ import {
 } from "./vrmBehaviorApplicator";
 
 describe("character behavior integration", () => {
-  it("transfers a fading one-shot to the latest reaction generation", async () => {
+  it("preempts Hand Raising after its protected start and completes the terminal settle", async () => {
     const vrm = {
       scene: new Group(),
       update: vi.fn(),
     } as unknown as VRM;
     const durations = new Map<MotionId, number>([
-      ["nod", 0.6],
-      ["head_shake", 0.5],
+      ["hand_raising", 0.6],
+      ["thoughtful_head_shake", 0.5],
     ]);
     const transitionStarts: MotionId[] = [];
     const controller = new AnimationController({
       scene: new Scene(),
+      motionDefinitions: MOTIONS,
       assets: {
         loadAvatar: vi.fn(async () => vrm),
         loadMotions: vi.fn(async () => new Map(
@@ -54,49 +55,56 @@ describe("character behavior integration", () => {
     await controller.initialize("female");
 
     const motionPort: BehaviorMotionPort = {
-      cancelReaction: vi.fn(),
-      playReaction: (id, _generation, completion) => {
-        controller.requestMotion(id, completion);
+      cancelReaction: (generation) => controller.cancelOneShot(generation),
+      playReaction: (id, generation, lifecycle) => {
+        controller.requestOneShot(id, generation, ({ phase }) => {
+          lifecycle(phase);
+        });
       },
-      requestMotion: (id) => controller.requestMotion(id),
+      requestMotion: (id) => controller.requestPersistentMotion(id),
     };
+    const clock = { now: 0, nowMilliseconds: () => clock.now };
     const completed: bigint[] = [];
     const director = new BehaviorDirector(
       new VrmBehaviorApplicator(motionPort),
       (sequence) => completed.push(sequence),
+      undefined,
+      clock,
     );
-    director.setSnapshot(snapshot(1n));
+    director.setSnapshot(snapshot(1n, { mode: "needsInput" }));
     director.dispatchEvent(event(1n, "requestArrived"));
-    controller.update(0.1);
+    clock.now = 160;
+    director.tick(0.16, { blinkWeight: 0, vowelWeight: 0 });
+    expect(transitionStarts).toEqual(["hand_raising"]);
 
     director.setSnapshot(snapshot(2n, {
-      isStreaming: true,
-      mode: "working",
+      mode: "error",
     }));
-    director.dispatchEvent(event(2n, "requestArrived"));
-    director.dispatchEvent(event(3n, "turnFailed"));
-    expect(transitionStarts).toEqual(["nod"]);
+    director.dispatchEvent(event(2n, "turnFailed"));
+    controller.update(0.25);
+    expect(transitionStarts).toEqual(["hand_raising"]);
 
-    controller.update(0.15);
-    controller.update(0.36);
+    clock.now += 350;
+    director.tick(0.35, { blinkWeight: 0, vowelWeight: 0 });
+    expect(completed).toEqual([]);
+    expect(transitionStarts).toEqual(["hand_raising", "breathing_idle"]);
 
+    clock.now += 160;
+    director.tick(0.16, { blinkWeight: 0, vowelWeight: 0 });
+    controller.update(0.25);
+    expect(controller.snapshot.motion).toBe("thoughtful_head_shake");
+    controller.update(0.5);
+
+    expect(completed).toEqual([]);
+    clock.now += 800;
+    director.tick(0.8, { blinkWeight: 0, vowelWeight: 0 });
     expect(completed).toEqual([2n]);
-    expect(controller.snapshot.motion).toBe("standing_idle");
-    expect(director.hasActiveReaction).toBe(true);
-    expect(transitionStarts).toEqual(["nod", "standing_idle"]);
-
-    controller.update(0.25);
-    expect(controller.snapshot.motion).toBe("head_shake");
-    controller.update(0.25);
-    controller.update(0.3);
-
-    expect(completed).toEqual([2n, 3n]);
     expect(director.hasActiveReaction).toBe(false);
     expect(transitionStarts).toEqual([
-      "nod",
-      "standing_idle",
-      "head_shake",
-      "standing_idle",
+      "hand_raising",
+      "breathing_idle",
+      "thoughtful_head_shake",
+      "breathing_idle",
     ]);
   });
 });
@@ -106,8 +114,9 @@ function snapshot(
   overrides: Partial<CharacterSnapshot> = {},
 ): CharacterSnapshot {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision,
+    contextEpoch: 0n,
     mode: "ready",
     isStreaming: false,
     hasActiveTool: false,
@@ -115,7 +124,7 @@ function snapshot(
     renderPolicy: "active",
     avatar: "female",
     scale: "medium",
-    panelSide: null,
+    panelTarget: null,
     dancing: false,
     ...overrides,
   };
@@ -126,8 +135,10 @@ function event(
   kind: "requestArrived" | "turnFailed",
 ): CharacterEvent {
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     sequence,
+    contextEpoch: 0n,
+    occurredAtMilliseconds: 1_000n,
     importance: kind === "turnFailed" ? "critical" : "normal",
     kind,
   };

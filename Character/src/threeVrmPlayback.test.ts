@@ -45,7 +45,7 @@ describe("THREE_VRM_PLAYBACK", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     const clip = THREE_VRM_PLAYBACK.createClip(
-      "standing_idle",
+      "breathing_idle",
       animation,
       vrm,
     );
@@ -57,5 +57,16 @@ describe("THREE_VRM_PLAYBACK", () => {
     expect(scene.children).toEqual([hips]);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it("rejects expression and look-at tracks instead of constructing them", () => {
+    const animation = new VRMAnimation();
+    animation.lookAtTrack = {} as never;
+
+    expect(() => THREE_VRM_PLAYBACK.createClip(
+      "acknowledging",
+      animation,
+      {} as VRM,
+    )).toThrow("humanoid tracks only");
   });
 });

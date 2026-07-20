@@ -8,17 +8,21 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 const fixtureRoots = [];
+const expectedMotions = [
+  "motions-v2/Breathing Idle.vrma",
+  "motions-v2/Acknowledging.vrma",
+  "motions-v2/Fist Pump.vrma",
+  "motions-v2/Hand Raising.vrma",
+  "motions-v2/Thinking.vrma",
+  "motions-v2/Thoughtful Head Shake.vrma",
+  "motions-v2/Weight Shift.vrma",
+];
 const expectedFiles = [
   "assets/character.js",
   "assets/production.css",
   "models/female.vrm",
   "models/male.vrm",
-  "motions/arms_hip_hop_dance.vrma",
-  "motions/snake_hip_hop_dance.vrma",
-  "motions/standing_idle.vrma",
-  "motions/talking.vrma",
-  "motions/thoughtful_head_nod.vrma",
-  "motions/thoughtful_head_shake.vrma",
+  ...expectedMotions,
   "production.html",
 ];
 
@@ -44,13 +48,14 @@ describe("Xcode character resource staging", () => {
       "models/",
       "models/female.vrm",
       "models/male.vrm",
-      "motions/",
-      "motions/arms_hip_hop_dance.vrma",
-      "motions/snake_hip_hop_dance.vrma",
-      "motions/standing_idle.vrma",
-      "motions/talking.vrma",
-      "motions/thoughtful_head_nod.vrma",
-      "motions/thoughtful_head_shake.vrma",
+      "motions-v2/",
+      "motions-v2/Acknowledging.vrma",
+      "motions-v2/Breathing Idle.vrma",
+      "motions-v2/Fist Pump.vrma",
+      "motions-v2/Hand Raising.vrma",
+      "motions-v2/Thinking.vrma",
+      "motions-v2/Thoughtful Head Shake.vrma",
+      "motions-v2/Weight Shift.vrma",
       "production.html",
     ]);
   });
@@ -67,6 +72,35 @@ describe("Xcode character resource staging", () => {
       execFileAsync("/bin/bash", [fixture.builder, fixture.destination]),
     ).rejects.toMatchObject({ stderr: expect.stringContaining("production.html") });
   });
+
+  it("rejects the source Character directory without deleting it", async () => {
+    const fixture = await createFixture();
+    const marker = join(fixture.character, "source-marker.txt");
+    await writeFile(marker, "preserve");
+
+    await expect(
+      execFileAsync("/bin/bash", [fixture.builder, fixture.character]),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("Refusing unsafe") });
+
+    expect(await readFile(marker, "utf8")).toBe("preserve");
+    expect(await readFile(fixture.builder, "utf8")).toContain("set -euo pipefail");
+  });
+
+  it("rejects a source alias through a symlinked destination ancestor", async () => {
+    const fixture = await createFixture();
+    const aliasContents = join(fixture.root, "Alias/Contents");
+    await mkdir(aliasContents, { recursive: true });
+    await symlink(fixture.root, join(aliasContents, "Resources"));
+    const aliasedSource = join(aliasContents, "Resources/Character");
+    const marker = join(fixture.character, "source-marker.txt");
+    await writeFile(marker, "preserve");
+
+    await expect(
+      execFileAsync("/bin/bash", [fixture.builder, aliasedSource]),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("source Character") });
+
+    expect(await readFile(marker, "utf8")).toBe("preserve");
+  });
 });
 
 async function createFixture() {
@@ -80,6 +114,10 @@ async function createFixture() {
   await writeFile(
     builder,
     await readFile(new URL("build-xcode-resources.sh", import.meta.url)),
+  );
+  await writeFile(
+    join(character, "production-motion-assets.txt"),
+    `${expectedMotions.join("\n")}\n`,
   );
   for (const relativePath of expectedFiles) {
     const sourceRoot = relativePath.startsWith("assets/") || relativePath === "production.html"

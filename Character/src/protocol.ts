@@ -13,11 +13,16 @@ export type CharacterMode =
 export type RenderPolicy = "active" | "idle" | "suspended";
 export type CharacterAvatar = "female" | "male";
 export type CharacterScale = "small" | "medium" | "large";
-export type PanelSide = "left" | "right" | null;
+
+export interface NormalizedTarget {
+  x: number;
+  y: number;
+}
 
 export interface CharacterSnapshot {
-  protocolVersion: 2;
+  protocolVersion: 3;
   revision: bigint;
+  contextEpoch: bigint;
   mode: CharacterMode;
   isStreaming: boolean;
   hasActiveTool: boolean;
@@ -25,31 +30,33 @@ export interface CharacterSnapshot {
   renderPolicy: RenderPolicy;
   avatar: CharacterAvatar;
   scale: CharacterScale;
-  panelSide: PanelSide;
+  panelTarget: NormalizedTarget | null;
   dancing: boolean;
 }
 
 export type EventImportance = "ambient" | "normal" | "attention" | "critical";
-export type TurnCompletion =
-  | "external"
-  | "standard"
-  | "celebrationArms"
-  | "celebrationSnake";
+export type TurnCompletion = "external" | "standard";
 
 interface EventBase {
-  protocolVersion: 2;
+  protocolVersion: 3;
   sequence: bigint;
+  contextEpoch: bigint;
+  occurredAtMilliseconds: bigint;
   importance: EventImportance;
 }
 
 export type CharacterEvent =
   | (EventBase & { kind: "turnCompleted"; completion: TurnCompletion })
-  | (EventBase & { kind: "turnInterrupted" | "turnFailed" | "requestArrived" })
-  | (EventBase & { kind: "explicitCelebration"; dance: "arms" | "snake" });
+  | (EventBase & {
+      kind:
+        | "turnInterrupted"
+        | "turnFailed"
+        | "requestArrived"
+        | "exceptionalSuccess";
+    });
 
-export interface NormalizedPointer {
-  x: number;
-  y: number;
+export interface NormalizedPointer extends NormalizedTarget {
+  directInteraction: boolean;
 }
 
 const MODES: readonly CharacterMode[] = [
@@ -67,19 +74,13 @@ const MODES: readonly CharacterMode[] = [
 const RENDER_POLICIES: readonly RenderPolicy[] = ["active", "idle", "suspended"];
 const AVATARS: readonly CharacterAvatar[] = ["female", "male"];
 const SCALES: readonly CharacterScale[] = ["small", "medium", "large"];
-const PANEL_SIDES: readonly Exclude<PanelSide, null>[] = ["left", "right"];
 const IMPORTANCES: readonly EventImportance[] = [
   "ambient",
   "normal",
   "attention",
   "critical",
 ];
-const COMPLETIONS: readonly TurnCompletion[] = [
-  "external",
-  "standard",
-  "celebrationArms",
-  "celebrationSnake",
-];
+const COMPLETIONS: readonly TurnCompletion[] = ["external", "standard"];
 const DECIMAL_ID = /^(?:0|[1-9][0-9]*)$/;
 const MAX_UINT64 = 18_446_744_073_709_551_615n;
 
@@ -88,6 +89,7 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     !hasExactKeys(value, [
       "protocolVersion",
       "revision",
+      "contextEpoch",
       "mode",
       "isStreaming",
       "hasActiveTool",
@@ -95,11 +97,12 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
       "renderPolicy",
       "avatar",
       "scale",
-      "panelSide",
+      "panelTarget",
       "dancing",
     ]) ||
-    value.protocolVersion !== 2 ||
+    value.protocolVersion !== 3 ||
     !isDecimalId(value.revision) ||
+    !isDecimalId(value.contextEpoch) ||
     !isOneOf(value.mode, MODES) ||
     typeof value.isStreaming !== "boolean" ||
     typeof value.hasActiveTool !== "boolean" ||
@@ -107,15 +110,16 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     !isOneOf(value.renderPolicy, RENDER_POLICIES) ||
     !isOneOf(value.avatar, AVATARS) ||
     !isOneOf(value.scale, SCALES) ||
-    !(value.panelSide === null || isOneOf(value.panelSide, PANEL_SIDES)) ||
+    !(value.panelTarget === null || isNormalizedTarget(value.panelTarget)) ||
     typeof value.dancing !== "boolean"
   ) {
     return null;
   }
 
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     revision: BigInt(value.revision),
+    contextEpoch: BigInt(value.contextEpoch),
     mode: value.mode,
     isStreaming: value.isStreaming,
     hasActiveTool: value.hasActiveTool,
@@ -123,7 +127,7 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
     renderPolicy: value.renderPolicy,
     avatar: value.avatar,
     scale: value.scale,
-    panelSide: value.panelSide,
+    panelTarget: value.panelTarget,
     dancing: value.dancing,
   };
 }
@@ -131,16 +135,20 @@ export function parseCharacterSnapshot(value: unknown): CharacterSnapshot | null
 export function parseCharacterEvent(value: unknown): CharacterEvent | null {
   if (
     !isRecord(value) ||
-    value.protocolVersion !== 2 ||
+    value.protocolVersion !== 3 ||
     !isDecimalId(value.sequence) ||
+    !isDecimalId(value.contextEpoch) ||
+    !isDecimalId(value.occurredAtMilliseconds) ||
     !isOneOf(value.importance, IMPORTANCES)
   ) {
     return null;
   }
 
   const base = {
-    protocolVersion: 2 as const,
+    protocolVersion: 3 as const,
     sequence: BigInt(value.sequence),
+    contextEpoch: BigInt(value.contextEpoch),
+    occurredAtMilliseconds: BigInt(value.occurredAtMilliseconds),
     importance: value.importance,
   };
   switch (value.kind) {
@@ -149,6 +157,8 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
         !hasExactKeys(value, [
           "protocolVersion",
           "sequence",
+          "contextEpoch",
+          "occurredAtMilliseconds",
           "importance",
           "kind",
           "completion",
@@ -161,10 +171,13 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
     case "turnInterrupted":
     case "turnFailed":
     case "requestArrived":
+    case "exceptionalSuccess":
       if (
         !hasExactKeys(value, [
           "protocolVersion",
           "sequence",
+          "contextEpoch",
+          "occurredAtMilliseconds",
           "importance",
           "kind",
         ])
@@ -172,20 +185,6 @@ export function parseCharacterEvent(value: unknown): CharacterEvent | null {
         return null;
       }
       return { ...base, kind: value.kind };
-    case "explicitCelebration":
-      if (
-        !hasExactKeys(value, [
-          "protocolVersion",
-          "sequence",
-          "importance",
-          "kind",
-          "dance",
-        ]) ||
-        (value.dance !== "arms" && value.dance !== "snake")
-      ) {
-        return null;
-      }
-      return { ...base, kind: value.kind, dance: value.dance };
     default:
       return null;
   }
@@ -196,13 +195,18 @@ export function parsePointer(value: unknown): NormalizedPointer | null | undefin
     return null;
   }
   if (
-    !hasExactKeys(value, ["x", "y"]) ||
+    !hasExactKeys(value, ["x", "y", "directInteraction"]) ||
     !isNormalizedCoordinate(value.x) ||
-    !isNormalizedCoordinate(value.y)
+    !isNormalizedCoordinate(value.y) ||
+    typeof value.directInteraction !== "boolean"
   ) {
     return undefined;
   }
-  return { x: value.x, y: value.y };
+  return {
+    x: value.x,
+    y: value.y,
+    directInteraction: value.directInteraction,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -236,6 +240,12 @@ function isOneOf<const T extends string>(
   values: readonly T[],
 ): value is T {
   return typeof value === "string" && values.some((candidate) => candidate === value);
+}
+
+function isNormalizedTarget(value: unknown): value is NormalizedTarget {
+  return hasExactKeys(value, ["x", "y"]) &&
+    isNormalizedCoordinate(value.x) &&
+    isNormalizedCoordinate(value.y);
 }
 
 function isNormalizedCoordinate(value: unknown): value is number {
