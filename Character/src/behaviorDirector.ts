@@ -79,7 +79,6 @@ export class BehaviorDirector {
   private snapshot: CharacterSnapshot | null = null;
   private active: ActiveReaction | null = null;
   private pending: PendingSemantic | null = null;
-  private nextContinuousDance: "arms" | "snake" = "arms";
   private generation = 0;
   private readonly lastStartedByPool = new Map<MotionPoolId, OneShotMotionId>();
   private pointerTarget: NormalizedPointer | null = null;
@@ -141,6 +140,11 @@ export class BehaviorDirector {
       this.pending = null;
       this.cancelActiveReaction();
       this.reconcileContinuousDance();
+      return true;
+    }
+
+    const pool = SEMANTIC_EVENT_POOL[event.kind];
+    if (MOTION_POOLS[pool].length === 0) {
       return true;
     }
 
@@ -234,9 +238,6 @@ export class BehaviorDirector {
       (!previous.reducedMotion && snapshot.reducedMotion)
     );
 
-    if (snapshot.dancing && previous?.dancing !== true) {
-      this.nextContinuousDance = "arms";
-    }
     this.snapshot = snapshot;
     if (epochChanged) {
       this.restlessnessEligibleSince = null;
@@ -337,8 +338,8 @@ export class BehaviorDirector {
               this.options.clock.nowMilliseconds() + 120_000;
           }
         },
-        completed: () => this.settleReaction(generation, true),
-        cancelled: () => this.settleReaction(generation, false),
+        completed: () => this.settleReaction(generation),
+        cancelled: () => this.settleReaction(generation),
       },
     );
     if (!accepted && this.active?.generation === generation) {
@@ -349,17 +350,11 @@ export class BehaviorDirector {
     }
   }
 
-  private settleReaction(generation: number, completed: boolean): void {
+  private settleReaction(generation: number): void {
     if (this.disposed || this.active?.generation !== generation) {
       return;
     }
-    const settled = this.active;
     this.active = null;
-    if (settled.class === "dance" && completed) {
-      this.nextContinuousDance = settled.motion === "arms_dance"
-        ? "snake"
-        : "arms";
-    }
 
     const pending = this.pending;
     this.pending = null;
@@ -460,10 +455,7 @@ export class BehaviorDirector {
       return;
     }
 
-    const motion = this.nextContinuousDance === "arms"
-      ? "arms_dance"
-      : "snake_dance";
-    this.startReaction("dance", null, null, motion);
+    this.startReaction("dance", null, null, "arms_dance");
   }
 
   private cancelActiveReaction(): void {

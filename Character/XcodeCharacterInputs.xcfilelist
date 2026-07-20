@@ -22,7 +22,6 @@ $(SRCROOT)/Character/public/motions-v2/Texting.vrma
 $(SRCROOT)/Character/public/motions-v2/Bashful.vrma
 $(SRCROOT)/Character/public/motions-v2/Thinking.vrma
 $(SRCROOT)/Character/public/motions-v2/Excited.vrma
-$(SRCROOT)/Character/public/motions-v2/Hand Raising.vrma
 $(SRCROOT)/Character/public/motions-v2/Acknowledging.vrma
 $(SRCROOT)/Character/public/motions-v2/Thoughtful Head Nod.vrma
 $(SRCROOT)/Character/public/motions-v2/Head Nod Yes.vrma
@@ -34,6 +33,4 @@ $(SRCROOT)/Character/public/motions-v2/Reacting.vrma
 $(SRCROOT)/Character/public/motions-v2/Pouting.vrma
 $(SRCROOT)/Character/public/motions-v2/Fist Pump.vrma
 $(SRCROOT)/Character/public/motions-v2/Clapping.vrma
-$(SRCROOT)/Character/public/motions-v2/Victory.vrma
 $(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma
-$(SRCROOT)/Character/public/motions/snake_hip_hop_dance.vrma

@@ -599,24 +599,24 @@ describe("AnimationController", () => {
     harness.controller.requestMotion("arms_dance", lifecycleSpy());
     harness.controller.update(0.125);
     harness.controller.requestMotion("standing_greeting", lifecycleSpy());
-    harness.controller.requestMotion("snake_dance", lifecycleSpy());
+    harness.controller.requestMotion("quick_formal_bow", lifecycleSpy());
     harness.controller.update(0.125);
 
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
     const standingGreeting = mixer.existingAction(harness.clips.get("standing_greeting")!)!;
-    const snake_dance = mixer.existingAction(harness.clips.get("snake_dance")!)!;
-    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    const quickFormalBow = mixer.existingAction(harness.clips.get("quick_formal_bow")!)!;
+    expect(harness.controller.snapshot.motion).toBe("quick_formal_bow");
     expect(pose.isRunning()).toBe(false);
     expect(arms_dance.isRunning()).toBe(true);
     expect(standingGreeting.isRunning()).toBe(false);
-    expect(snake_dance.isRunning()).toBe(true);
+    expect(quickFormalBow.isRunning()).toBe(true);
 
     harness.controller.update(0.25);
 
     expect(arms_dance.isRunning()).toBe(false);
     expect(standingGreeting.isRunning()).toBe(false);
-    expect(snake_dance.isRunning()).toBe(true);
+    expect(quickFormalBow.isRunning()).toBe(true);
   });
 
   it("notifies when a queued transition actually starts", async () => {
@@ -625,11 +625,11 @@ describe("AnimationController", () => {
 
     harness.controller.requestMotion("arms_dance", lifecycleSpy());
     harness.controller.update(0.125);
-    harness.controller.requestMotion("snake_dance", lifecycleSpy());
+    harness.controller.requestMotion("standing_greeting", lifecycleSpy());
 
     expect(harness.transitionStarts).toEqual(["arms_dance"]);
     harness.controller.update(0.125);
-    expect(harness.transitionStarts).toEqual(["arms_dance", "snake_dance"]);
+    expect(harness.transitionStarts).toEqual(["arms_dance", "standing_greeting"]);
   });
 
   it("coalesces a duplicate request for the active one-shot", async () => {
@@ -692,11 +692,11 @@ describe("AnimationController", () => {
     harness.controller.requestMotion("arms_dance", lifecycleSpy());
     harness.controller.update(0.25);
     const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
-    harness.controller.requestMotion("snake_dance", lifecycleSpy());
+    harness.controller.requestMotion("standing_greeting", lifecycleSpy());
     mixer.dispatchEvent({ type: "finished", action: arms_dance, direction: 1 });
     harness.controller.update(0.25);
 
-    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    expect(harness.controller.snapshot.motion).toBe("standing_greeting");
   });
 
   it("resets a replacement avatar and ignores finished events from its old mixer", async () => {
@@ -732,14 +732,14 @@ describe("AnimationController", () => {
 
     harness.controller.requestMotion("arms_dance", lifecycleSpy());
     harness.controller.update(0.125);
-    harness.controller.requestMotion("snake_dance", lifecycleSpy());
+    harness.controller.requestMotion("standing_greeting", lifecycleSpy());
     expect(
       harness.controller.requestMotion("arms_dance", lifecycleSpy()),
     ).toBe(false);
     harness.controller.update(0.125);
     harness.controller.update(0.3);
 
-    expect(harness.controller.snapshot.motion).toBe("snake_dance");
+    expect(harness.controller.snapshot.motion).toBe("standing_greeting");
   });
 
   it("stops, uncaches, removes, and disposes its active avatar exactly once", async () => {

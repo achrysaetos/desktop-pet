@@ -19,7 +19,7 @@ describe("asset catalog", () => {
 
   it("contains the production and quarantined motion inventory", () => {
     expect(AVATARS.map(({ id }) => id)).toEqual(["female", "male"]);
-    expect(MOTIONS).toHaveLength(31);
+    expect(MOTIONS).toHaveLength(28);
     expect(MOTIONS[0]).toEqual({
       id: "standing_idle",
       label: "Standard Idle",
@@ -27,9 +27,14 @@ describe("asset catalog", () => {
       role: "persistent",
       loop: "repeat",
     });
-    expect(QUARANTINED_MOTIONS.map(({ id }) => id)).toEqual(["idle_transition"]);
+    expect(QUARANTINED_MOTIONS.map(({ id }) => id)).toEqual([
+      "hand_raising",
+      "victory",
+      "snake_dance",
+      "idle_transition",
+    ]);
     expect(PERSISTENT_MOTION_ID).toBe("standing_idle");
-    expect(ONE_SHOT_MOTION_IDS).toHaveLength(30);
+    expect(ONE_SHOT_MOTION_IDS).toHaveLength(27);
     expect(persistentMotionFor("talking")).toBe("standing_idle");
   });
 });

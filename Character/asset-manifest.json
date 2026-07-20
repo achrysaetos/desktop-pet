@@ -20,7 +20,7 @@
     { "id": "bashful", "label": "Bashful", "path": "motions-v2/Bashful.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
     { "id": "thinking", "label": "Thinking", "path": "motions-v2/Thinking.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
     { "id": "excited", "label": "Excited", "path": "motions-v2/Excited.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
-    { "id": "hand_raising", "label": "Hand Raising", "path": "motions-v2/Hand Raising.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
+    { "id": "hand_raising", "label": "Hand Raising", "path": "motions-v2/Hand Raising.vrma", "role": "oneShot", "loop": "once", "availability": "quarantined" },
     { "id": "acknowledging", "label": "Acknowledging", "path": "motions-v2/Acknowledging.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
     { "id": "nod", "label": "Thoughtful Head Nod", "path": "motions-v2/Thoughtful Head Nod.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
     { "id": "head_nod_yes", "label": "Head Nod Yes", "path": "motions-v2/Head Nod Yes.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
@@ -32,9 +32,9 @@
     { "id": "pouting", "label": "Pouting", "path": "motions-v2/Pouting.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
     { "id": "fist_pump", "label": "Fist Pump", "path": "motions-v2/Fist Pump.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
     { "id": "clapping", "label": "Clapping", "path": "motions-v2/Clapping.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
-    { "id": "victory", "label": "Victory", "path": "motions-v2/Victory.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
+    { "id": "victory", "label": "Victory", "path": "motions-v2/Victory.vrma", "role": "oneShot", "loop": "once", "availability": "quarantined" },
     { "id": "arms_dance", "label": "Arms Hip Hop Dance", "path": "motions/arms_hip_hop_dance.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
-    { "id": "snake_dance", "label": "Snake Hip Hop Dance", "path": "motions/snake_hip_hop_dance.vrma", "role": "oneShot", "loop": "once", "availability": "production" },
+    { "id": "snake_dance", "label": "Snake Hip Hop Dance", "path": "motions/snake_hip_hop_dance.vrma", "role": "oneShot", "loop": "once", "availability": "quarantined" },
     { "id": "idle_transition", "label": "Idle Transition", "path": "motions-v2/Idle Transition.vrma", "role": "oneShot", "loop": "once", "availability": "quarantined" }
   ]
 }

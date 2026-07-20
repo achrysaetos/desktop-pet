@@ -221,13 +221,13 @@ describe("ProductionCharacterRuntime", () => {
     });
     const harness = createHarness({ runtimeDirector: director });
     await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
-    expect(harness.runtime.dispatchEvent(rawEvent("1", "requestArrived"))).toBe(true);
+    expect(harness.runtime.dispatchEvent(rawEvent("1", "turnCompleted"))).toBe(true);
 
     await harness.runtime.setSnapshot(rawSnapshot("2", { avatar: "male" }));
     expect(cancelReaction).toHaveBeenCalledOnce();
     expect(harness.runtime.dispatchEvent(rawEvent("2", "turnFailed"))).toBe(true);
     expect(reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "hand_raising",
+      "acknowledging",
       "head_shake",
     ]);
 

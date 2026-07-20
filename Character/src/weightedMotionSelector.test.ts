@@ -22,6 +22,17 @@ describe("selectWeightedMotion", () => {
       .toBe("thinking");
   });
 
+  it("keeps the request pool empty after hand raising is quarantined", () => {
+    expect(MOTION_POOLS.request).toEqual([]);
+  });
+
+  it("excludes the camera-clipped victory from exceptional success", () => {
+    expect(MOTION_POOLS.exceptionalSuccess.map(({ motion }) => motion)).toEqual([
+      "fist_pump",
+      "clapping",
+    ]);
+  });
+
   it.each([-0.1, 1, Number.NaN])("rejects invalid random value %s", (value) => {
     expect(() => selectWeightedMotion(MOTION_POOLS.completion, null, () => value))
       .toThrow("random");

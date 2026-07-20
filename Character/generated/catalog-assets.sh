@@ -1,4 +1,4 @@
-manifest_sha256='959e1a97f0435c454c10149910fced38ddb0774b8acc526a3c499c3d89a3bebe'
+manifest_sha256='90ccb5bbf25101246679b535a3591b91786616bfec646bb4d295f0c3254691ff'
 catalog_files=(
   "models/female.vrm"
   "models/male.vrm"
@@ -18,7 +18,6 @@ catalog_files=(
   "motions-v2/Bashful.vrma"
   "motions-v2/Thinking.vrma"
   "motions-v2/Excited.vrma"
-  "motions-v2/Hand Raising.vrma"
   "motions-v2/Acknowledging.vrma"
   "motions-v2/Thoughtful Head Nod.vrma"
   "motions-v2/Head Nod Yes.vrma"
@@ -30,7 +29,5 @@ catalog_files=(
   "motions-v2/Pouting.vrma"
   "motions-v2/Fist Pump.vrma"
   "motions-v2/Clapping.vrma"
-  "motions-v2/Victory.vrma"
   "motions/arms_hip_hop_dance.vrma"
-  "motions/snake_hip_hop_dance.vrma"
 )

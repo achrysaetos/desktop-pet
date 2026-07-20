@@ -50,7 +50,6 @@ describe("BehaviorDirector", () => {
   );
 
   it.each([
-    ["requestArrived", "hand_raising"],
     ["turnCompleted", "acknowledging"],
     ["turnFailed", "head_shake"],
     ["exceptionalSuccess", "fist_pump"],
@@ -63,6 +62,51 @@ describe("BehaviorDirector", () => {
     expect(harness.reactions[0]?.reaction.motion).toBe(motion);
     expect(harness.random).toHaveBeenCalledOnce();
   });
+
+  it("consumes a request quietly when its approved pool is empty", () => {
+    const harness = createHarness();
+    harness.director.setSnapshot(makeSnapshot(1n));
+
+    expect(
+      harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived")),
+    ).toBe(true);
+
+    expect(harness.reactions).toEqual([]);
+    expect(harness.random).not.toHaveBeenCalled();
+    expect(harness.director.hasActiveReaction).toBe(false);
+  });
+
+  it.each(["ambient", "dance", "semantic"] as const)(
+    "does not preempt or queue over active %s work for a request with no approved motion",
+    (activeClass) => {
+      const harness = createHarness({ random: () => 0 });
+      harness.director.setSnapshot(makeSnapshot(1n, {
+        dancing: activeClass === "dance",
+        mode: activeClass === "ambient" ? "ready" : "working",
+      }));
+      if (activeClass === "ambient") {
+        harness.director.setPointer({ x: 0.5, y: 0.5 });
+      } else if (activeClass === "semantic") {
+        harness.director.dispatchEvent(makeEvent(1n, 1n, "turnCompleted"));
+      }
+      const reactionsBefore = harness.reactions.map(({ reaction }) => reaction.motion);
+      const randomCallsBefore = harness.random.mock.calls.length;
+
+      expect(
+        harness.director.dispatchEvent(makeEvent(2n, 1n, "requestArrived")),
+      ).toBe(true);
+
+      expect(harness.cancelReaction).not.toHaveBeenCalled();
+      expect(harness.reactions.map(({ reaction }) => reaction.motion))
+        .toEqual(reactionsBefore);
+      expect(harness.random).toHaveBeenCalledTimes(randomCallsBefore);
+      expect(harness.director.hasActiveReaction).toBe(true);
+      if (activeClass === "semantic") {
+        harness.complete(0);
+        expect(harness.reactions).toHaveLength(1);
+      }
+    },
+  );
 
   it("treats interruption as quiet cancellation", () => {
     const harness = createHarness();
@@ -104,15 +148,15 @@ describe("BehaviorDirector", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
     harness.director.dispatchEvent(makeEvent(1n, 1n, "turnFailed"));
-    harness.director.dispatchEvent(makeEvent(2n, 1n, "requestArrived"));
-    harness.director.dispatchEvent(makeEvent(3n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(2n, 1n, "exceptionalSuccess"));
+    harness.director.dispatchEvent(makeEvent(3n, 1n, "exceptionalSuccess"));
 
     harness.complete(0);
     harness.complete(1);
 
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
       "head_shake",
-      "hand_raising",
+      "fist_pump",
     ]);
   });
 
@@ -144,9 +188,9 @@ describe("BehaviorDirector", () => {
     harness.complete(0);
     expect(harness.reactions).toHaveLength(1);
     expect(
-      harness.director.dispatchEvent(makeEvent(3n, 8n, "requestArrived")),
+      harness.director.dispatchEvent(makeEvent(3n, 8n, "turnCompleted")),
     ).toBe(true);
-    expect(harness.reactions.at(-1)?.reaction.motion).toBe("hand_raising");
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("acknowledging");
   });
 
   it("cancels body work and suppresses selection while Reduced Motion is active", () => {
@@ -191,19 +235,19 @@ describe("BehaviorDirector", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
 
-    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnFailed"));
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
       "arms_dance",
-      "hand_raising",
+      "head_shake",
     ]);
     harness.cancel(0);
     expect(harness.director.hasActiveReaction).toBe(true);
     harness.complete(1);
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
       "arms_dance",
-      "hand_raising",
+      "head_shake",
       "arms_dance",
     ]);
   });
@@ -212,12 +256,12 @@ describe("BehaviorDirector", () => {
     const harness = createHarness({ accepted: [true, false, true] });
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
 
-    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnFailed"));
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
       "arms_dance",
-      "hand_raising",
+      "head_shake",
       "arms_dance",
     ]);
     expect(harness.random).toHaveBeenCalledOnce();
@@ -226,11 +270,11 @@ describe("BehaviorDirector", () => {
     expect(harness.director.hasActiveReaction).toBe(true);
   });
 
-  it("alternates completed manual dances and restarts each session with arms", () => {
+  it("repeats the sole accepted manual dance across completions and sessions", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
     harness.complete(0);
-    expect(harness.reactions.at(-1)?.reaction.motion).toBe("snake_dance");
+    expect(harness.reactions.at(-1)?.reaction.motion).toBe("arms_dance");
 
     harness.director.setSnapshot(makeSnapshot(2n, { dancing: false }));
     harness.director.setSnapshot(makeSnapshot(3n, { dancing: true }));
@@ -283,7 +327,7 @@ describe("BehaviorDirector", () => {
   it("preserves semantic work across persistent face and renderer-only changes", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
-    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnFailed"));
 
     harness.director.setSnapshot(makeSnapshot(2n, {
       mode: "working",
@@ -300,7 +344,7 @@ describe("BehaviorDirector", () => {
     const harness = createHarness();
     const snapshot = makeSnapshot(10n);
     harness.director.setSnapshot(snapshot);
-    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnCompleted"));
     harness.director.dispatchEvent(makeEvent(2n, 1n, "turnFailed"));
 
     expect(harness.director.replaySnapshot(snapshot)).toBe(true);
@@ -316,7 +360,7 @@ describe("BehaviorDirector", () => {
     harness.director.setSnapshot(makeSnapshot(1n));
 
     expect(harness.director.hasActiveReaction).toBe(false);
-    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnCompleted"));
     expect(harness.director.hasActiveReaction).toBe(true);
     harness.complete(0);
     expect(harness.director.hasActiveReaction).toBe(false);
@@ -325,7 +369,7 @@ describe("BehaviorDirector", () => {
   it("ignores stale lifecycle callbacks after disposal", () => {
     const harness = createHarness();
     harness.director.setSnapshot(makeSnapshot(1n));
-    harness.director.dispatchEvent(makeEvent(1n, 1n, "requestArrived"));
+    harness.director.dispatchEvent(makeEvent(1n, 1n, "turnCompleted"));
 
     harness.director.dispose();
     harness.complete(0);

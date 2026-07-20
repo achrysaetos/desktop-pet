@@ -22,7 +22,6 @@ export const GENERATED_MOTIONS = [
   { id: "bashful", label: "Bashful", path: "motions-v2/Bashful.vrma", role: "oneShot", loop: "once" },
   { id: "thinking", label: "Thinking", path: "motions-v2/Thinking.vrma", role: "oneShot", loop: "once" },
   { id: "excited", label: "Excited", path: "motions-v2/Excited.vrma", role: "oneShot", loop: "once" },
-  { id: "hand_raising", label: "Hand Raising", path: "motions-v2/Hand Raising.vrma", role: "oneShot", loop: "once" },
   { id: "acknowledging", label: "Acknowledging", path: "motions-v2/Acknowledging.vrma", role: "oneShot", loop: "once" },
   { id: "nod", label: "Thoughtful Head Nod", path: "motions-v2/Thoughtful Head Nod.vrma", role: "oneShot", loop: "once" },
   { id: "head_nod_yes", label: "Head Nod Yes", path: "motions-v2/Head Nod Yes.vrma", role: "oneShot", loop: "once" },
@@ -34,11 +33,12 @@ export const GENERATED_MOTIONS = [
   { id: "pouting", label: "Pouting", path: "motions-v2/Pouting.vrma", role: "oneShot", loop: "once" },
   { id: "fist_pump", label: "Fist Pump", path: "motions-v2/Fist Pump.vrma", role: "oneShot", loop: "once" },
   { id: "clapping", label: "Clapping", path: "motions-v2/Clapping.vrma", role: "oneShot", loop: "once" },
-  { id: "victory", label: "Victory", path: "motions-v2/Victory.vrma", role: "oneShot", loop: "once" },
   { id: "arms_dance", label: "Arms Hip Hop Dance", path: "motions/arms_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
-  { id: "snake_dance", label: "Snake Hip Hop Dance", path: "motions/snake_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
 ] as const;
 
 export const GENERATED_QUARANTINED_MOTIONS = [
+  { id: "hand_raising", label: "Hand Raising", path: "motions-v2/Hand Raising.vrma", role: "oneShot", loop: "once" },
+  { id: "victory", label: "Victory", path: "motions-v2/Victory.vrma", role: "oneShot", loop: "once" },
+  { id: "snake_dance", label: "Snake Hip Hop Dance", path: "motions/snake_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
   { id: "idle_transition", label: "Idle Transition", path: "motions-v2/Idle Transition.vrma", role: "oneShot", loop: "once" },
 ] as const;

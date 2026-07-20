@@ -27,7 +27,7 @@ export const MOTION_POOLS = {
     { motion: "thinking", weight: 8 },
     { motion: "excited", weight: 1 },
   ],
-  request: [{ motion: "hand_raising", weight: 1 }],
+  request: [],
   completion: [
     { motion: "acknowledging", weight: 8 },
     { motion: "nod", weight: 4 },
@@ -44,7 +44,6 @@ export const MOTION_POOLS = {
   exceptionalSuccess: [
     { motion: "fist_pump", weight: 6 },
     { motion: "clapping", weight: 2 },
-    { motion: "victory", weight: 1 },
   ],
 } as const satisfies Record<string, readonly WeightedMotion[]>;
 

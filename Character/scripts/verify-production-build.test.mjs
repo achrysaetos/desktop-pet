@@ -35,7 +35,7 @@ describe("production bundle verifier", () => {
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
-    expect(result).toEqual({ files: 36, models: 2, motions: 31 });
+    expect(result).toEqual({ files: 33, models: 2, motions: 28 });
   });
 
   it("accepts the stable executable names used by the packaged app", async () => {
@@ -55,7 +55,7 @@ describe("production bundle verifier", () => {
 
     const result = await verifyProductionBuild(fixture.output, fixture.publicRoot);
 
-    expect(result).toEqual({ files: 36, models: 2, motions: 31 });
+    expect(result).toEqual({ files: 33, models: 2, motions: 28 });
   });
 
   it.each([

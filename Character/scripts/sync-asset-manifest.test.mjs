@@ -20,19 +20,24 @@ const productionIds = [
   "standing_idle", "standing_greeting", "quick_formal_bow", "thankful",
   "weight_shift", "neck_stretching", "looking_down", "look_around",
   "shoulder_rubbing", "happy", "looking_behind", "listening_to_music",
-  "texting", "bashful", "thinking", "excited", "hand_raising",
+  "texting", "bashful", "thinking", "excited",
   "acknowledging", "nod", "head_nod_yes", "lengthy_head_nod",
   "relieved_sigh", "head_shake", "shaking_head_no", "reacting", "pouting",
-  "fist_pump", "clapping", "victory", "arms_dance", "snake_dance",
+  "fist_pump", "clapping", "arms_dance",
 ];
 
 describe("asset manifest", () => {
-  it("contains one persistent idle, thirty one production motions, and one quarantine", () => {
+  it("contains one persistent idle, twenty eight production motions, and four quarantines", () => {
     expect(validateManifest(manifest)).toEqual([]);
     expect(manifest.motions.filter(({ availability }) => availability === "production")
       .map(({ id }) => id)).toEqual(productionIds);
     expect(manifest.motions.filter(({ availability }) => availability === "quarantined")
-      .map(({ id }) => id)).toEqual(["idle_transition"]);
+      .map(({ id }) => id)).toEqual([
+        "hand_raising",
+        "victory",
+        "snake_dance",
+        "idle_transition",
+      ]);
     expect(manifest.motions.filter(({ role, availability }) =>
       role === "persistent" && availability === "production"
     ).map(({ id }) => id)).toEqual(["standing_idle"]);
@@ -51,13 +56,19 @@ describe("asset manifest", () => {
       "$(SRCROOT)/Character/public/motions-v2/Standard Idle.vrma",
     );
     expect(artifacts.xcodeOutputs).not.toContain("Idle Transition.vrma");
-    expect(productionAssetPaths(manifest)).toHaveLength(33);
+    expect(artifacts.xcodeInputs).not.toContain("Hand Raising.vrma");
+    expect(artifacts.xcodeOutputs).not.toContain("Hand Raising.vrma");
+    expect(artifacts.xcodeInputs).not.toContain("Victory.vrma");
+    expect(artifacts.xcodeOutputs).not.toContain("Victory.vrma");
+    expect(artifacts.xcodeInputs).not.toContain("snake_hip_hop_dance.vrma");
+    expect(artifacts.xcodeOutputs).not.toContain("snake_hip_hop_dance.vrma");
+    expect(productionAssetPaths(manifest)).toHaveLength(30);
   });
 
   it("structurally validates every production motion", async () => {
     const { validateProductionMotionAssets } = await import("./validate-motion-assets.mjs");
 
-    await expect(validateProductionMotionAssets()).resolves.toBe(31);
+    await expect(validateProductionMotionAssets()).resolves.toBe(28);
   }, 30_000);
 
   it("reports invalid manifest records deterministically", () => {
