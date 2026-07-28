@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const voiceDirectory = path.resolve(scriptDirectory, "..", "Voice");
-const runtimeURL = path.join(voiceDirectory, "voice-runtime.mjs");
-const pageURL = path.join(voiceDirectory, "voice-page.mjs");
-const htmlURL = path.join(voiceDirectory, "voice.html");
 const runtimeExport = "export function createVoiceRuntime";
 const pageImport =
   'import { createVoiceRuntime } from "./voice-runtime.mjs";\n';
@@ -17,16 +26,13 @@ const expectedInventory = [
   "voice.html",
 ];
 
-function replaceExactlyOnce(source, needle, replacement, label) {
-  const pieces = source.split(needle);
-  if (pieces.length !== 2) {
-    throw new Error(`${label} must occur exactly once.`);
+function validatedVoiceResources() {
+  const directoryStat = lstatSync(voiceDirectory);
+  if (directoryStat.isSymbolicLink() || !directoryStat.isDirectory()) {
+    throw new Error("Voice resource directory must be a nonsymlink directory.");
   }
-  return pieces.join(replacement);
-}
-
-function makeInlineModule() {
-  const inventory = readdirSync(voiceDirectory).sort();
+  const resolvedDirectory = realpathSync(voiceDirectory);
+  const inventory = readdirSync(resolvedDirectory).sort();
   if (
     inventory.length !== expectedInventory.length
     || inventory.some((name, index) => name !== expectedInventory[index])
@@ -35,8 +41,85 @@ function makeInlineModule() {
       `Voice resource inventory must be exactly: ${expectedInventory.join(", ")}.`,
     );
   }
-  const runtimeSource = readFileSync(runtimeURL, "utf8");
-  const pageSource = readFileSync(pageURL, "utf8");
+
+  const resources = new Map();
+  for (const name of expectedInventory) {
+    const resourceURL = path.join(resolvedDirectory, name);
+    const resourceStat = lstatSync(resourceURL);
+    if (resourceStat.isSymbolicLink() || !resourceStat.isFile()) {
+      throw new Error(`${name} must be a nonsymlink regular file.`);
+    }
+    const resolvedResource = realpathSync(resourceURL);
+    if (path.dirname(resolvedResource) !== resolvedDirectory) {
+      throw new Error(`${name} must resolve inside the Voice directory.`);
+    }
+    resources.set(name, resourceURL);
+  }
+  return { directory: resolvedDirectory, resources };
+}
+
+function readRegularFileNoFollow(resourceURL, name) {
+  const descriptor = openSync(
+    resourceURL,
+    constants.O_RDONLY | constants.O_NOFOLLOW,
+  );
+  try {
+    if (!fstatSync(descriptor).isFile()) {
+      throw new Error(`${name} must remain a regular file while reading.`);
+    }
+    return readFileSync(descriptor, "utf8");
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function replaceHTMLAtomically(directory, htmlURL, generatedHTML) {
+  const temporaryURL = path.join(
+    directory,
+    `.voice.html.${process.pid}.tmp`,
+  );
+  let descriptor;
+  try {
+    descriptor = openSync(
+      temporaryURL,
+      constants.O_CREAT
+        | constants.O_EXCL
+        | constants.O_WRONLY
+        | constants.O_NOFOLLOW,
+      0o644,
+    );
+    writeFileSync(descriptor, generatedHTML, "utf8");
+    closeSync(descriptor);
+    descriptor = undefined;
+    renameSync(temporaryURL, htmlURL);
+  } catch (error) {
+    if (descriptor !== undefined) {
+      closeSync(descriptor);
+    }
+    try {
+      unlinkSync(temporaryURL);
+    } catch {}
+    throw error;
+  }
+}
+
+function replaceExactlyOnce(source, needle, replacement, label) {
+  const pieces = source.split(needle);
+  if (pieces.length !== 2) {
+    throw new Error(`${label} must occur exactly once.`);
+  }
+  return pieces.join(replacement);
+}
+
+function makeInlineModule(resources) {
+  const runtimeSource = readRegularFileNoFollow(
+    resources.get("voice-runtime.mjs"),
+    "voice-runtime.mjs",
+  );
+  const pageSource = readRegularFileNoFollow(
+    resources.get("voice-page.mjs"),
+    "voice-page.mjs",
+  );
   if (runtimeSource.includes("\r") || pageSource.includes("\r")) {
     throw new Error("Voice module sources must use LF line endings.");
   }
@@ -53,7 +136,7 @@ function makeInlineModule() {
   const pageBody = pageSource.slice(pageImport.length).trim();
   const moduleSource = `${runtimeBody}\n\n${pageBody}\n`;
 
-  if (/^\s*(?:import|export)\s/m.test(moduleSource)) {
+  if (/\b(?:import|export)\b/.test(moduleSource)) {
     throw new Error("The generated inline module must not fetch modules.");
   }
   if (/<\/script/i.test(moduleSource)) {
@@ -62,8 +145,8 @@ function makeInlineModule() {
   return moduleSource;
 }
 
-function makeVoiceHTML() {
-  const moduleSource = makeInlineModule();
+function makeVoiceHTML(resources) {
+  const moduleSource = makeInlineModule(resources);
   const hash = createHash("sha256")
     .update(moduleSource, "utf8")
     .digest("base64");
@@ -84,12 +167,14 @@ function makeVoiceHTML() {
 }
 
 const mode = process.argv[2] ?? "--check";
-const generatedHTML = makeVoiceHTML();
+const validated = validatedVoiceResources();
+const generatedHTML = makeVoiceHTML(validated.resources);
+const htmlURL = validated.resources.get("voice.html");
 
 if (mode === "--write") {
-  writeFileSync(htmlURL, generatedHTML, "utf8");
+  replaceHTMLAtomically(validated.directory, htmlURL, generatedHTML);
 } else if (mode === "--check") {
-  const committedHTML = readFileSync(htmlURL, "utf8");
+  const committedHTML = readRegularFileNoFollow(htmlURL, "voice.html");
   if (committedHTML !== generatedHTML) {
     console.error(
       "VoiceResources/Voice/voice.html is stale. "

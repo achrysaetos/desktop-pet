@@ -591,10 +591,16 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         )
     }
 
-    deinit {
+    isolated deinit {
         localStopTask?.cancel()
         closeTask?.cancel()
         disposeTask?.cancel()
+        permissionGate.disarm()
+        readiness.fail(VoiceMediaHostError.pageUnavailable)
+        localReleaseAttempt?.contentProcessReleased()
+        cancelPendingOperations(with: .pageUnavailable)
+        finishWebViewTeardown()
+        eventHandler = nil
     }
 
     static func makeConfiguration(
@@ -980,7 +986,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         self.webView = nil
     }
 
-    fileprivate func receive(
+    func receive(
         _ message: WKScriptMessage,
         generation callbackGeneration: UInt64
     ) {
@@ -992,7 +998,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
             message.webView === webView,
             message.name == Self.handlerName,
             message.frameInfo.isMainFrame,
-            message.world.name == WKContentWorld.page.name,
+            message.world === WKContentWorld.page,
             message.frameInfo.request.url?.standardizedFileURL == documentURL
         else { return }
         switch VoiceBridgeMessageDecoder.decode(

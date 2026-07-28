@@ -253,6 +253,117 @@ final class VoiceWebViewHostTests: XCTestCase {
         )
     }
 
+    func testHostMediaCaptureDelegateEnforcesOneShotAndWebViewProvenance() async throws {
+        let bundleFixture = try VoiceBundleFixture(copyProductionResources: true)
+        defer { bundleFixture.remove() }
+        let fixture = try makeHost(bundleFixture: bundleFixture)
+        defer { fixture.host.dispose() }
+        let probe = try await captureWebKitProbe(at: fixture.host.documentURL)
+        fixture.operations.results = [.success(true), .pending]
+        fixture.host.webView(
+            try XCTUnwrap(fixture.host.webView),
+            didFinish: fixture.host.currentNavigation
+        )
+        let offer = Task { try? await fixture.host.requestOffer() }
+        await waitUntil { fixture.operations.calls.count == 2 }
+
+        var firstDecision: WKPermissionDecision?
+        fixture.host.webView(
+            try XCTUnwrap(fixture.host.webView),
+            requestMediaCapturePermissionFor: probe.message.frameInfo.securityOrigin,
+            initiatedByFrame: probe.message.frameInfo,
+            type: .microphone
+        ) {
+            firstDecision = $0
+        }
+        var repeatedDecision: WKPermissionDecision?
+        fixture.host.webView(
+            try XCTUnwrap(fixture.host.webView),
+            requestMediaCapturePermissionFor: probe.message.frameInfo.securityOrigin,
+            initiatedByFrame: probe.message.frameInfo,
+            type: .microphone
+        ) {
+            repeatedDecision = $0
+        }
+
+        XCTAssertEqual(firstDecision, .grant)
+        XCTAssertEqual(repeatedDecision, .deny)
+        fixture.operations.resolvePendingCalls(
+            with: .success(["sdp": "v=0\r\no=offer"])
+        )
+        _ = await offer.value
+
+        let foreignFixture = try makeHost(bundleFixture: bundleFixture)
+        defer { foreignFixture.host.dispose() }
+        foreignFixture.operations.results = [.success(true), .pending]
+        foreignFixture.host.webView(
+            try XCTUnwrap(foreignFixture.host.webView),
+            didFinish: foreignFixture.host.currentNavigation
+        )
+        let foreignOffer = Task { try? await foreignFixture.host.requestOffer() }
+        await waitUntil { foreignFixture.operations.calls.count == 2 }
+        var foreignDecision: WKPermissionDecision?
+        foreignFixture.host.webView(
+            probe.webView,
+            requestMediaCapturePermissionFor: probe.message.frameInfo.securityOrigin,
+            initiatedByFrame: probe.message.frameInfo,
+            type: .microphone
+        ) {
+            foreignDecision = $0
+        }
+        var validAfterForeignDecision: WKPermissionDecision?
+        foreignFixture.host.webView(
+            try XCTUnwrap(foreignFixture.host.webView),
+            requestMediaCapturePermissionFor: probe.message.frameInfo.securityOrigin,
+            initiatedByFrame: probe.message.frameInfo,
+            type: .microphone
+        ) {
+            validAfterForeignDecision = $0
+        }
+
+        XCTAssertEqual(foreignDecision, .deny)
+        XCTAssertEqual(validAfterForeignDecision, .deny)
+        foreignFixture.operations.resolvePendingCalls(
+            with: .success(["sdp": "v=0\r\no=offer"])
+        )
+        _ = await foreignOffer.value
+
+        let cameraFixture = try makeHost(bundleFixture: bundleFixture)
+        defer { cameraFixture.host.dispose() }
+        cameraFixture.operations.results = [.success(true), .pending]
+        cameraFixture.host.webView(
+            try XCTUnwrap(cameraFixture.host.webView),
+            didFinish: cameraFixture.host.currentNavigation
+        )
+        let cameraOffer = Task { try? await cameraFixture.host.requestOffer() }
+        await waitUntil { cameraFixture.operations.calls.count == 2 }
+        var cameraDecision: WKPermissionDecision?
+        cameraFixture.host.webView(
+            try XCTUnwrap(cameraFixture.host.webView),
+            requestMediaCapturePermissionFor: probe.message.frameInfo.securityOrigin,
+            initiatedByFrame: probe.message.frameInfo,
+            type: .camera
+        ) {
+            cameraDecision = $0
+        }
+        var validAfterCameraDecision: WKPermissionDecision?
+        cameraFixture.host.webView(
+            try XCTUnwrap(cameraFixture.host.webView),
+            requestMediaCapturePermissionFor: probe.message.frameInfo.securityOrigin,
+            initiatedByFrame: probe.message.frameInfo,
+            type: .microphone
+        ) {
+            validAfterCameraDecision = $0
+        }
+
+        XCTAssertEqual(cameraDecision, .deny)
+        XCTAssertEqual(validAfterCameraDecision, .deny)
+        cameraFixture.operations.resolvePendingCalls(
+            with: .success(["sdp": "v=0\r\no=offer"])
+        )
+        _ = await cameraOffer.value
+    }
+
     func testBridgeDecoderAcceptsOnlyCanonicalGenerationAndDeclaredEvents() {
         XCTAssertEqual(
             VoiceBridgeMessageDecoder.decode(
@@ -401,6 +512,320 @@ final class VoiceWebViewHostTests: XCTestCase {
             ).invocation.arguments["muted"] as? Bool,
             true
         )
+    }
+
+    func testHostReceiveDirectlyRejectsWrongMessageProvenance() async throws {
+        let fixture = try makeHost()
+        defer { fixture.remove() }
+        let webView = try XCTUnwrap(fixture.host.webView)
+        await waitUntilLoaded(webView, at: fixture.host.documentURL)
+        let controller = webView.configuration.userContentController
+        controller.removeScriptMessageHandler(
+            forName: VoiceWebViewHost.handlerName,
+            contentWorld: .page
+        )
+
+        let exactMessage = try await captureMessage(
+            on: webView,
+            controller: controller,
+            name: VoiceWebViewHost.handlerName,
+            contentWorld: .page
+        )
+        fixture.host.receive(exactMessage, generation: 5)
+        XCTAssertEqual(
+            fixture.receivedEvents,
+            [.captureStarted(generation: 5)]
+        )
+
+        fixture.host.receive(exactMessage, generation: 6)
+        XCTAssertEqual(fixture.receivedEvents.count, 1)
+
+        let wrongNameMessage = try await captureMessage(
+            on: webView,
+            controller: controller,
+            name: "unexpectedVoiceHandler",
+            contentWorld: .page
+        )
+        fixture.host.receive(wrongNameMessage, generation: 5)
+        XCTAssertEqual(fixture.receivedEvents.count, 1)
+
+        let wrongWorldMessage = try await captureMessage(
+            on: webView,
+            controller: controller,
+            name: VoiceWebViewHost.handlerName,
+            contentWorld: .defaultClient
+        )
+        fixture.host.receive(wrongWorldMessage, generation: 5)
+        XCTAssertEqual(fixture.receivedEvents.count, 1)
+
+        let foreignProbe = try await captureWebKitProbe(
+            at: fixture.host.documentURL
+        )
+        fixture.host.receive(foreignProbe.message, generation: 5)
+        XCTAssertEqual(fixture.receivedEvents.count, 1)
+
+        let foreignPage = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voice-foreign-\(UUID().uuidString)")
+            .appendingPathExtension("html")
+        try "<html></html>".write(
+            to: foreignPage,
+            atomically: true,
+            encoding: .utf8
+        )
+        defer { try? FileManager.default.removeItem(at: foreignPage) }
+        let foreignLoad = VoiceAnyLoadDelegate()
+        webView.navigationDelegate = foreignLoad
+        webView.loadFileURL(
+            foreignPage,
+            allowingReadAccessTo: foreignPage.deletingLastPathComponent()
+        )
+        await fulfillment(of: [foreignLoad.finished], timeout: 5)
+        let wrongURLMessage = try await captureMessage(
+            on: webView,
+            controller: controller,
+            name: VoiceWebViewHost.handlerName,
+            contentWorld: .page
+        )
+        fixture.host.receive(wrongURLMessage, generation: 5)
+        XCTAssertEqual(fixture.receivedEvents.count, 1)
+    }
+
+    func testNavigationDelegatesDirectlyEnforceInitialDocumentPolicies() async throws {
+        let exactFixture = try VoiceBundleFixture(copyProductionResources: true)
+        defer { exactFixture.remove() }
+        let exactURL = exactFixture.voiceDirectory
+            .appendingPathComponent("voice.html")
+        let exactProbe = try await captureWebKitProbe(at: exactURL)
+        let foreignURL = exactFixture.root.appendingPathComponent("foreign.html")
+        try "<html></html>".write(
+            to: foreignURL,
+            atomically: true,
+            encoding: .utf8
+        )
+        let foreignProbe = try await captureWebKitProbe(at: foreignURL)
+
+        let exactHost = try makeHost(bundleFixture: exactFixture)
+        defer { exactHost.host.dispose() }
+        var firstActionPolicy: WKNavigationActionPolicy?
+        exactHost.host.webView(
+            try XCTUnwrap(exactHost.host.webView),
+            decidePolicyFor: exactProbe.action
+        ) {
+            firstActionPolicy = $0
+        }
+        var repeatedActionPolicy: WKNavigationActionPolicy?
+        exactHost.host.webView(
+            try XCTUnwrap(exactHost.host.webView),
+            decidePolicyFor: exactProbe.action
+        ) {
+            repeatedActionPolicy = $0
+        }
+        XCTAssertEqual(firstActionPolicy, .allow)
+        XCTAssertEqual(repeatedActionPolicy, .cancel)
+
+        let wrongActionHost = try makeHost(bundleFixture: exactFixture)
+        defer { wrongActionHost.host.dispose() }
+        var wrongActionPolicy: WKNavigationActionPolicy?
+        wrongActionHost.host.webView(
+            try XCTUnwrap(wrongActionHost.host.webView),
+            decidePolicyFor: foreignProbe.action
+        ) {
+            wrongActionPolicy = $0
+        }
+        XCTAssertEqual(wrongActionPolicy, .cancel)
+
+        let wrongWebViewHost = try makeHost(bundleFixture: exactFixture)
+        defer { wrongWebViewHost.host.dispose() }
+        var wrongWebViewActionPolicy: WKNavigationActionPolicy?
+        wrongWebViewHost.host.webView(
+            foreignProbe.webView,
+            decidePolicyFor: exactProbe.action
+        ) {
+            wrongWebViewActionPolicy = $0
+        }
+        XCTAssertEqual(wrongWebViewActionPolicy, .cancel)
+
+        let exactResponseHost = try makeHost(bundleFixture: exactFixture)
+        defer { exactResponseHost.host.dispose() }
+        var exactResponsePolicy: WKNavigationResponsePolicy?
+        exactResponseHost.host.webView(
+            try XCTUnwrap(exactResponseHost.host.webView),
+            decidePolicyFor: exactProbe.response
+        ) {
+            exactResponsePolicy = $0
+        }
+        XCTAssertEqual(exactResponsePolicy, .allow)
+
+        let wrongResponseHost = try makeHost(bundleFixture: exactFixture)
+        defer { wrongResponseHost.host.dispose() }
+        var wrongResponsePolicy: WKNavigationResponsePolicy?
+        wrongResponseHost.host.webView(
+            try XCTUnwrap(wrongResponseHost.host.webView),
+            decidePolicyFor: foreignProbe.response
+        ) {
+            wrongResponsePolicy = $0
+        }
+        XCTAssertEqual(wrongResponsePolicy, .cancel)
+
+        let wrongResponseWebViewHost = try makeHost(bundleFixture: exactFixture)
+        defer { wrongResponseWebViewHost.host.dispose() }
+        var wrongResponseWebViewPolicy: WKNavigationResponsePolicy?
+        wrongResponseWebViewHost.host.webView(
+            foreignProbe.webView,
+            decidePolicyFor: exactProbe.response
+        ) {
+            wrongResponseWebViewPolicy = $0
+        }
+        XCTAssertEqual(wrongResponseWebViewPolicy, .cancel)
+    }
+
+    func testUIDialogOpenPanelAndAuthenticationDelegatesFailClosedDirectly() async throws {
+        let fixture = try makeHost()
+        defer { fixture.remove() }
+        let probe = try await captureWebKitProbe(at: fixture.host.documentURL)
+        let webView = try XCTUnwrap(fixture.host.webView)
+
+        XCTAssertNil(
+            fixture.host.webView(
+                webView,
+                createWebViewWith: WKWebViewConfiguration(),
+                for: probe.action,
+                windowFeatures: WKWindowFeatures()
+            )
+        )
+
+        var openPanelURLs: [URL]?
+        fixture.host.webView(
+            webView,
+            runOpenPanelWith: WKOpenPanelParameters(),
+            initiatedByFrame: probe.message.frameInfo
+        ) {
+            openPanelURLs = $0
+        }
+        XCTAssertNil(openPanelURLs)
+
+        var alertCompleted = false
+        fixture.host.webView(
+            webView,
+            runJavaScriptAlertPanelWithMessage: "unexpected",
+            initiatedByFrame: probe.message.frameInfo
+        ) {
+            alertCompleted = true
+        }
+        XCTAssertTrue(alertCompleted)
+
+        var confirmResult: Bool?
+        fixture.host.webView(
+            webView,
+            runJavaScriptConfirmPanelWithMessage: "unexpected",
+            initiatedByFrame: probe.message.frameInfo
+        ) {
+            confirmResult = $0
+        }
+        XCTAssertEqual(confirmResult, false)
+
+        var promptCompleted = false
+        var promptResult: String? = "not-completed"
+        fixture.host.webView(
+            webView,
+            runJavaScriptTextInputPanelWithPrompt: "unexpected",
+            defaultText: "unsafe",
+            initiatedByFrame: probe.message.frameInfo
+        ) {
+            promptCompleted = true
+            promptResult = $0
+        }
+        XCTAssertTrue(promptCompleted)
+        XCTAssertNil(promptResult)
+
+        let challenge = makeAuthenticationChallenge()
+        var disposition: URLSession.AuthChallengeDisposition?
+        var credential: URLCredential?
+        fixture.host.webView(webView, didReceive: challenge) {
+            disposition = $0
+            credential = $1
+        }
+        XCTAssertEqual(disposition, .cancelAuthenticationChallenge)
+        XCTAssertNil(credential)
+    }
+
+    func testDownloadDelegatesCancelConversionsAndFailClosedDirectly() async throws {
+        let fixture = try makeHost()
+        defer { fixture.remove() }
+        let probe = try await captureWebKitProbe(at: fixture.host.documentURL)
+        let webView = try XCTUnwrap(fixture.host.webView)
+
+        let actionCapture = try await captureDownload(conversion: .action)
+        let actionDownload = actionCapture.download
+        fixture.host.webView(
+            webView,
+            navigationAction: probe.action,
+            didBecome: actionDownload
+        )
+        XCTAssertTrue(actionDownload.delegate === fixture.host)
+        fixture.host.download(
+            actionDownload,
+            didFailWithError: VoiceProbeError.failed,
+            resumeData: nil
+        )
+        XCTAssertNil(actionDownload.delegate)
+
+        let responseCapture = try await captureDownload(conversion: .response)
+        let responseDownload = responseCapture.download
+        fixture.host.webView(
+            webView,
+            navigationResponse: probe.response,
+            didBecome: responseDownload
+        )
+        XCTAssertTrue(responseDownload.delegate === fixture.host)
+
+        var destinationCompleted = false
+        var destination: URL? = fixture.host.documentURL
+        fixture.host.download(
+            responseDownload,
+            decideDestinationUsing: probe.response.response,
+            suggestedFilename: "unexpected"
+        ) {
+            destinationCompleted = true
+            destination = $0
+        }
+        XCTAssertTrue(destinationCompleted)
+        XCTAssertNil(destination)
+        XCTAssertNil(responseDownload.delegate)
+
+        var redirectPolicy: WKDownload.RedirectPolicy?
+        fixture.host.download(
+            responseDownload,
+            willPerformHTTPRedirection: HTTPURLResponse(
+                url: fixture.host.documentURL,
+                statusCode: 302,
+                httpVersion: nil,
+                headerFields: ["Location": "https://invalid.example"]
+            )!,
+            newRequest: URLRequest(url: fixture.host.documentURL)
+        ) {
+            redirectPolicy = $0
+        }
+        XCTAssertEqual(redirectPolicy, .cancel)
+
+        var challengeDisposition: URLSession.AuthChallengeDisposition?
+        var challengeCredential: URLCredential?
+        fixture.host.download(
+            responseDownload,
+            didReceive: makeAuthenticationChallenge()
+        ) {
+            challengeDisposition = $0
+            challengeCredential = $1
+        }
+        XCTAssertEqual(
+            challengeDisposition,
+            .cancelAuthenticationChallenge
+        )
+        XCTAssertNil(challengeCredential)
+
+        responseDownload.delegate = fixture.host
+        fixture.host.downloadDidFinish(responseDownload)
+        XCTAssertNil(responseDownload.delegate)
     }
 
     func testOfferAnswerAndMuteUseStructuredCommandsAndEnforceSDPLimits() async throws {
@@ -794,6 +1219,49 @@ final class VoiceWebViewHostTests: XCTestCase {
         bundleFixture.remove()
     }
 
+    func testDeinitFailClosesActiveHostWithoutExplicitDispose() async throws {
+        let bundleFixture = try VoiceBundleFixture(copyProductionResources: true)
+        let mount = VoiceMountSpy()
+        let operations = VoiceOperationsFake()
+        operations.results = [
+            .success(true),
+            .success(["sdp": "v=0\r\no=active-offer"])
+        ]
+        operations.captureState = .active
+        var host: VoiceWebViewHost? = try XCTUnwrap(
+            VoiceWebViewHost(
+                generation: 5,
+                bundle: bundleFixture.bundle,
+                mount: mount,
+                eventHandler: { _ in },
+                operationsFactory: { _ in operations },
+                sleep: { _ in }
+            )
+        )
+        host?.webView(
+            try XCTUnwrap(host?.webView),
+            didFinish: host?.currentNavigation
+        )
+        let offer = try await host?.requestOffer()
+        XCTAssertEqual(offer, "v=0\r\no=active-offer")
+        let weakHost = VoiceWeakHostBox(host)
+        let weakWebView = VoiceWeakWebViewBox(host?.webView)
+
+        host = nil
+        for _ in 0..<100 where weakHost.value != nil || weakWebView.value != nil {
+            await Task.yield()
+        }
+
+        XCTAssertNil(weakHost.value)
+        XCTAssertTrue(mount.mountedViews.isEmpty)
+        XCTAssertEqual(mount.unmountedViews.count, 1)
+        XCTAssertNil(
+            weakWebView.value,
+            "Unmounting and releasing the disposable WebView permits WebKit to stop capture."
+        )
+        bundleFixture.remove()
+    }
+
     func testBuiltVoicePagePublishesAdapterAndEnforcesDisplayGuard() async throws {
         let documentURL = try XCTUnwrap(VoiceWebViewHost.resourceURL(in: .main))
         let controller = WKUserContentController()
@@ -863,9 +1331,11 @@ final class VoiceWebViewHostTests: XCTestCase {
     }
 
     private func makeHost(
-        sleeper: VoiceManualSleeper? = nil
+        sleeper: VoiceManualSleeper? = nil,
+        bundleFixture: VoiceBundleFixture? = nil
     ) throws -> VoiceHostFixture {
-        let bundleFixture = try VoiceBundleFixture(copyProductionResources: true)
+        let bundleFixture = try bundleFixture
+            ?? VoiceBundleFixture(copyProductionResources: true)
         let mount = VoiceMountSpy()
         let operations = VoiceOperationsFake()
         var receivedEvents: [VoiceMediaEvent] = []
@@ -891,6 +1361,151 @@ final class VoiceWebViewHostTests: XCTestCase {
             mount: mount,
             operations: operations,
             events: { receivedEvents }
+        )
+    }
+
+    private func captureWebKitProbe(
+        at documentURL: URL
+    ) async throws -> VoiceWebKitProbeFixture {
+        let controller = WKUserContentController()
+        let probe = VoiceWebKitProbe()
+        controller.add(
+            probe,
+            contentWorld: .page,
+            name: VoiceWebViewHost.handlerName
+        )
+        controller.addUserScript(
+            WKUserScript(
+                source: """
+                webkit.messageHandlers.\(VoiceWebViewHost.handlerName)
+                  .postMessage({ generation: "5", type: "captureStarted" });
+                """,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true,
+                in: .page
+            )
+        )
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController = controller
+        let webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+            configuration: configuration
+        )
+        webView.navigationDelegate = probe
+        webView.loadFileURL(
+            documentURL,
+            allowingReadAccessTo: documentURL.deletingLastPathComponent()
+        )
+        await fulfillment(
+            of: [
+                probe.actionCaptured,
+                probe.responseCaptured,
+                probe.messageCaptured,
+                probe.finished
+            ],
+            timeout: 5
+        )
+        return VoiceWebKitProbeFixture(
+            webView: webView,
+            action: try XCTUnwrap(probe.action),
+            response: try XCTUnwrap(probe.response),
+            message: try XCTUnwrap(probe.message)
+        )
+    }
+
+    private func captureMessage(
+        on webView: WKWebView,
+        controller: WKUserContentController,
+        name: String,
+        contentWorld: WKContentWorld
+    ) async throws -> WKScriptMessage {
+        let capture = VoiceMessageCapture()
+        controller.add(capture, contentWorld: contentWorld, name: name)
+        defer {
+            controller.removeScriptMessageHandler(
+                forName: name,
+                contentWorld: contentWorld
+            )
+        }
+        let pending = Task { @MainActor in
+            await capture.nextMessage()
+        }
+        _ = try await webView.callAsyncJavaScript(
+            """
+            webkit.messageHandlers.\(name).postMessage({
+              generation: "5",
+              type: "captureStarted"
+            });
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: contentWorld
+        )
+        return await pending.value
+    }
+
+    private func captureDownload(
+        conversion: VoiceDownloadConversion
+    ) async throws -> VoiceDownloadProbeFixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "voice-download-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(
+            at: root,
+            withIntermediateDirectories: false
+        )
+        let downloadURL = root.appendingPathComponent("probe.txt")
+        try "download-probe".write(
+            to: downloadURL,
+            atomically: true,
+            encoding: .utf8
+        )
+        let probe = VoiceDownloadCaptureProbe(conversion: conversion)
+        let webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+            configuration: WKWebViewConfiguration()
+        )
+        webView.navigationDelegate = probe
+        webView.loadFileURL(downloadURL, allowingReadAccessTo: root)
+        await fulfillment(of: [probe.downloadCaptured], timeout: 5)
+        return VoiceDownloadProbeFixture(
+            webView: webView,
+            probe: probe,
+            download: try XCTUnwrap(probe.download),
+            root: root
+        )
+    }
+
+    private func waitUntilLoaded(_ webView: WKWebView, at url: URL) async {
+        for _ in 0..<500 {
+            if
+                !webView.isLoading,
+                webView.url?.standardizedFileURL == url.standardizedFileURL
+            {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("WebView did not finish the expected local document load")
+    }
+
+    private func makeAuthenticationChallenge() -> URLAuthenticationChallenge {
+        URLAuthenticationChallenge(
+            protectionSpace: URLProtectionSpace(
+                host: "invalid.example",
+                port: 443,
+                protocol: "https",
+                realm: nil,
+                authenticationMethod: NSURLAuthenticationMethodDefault
+            ),
+            proposedCredential: nil,
+            previousFailureCount: 0,
+            failureResponse: nil,
+            error: nil,
+            sender: VoiceAuthenticationChallengeSender()
         )
     }
 
@@ -959,14 +1574,15 @@ final class VoiceWebViewHostTests: XCTestCase {
 @MainActor
 private final class VoiceMountSpy: VoiceMediaViewMounting {
     private(set) var mountedViews: [NSView] = []
-    private(set) var unmountedViews: [NSView] = []
+    private(set) var unmountedViews: [ObjectIdentifier] = []
 
     func mountVoiceMediaView(_ view: NSView) {
         mountedViews.append(view)
     }
 
     func unmountVoiceMediaView(_ view: NSView) {
-        unmountedViews.append(view)
+        mountedViews.removeAll { $0 === view }
+        unmountedViews.append(ObjectIdentifier(view))
     }
 }
 
@@ -1125,6 +1741,211 @@ private final class VoiceAnyLoadDelegate: NSObject, WKNavigationDelegate {
 }
 
 @MainActor
+private final class VoiceWebKitProbe: NSObject, WKNavigationDelegate,
+    WKScriptMessageHandler
+{
+    let actionCaptured = XCTestExpectation(description: "navigation action captured")
+    let responseCaptured = XCTestExpectation(description: "navigation response captured")
+    let messageCaptured = XCTestExpectation(description: "script message captured")
+    let finished = XCTestExpectation(description: "probe document loaded")
+    private(set) var action: WKNavigationAction?
+    private(set) var response: WKNavigationResponse?
+    private(set) var message: WKScriptMessage?
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (
+            WKNavigationActionPolicy
+        ) -> Void
+    ) {
+        if action == nil {
+            action = navigationAction
+            actionCaptured.fulfill()
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (
+            WKNavigationResponsePolicy
+        ) -> Void
+    ) {
+        if response == nil {
+            response = navigationResponse
+            responseCaptured.fulfill()
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFinish navigation: WKNavigation!
+    ) {
+        finished.fulfill()
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard self.message == nil else { return }
+        self.message = message
+        messageCaptured.fulfill()
+    }
+}
+
+@MainActor
+private struct VoiceWebKitProbeFixture {
+    let webView: WKWebView
+    let action: WKNavigationAction
+    let response: WKNavigationResponse
+    let message: WKScriptMessage
+}
+
+@MainActor
+private final class VoiceMessageCapture: NSObject, WKScriptMessageHandler {
+    private var pendingMessage: WKScriptMessage?
+    private var continuation: CheckedContinuation<WKScriptMessage, Never>?
+
+    func nextMessage() async -> WKScriptMessage {
+        if let pendingMessage {
+            self.pendingMessage = nil
+            return pendingMessage
+        }
+        return await withCheckedContinuation {
+            continuation = $0
+        }
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        if let continuation {
+            self.continuation = nil
+            continuation.resume(returning: message)
+        } else {
+            pendingMessage = message
+        }
+    }
+}
+
+private enum VoiceDownloadConversion: Equatable {
+    case action
+    case response
+}
+
+@MainActor
+private final class VoiceDownloadCaptureProbe: NSObject, WKNavigationDelegate {
+    let downloadCaptured = XCTestExpectation(description: "download captured")
+    private let conversion: VoiceDownloadConversion
+    private(set) var download: WKDownload?
+
+    init(conversion: VoiceDownloadConversion) {
+        self.conversion = conversion
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (
+            WKNavigationActionPolicy
+        ) -> Void
+    ) {
+        decisionHandler(conversion == .action ? .download : .allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (
+            WKNavigationResponsePolicy
+        ) -> Void
+    ) {
+        decisionHandler(conversion == .response ? .download : .allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationAction: WKNavigationAction,
+        didBecome download: WKDownload
+    ) {
+        capture(download)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationResponse: WKNavigationResponse,
+        didBecome download: WKDownload
+    ) {
+        capture(download)
+    }
+
+    private func capture(_ download: WKDownload) {
+        guard self.download == nil else { return }
+        self.download = download
+        downloadCaptured.fulfill()
+    }
+}
+
+@MainActor
+private final class VoiceDownloadProbeFixture {
+    let webView: WKWebView
+    let probe: VoiceDownloadCaptureProbe
+    let download: WKDownload
+    let root: URL
+
+    init(
+        webView: WKWebView,
+        probe: VoiceDownloadCaptureProbe,
+        download: WKDownload,
+        root: URL
+    ) {
+        self.webView = webView
+        self.probe = probe
+        self.download = download
+        self.root = root
+    }
+
+    isolated deinit {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        download.delegate = nil
+        try? FileManager.default.removeItem(at: root)
+    }
+}
+
+private enum VoiceProbeError: Error {
+    case failed
+}
+
+private final class VoiceAuthenticationChallengeSender: NSObject,
+    URLAuthenticationChallengeSender
+{
+    func use(
+        _ credential: URLCredential,
+        for challenge: URLAuthenticationChallenge
+    ) {}
+
+    func continueWithoutCredential(
+        for challenge: URLAuthenticationChallenge
+    ) {}
+
+    func cancel(_ challenge: URLAuthenticationChallenge) {}
+
+    func performDefaultHandling(
+        for challenge: URLAuthenticationChallenge
+    ) {}
+
+    func rejectProtectionSpaceAndContinue(
+        with challenge: URLAuthenticationChallenge
+    ) {}
+}
+
+@MainActor
 private final class VoiceHostFixture {
     let host: VoiceWebViewHost
     let bundleFixture: VoiceBundleFixture
@@ -1215,6 +2036,15 @@ private final class VoiceWeakWebViewBox {
     weak var value: WKWebView?
 
     init(_ value: WKWebView?) {
+        self.value = value
+    }
+}
+
+@MainActor
+private final class VoiceWeakHostBox {
+    weak var value: VoiceWebViewHost?
+
+    init(_ value: VoiceWebViewHost?) {
         self.value = value
     }
 }
