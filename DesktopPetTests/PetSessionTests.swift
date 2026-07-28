@@ -1876,7 +1876,7 @@ final class PetSessionTests: XCTestCase {
     }
 }
 
-private enum FakeCodexServiceError: Error, LocalizedError {
+private enum FakeCodexServiceError: Error, LocalizedError, Sendable {
     case responseFailed
     case resumeFailed
     case startFailed
@@ -1884,6 +1884,8 @@ private enum FakeCodexServiceError: Error, LocalizedError {
     case turnFailed
     case steerFailed
     case interruptFailed
+    case realtimeStartFailed
+    case realtimeStopFailed
 
     var errorDescription: String? {
         switch self {
@@ -1894,6 +1896,8 @@ private enum FakeCodexServiceError: Error, LocalizedError {
         case .turnFailed: "Turn failed."
         case .steerFailed: "Steer failed."
         case .interruptFailed: "Interrupt failed."
+        case .realtimeStartFailed: "Realtime start failed."
+        case .realtimeStopFailed: "Realtime stop failed."
         }
     }
 }
@@ -1960,6 +1964,11 @@ private actor FakeCodexService: CodexServing {
         let result: JSONValue
     }
 
+    struct RealtimeStartRequest: Sendable, Equatable {
+        let threadID: String
+        let offerSDP: String
+    }
+
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private(set) var startRequests: [String] = []
     private(set) var resumeRequests: [ResumeRequest] = []
@@ -1968,6 +1977,8 @@ private actor FakeCodexService: CodexServing {
     private(set) var turnRequests: [TurnRequest] = []
     private(set) var steerRequests: [SteerRequest] = []
     private(set) var interruptRequests: [(threadID: String, turnID: String)] = []
+    private(set) var realtimeStartRequests: [RealtimeStartRequest] = []
+    private(set) var realtimeStopRequests: [String] = []
     private(set) var responses: [Response] = []
     private let firstResponseGate: ResponseGate?
     private let failFirstResponse: Bool
@@ -1992,6 +2003,10 @@ private actor FakeCodexService: CodexServing {
     private let provisionalTurnIDBeforeResponse: String?
     private let initialThreadStatus: ThreadRuntimeStatus
     private let approvalPolicy: String
+    private let startRealtimeGate: ResponseGate?
+    private let stopRealtimeGate: ResponseGate?
+    private let startRealtimeError: FakeCodexServiceError?
+    private let stopRealtimeError: FakeCodexServiceError?
 
     init(
         firstResponseGate: ResponseGate? = nil,
@@ -2016,7 +2031,11 @@ private actor FakeCodexService: CodexServing {
         completesFirstTurnBeforeResponse: Bool = false,
         provisionalTurnIDBeforeResponse: String? = nil,
         initialThreadStatus: ThreadRuntimeStatus = .idle,
-        approvalPolicy: String = "on-request"
+        approvalPolicy: String = "on-request",
+        startRealtimeGate: ResponseGate? = nil,
+        stopRealtimeGate: ResponseGate? = nil,
+        startRealtimeError: FakeCodexServiceError? = nil,
+        stopRealtimeError: FakeCodexServiceError? = nil
     ) {
         self.firstResponseGate = firstResponseGate
         self.failFirstResponse = failFirstResponse
@@ -2042,6 +2061,10 @@ private actor FakeCodexService: CodexServing {
         self.provisionalTurnIDBeforeResponse = provisionalTurnIDBeforeResponse
         self.initialThreadStatus = initialThreadStatus
         self.approvalPolicy = approvalPolicy
+        self.startRealtimeGate = startRealtimeGate
+        self.stopRealtimeGate = stopRealtimeGate
+        self.startRealtimeError = startRealtimeError
+        self.stopRealtimeError = stopRealtimeError
     }
 
     func connect(
@@ -2217,6 +2240,28 @@ private actor FakeCodexService: CodexServing {
         interruptRequests.append((threadId, turnId))
         if failingInterruptRequestNumbers.contains(interruptRequests.count) {
             throw FakeCodexServiceError.interruptFailed
+        }
+    }
+
+    func startRealtime(threadID: String, offerSDP: String) async throws {
+        realtimeStartRequests.append(
+            RealtimeStartRequest(threadID: threadID, offerSDP: offerSDP)
+        )
+        if let startRealtimeGate {
+            await startRealtimeGate.wait()
+        }
+        if let startRealtimeError {
+            throw startRealtimeError
+        }
+    }
+
+    func stopRealtime(threadID: String) async throws {
+        realtimeStopRequests.append(threadID)
+        if let stopRealtimeGate {
+            await stopRealtimeGate.wait()
+        }
+        if let stopRealtimeError {
+            throw stopRealtimeError
         }
     }
 

@@ -961,6 +961,12 @@ private actor ConversationPanelTestService: CodexServing {
         interruptFailures -= 1
         throw ConversationPanelTestError.interruptFailed
     }
+    func startRealtime(threadID: String, offerSDP: String) async throws {
+        throw RealtimeRequestError.unavailable
+    }
+    func stopRealtime(threadID: String) async throws {
+        throw RealtimeRequestError.unavailable
+    }
     func respond(requestId: RPCID, result: JSONValue) async throws {}
 
     func emit(_ event: CodexEvent) async {

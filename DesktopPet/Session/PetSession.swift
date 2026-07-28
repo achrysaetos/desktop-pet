@@ -17,6 +17,8 @@ protocol CodexServing: Sendable {
     ) async throws -> TurnInfo
     func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws
     func interrupt(threadId: String, turnId: String) async throws
+    func startRealtime(threadID: String, offerSDP: String) async throws
+    func stopRealtime(threadID: String) async throws
     func respond(requestId: RPCID, result: JSONValue) async throws
     func disconnect() async
 }
