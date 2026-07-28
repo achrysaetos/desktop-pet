@@ -46,15 +46,17 @@ enum ConversationLiveVoiceSurfaceProjection {
         for inputs: ConversationLiveVoiceInputs
     ) -> ConversationLiveVoiceSurfaceContent {
         let presentation = inputs.presentation
-        let captions = [presentation.userCaption, presentation.assistantCaption]
-            .compactMap { caption in
-                guard let caption else { return nil }
-                return ConversationLiveVoiceCaptionRow(
+        var captions: [ConversationLiveVoiceCaptionRow] = []
+        for caption in [presentation.userCaption, presentation.assistantCaption] {
+            guard let caption else { continue }
+            captions.append(
+                ConversationLiveVoiceCaptionRow(
                     label: caption.role == .user ? "You" : "Desktop Pet",
                     text: caption.text,
                     isTruncated: caption.wasTruncated
                 )
-            }
+            )
+        }
         let failureMessage: String?
         if case let .failed(failure) = presentation.state {
             failureMessage = failure.message

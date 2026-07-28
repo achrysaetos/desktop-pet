@@ -203,7 +203,7 @@ struct ConversationSurfaceView: View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-                    for caption in voiceContent.captions {
+                    ForEach(voiceContent.captions, id: \.label) { caption in
                         captionRow(caption)
                     }
                     if voiceContent.captions.isEmpty
