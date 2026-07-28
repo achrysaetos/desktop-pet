@@ -115,6 +115,8 @@ The menu rebuilds when it is about to open. This applies equally to opening from
 
 `DesktopPetMenuSnapshot` is an immutable value containing only display and enablement facts needed to build the menu. Dynamic options use stable identifiers and display labels. It does not contain callbacks, AppKit objects, or mutable models.
 
+The menu feature stops at one snapshot type, one command enum, and one controller. Private construction helpers may group repeated `NSMenuItem` setup, but no separate builder hierarchy, per-item view models, or section observers are introduced.
+
 `DesktopPetMenuCommand` is a typed enum covering:
 
 - Opening the conversation or attention panel.
@@ -125,6 +127,7 @@ The menu rebuilds when it is about to open. This applies equally to opening from
 - Selecting avatar and scale.
 - Toggling character preferences.
 - Resetting or retrying the character.
+- Copying current non-content diagnostics.
 - Quitting.
 
 Menu items target the menu controller. Each actionable item carries a typed command in a small private Objective-C-compatible wrapper rather than relying on fragile integer tags or parsing item titles. The controller forwards the command without changing application state.
@@ -147,12 +150,17 @@ When one or more requests are pending, that item is replaced with:
 
 The attention action brings the pending-request panel forward. This keeps the primary item truthful and prevents a conversation action from competing with an unresolved modal request.
 
+### Conditional recovery
+
+`Reconnect` appears as a root item directly after the primary action only when the Codex connection is disconnected or failed. It is enabled only when no turn or input submission is active.
+
+Connection recovery is intentionally not placed under Task because it repairs the application service rather than changing task configuration. Keeping it conditional preserves the short normal-state root menu while making recovery prominent when needed.
+
 ### Task submenu
 
 - `Choose Folder…`
 - `Recent Tasks`
 - `New Task`
-- `Reconnect`, only after the connection disconnects or fails
 - separator
 - `Model`
 - `Approval Reviewer`
@@ -165,7 +173,6 @@ Rules:
 - New Task requires an existing thread and `canChangeSelection`.
 - Model selection requires an existing thread and no input submission in flight. It remains editable during an active turn, matching the current UI.
 - Approval Reviewer requires an existing thread, no input submission in flight, and `canOverrideReviewer`.
-- Reconnect is enabled only when no turn or input submission is active and is omitted while the connection is healthy or already connecting.
 - Recent tasks and models are dynamic submenus.
 - An empty dynamic submenu contains one disabled explanatory item.
 - The model and reviewer submenus include `Codex Default`; it is checked when no pending override is selected.
@@ -200,7 +207,7 @@ Click Through remains recoverable from the menu bar even when the character no l
 
 ### Status submenu
 
-Status is read-only and contains disabled native items for the available values:
+Status contains disabled native information rows for the available values:
 
 - Connection state.
 - Codex version.
@@ -211,7 +218,9 @@ Status is read-only and contains disabled native items for the available values:
 - Effective reviewer.
 - Connection warning, discovery warning, and current error as separate rows when present.
 
-The submenu is diagnostic context, not an activity viewer. Response bodies and tool-activity history do not appear here.
+After a separator, `Copy Diagnostics` copies the complete current diagnostic fields to the pasteboard with stable labels. This includes connection, Codex version and home, workspace, effective model, sandbox, approval, reviewer, warnings, and error when available. Values are not display-truncated in the copied form.
+
+The submenu is diagnostic context, not an activity viewer. Pending-request values, response bodies, tool commands, and tool-activity history do not appear in its rows or copied output.
 
 ### Quit
 
@@ -275,6 +284,7 @@ When an attention request arrives, the current request-first behavior remains: t
 
 - Secure input, pending-request values, tool payloads, and the current response body never enter menu status or diagnostic labels. The user-derived strings needed for selection, such as recent-task labels, are handled by the shared formatter.
 - One shared label formatter converts dynamic labels to a single line, removes control characters, and bounds visible length. This applies to task names, paths, model labels, and error text as a general menu-integrity policy.
+- `Copy Diagnostics` is an explicit user action. Its structured formatter preserves complete field values while excluding pending-request, response, and tool content.
 - Stable identifiers, not visible labels, are used to dispatch selections.
 - Native `NSMenu` semantics provide standard keyboard navigation, VoiceOver roles, checkmarks, disabled states, and submenu behavior.
 - No optimistic state is stored in the menu. Failed operations remain unchanged and surface through existing session error state.
@@ -299,12 +309,16 @@ When an attention request arrives, the current request-first behavior remains: t
 - Every character setting and selected value.
 - Requested-but-suppressed Dancing under Reduced Motion.
 - Conditional renderer retry.
-- Read-only Status rows.
+- Disabled Status information rows and `Copy Diagnostics`.
 - Dynamic-label normalization.
+
+Repeated option and toggle cases use table-driven tests so coverage does not become a collection of one-off fixtures tied to incidental implementation details.
 
 ### Command routing
 
 Tests will perform actionable menu items and assert that the exact typed command is emitted. They will also verify that disabled status items emit nothing and that menu construction does not mutate its snapshot.
+
+Diagnostics tests will verify stable field ordering, complete untruncated values, omission of unavailable fields, and exclusion of request, response, and tool content.
 
 ### Attention panel and interaction
 
@@ -377,4 +391,5 @@ Exact deletions remain subject to call-site verification during implementation. 
 - No collapsed-settings state, settings-presentation coordination, or settings mirror model remains.
 - Secure/request content is excluded from menu snapshots and labels.
 - Dynamic menu labels cannot inject line breaks or unbounded content.
+- Reconnect is a conditional root recovery item, and Copy Diagnostics preserves non-content diagnostic details.
 - Relevant unit and integration tests pass, and the macOS smoke flow shows no regression.
