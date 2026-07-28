@@ -1993,6 +1993,63 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testLocalReleaseFailureCannotDowngradeRemoteDeadline() async {
+        enum Ordering: CaseIterable {
+            case localThenDeadline
+            case deadlineThenLocal
+        }
+
+        for ordering in Ordering.allCases {
+            let harness = VoiceCoordinatorHarness()
+            let host = await beginRemoteRequest(harness)
+            harness.remote.resolveStart(.success(()))
+            await eventually {
+                harness.remote.startCompletionCount == 1
+            }
+            await Task.yield()
+            harness.coordinator.end(reason: .user)
+            await eventually {
+                harness.remote.stopRequests == ["thread-1"]
+                    && harness.sleeper.activeDurations.contains(.seconds(2))
+            }
+            harness.remote.resolveStop(.success(()))
+
+            switch ordering {
+            case .localThenDeadline:
+                host.resolveLocalStop(.failure(.captureDidNotRelease))
+                await eventually { host.disposeEffectiveCount == 1 }
+                XCTAssertEqual(harness.coordinator.state, .stopping)
+                harness.sleeper.fireFirst(duration: .seconds(2))
+
+            case .deadlineThenLocal:
+                var remoteTeardownFinished = false
+                Task { @MainActor in
+                    await harness.coordinator.waitForRemoteTeardown()
+                    remoteTeardownFinished = true
+                }
+                harness.sleeper.fireFirst(duration: .seconds(2))
+                await eventually { remoteTeardownFinished }
+                XCTAssertEqual(harness.coordinator.state, .stopping)
+                host.resolveLocalStop(.failure(.captureDidNotRelease))
+            }
+
+            await eventually {
+                guard case let .failed(failure) = harness.coordinator.state else {
+                    return false
+                }
+                return failure.message.contains("did not release")
+                    && failure.retryGate == .reconnectRequired
+            }
+            XCTAssertFalse(
+                harness.coordinator.start(
+                    context: startContext(),
+                    remote: harness.remote
+                )
+            )
+            XCTAssertEqual(harness.hosts.count, 1)
+        }
+    }
+
     func testConnectionResetSealsOutLateRemoteDiagnostics() async {
         enum LateDiagnostic: CaseIterable {
             case stopFailure

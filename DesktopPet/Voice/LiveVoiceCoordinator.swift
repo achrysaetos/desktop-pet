@@ -1619,7 +1619,13 @@ final class LiveVoiceCoordinator: ObservableObject {
         cancelRemoteDeadlineTask()
 
         if let localTeardownFailure {
-            publish(state: .failed(localTeardownFailure))
+            let failure = VoiceFailure(
+                message: localTeardownFailure.message,
+                retryGate: remoteFailure?.retryGate == .reconnectRequired
+                    ? .reconnectRequired
+                    : localTeardownFailure.retryGate
+            )
+            publish(state: .failed(failure))
         } else if let resetAvailability {
             switch resetAvailability {
             case .available:
