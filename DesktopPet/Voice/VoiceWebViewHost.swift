@@ -88,14 +88,6 @@ typealias VoiceWebViewOperationsFactory = @MainActor (
     WKWebView
 ) -> any VoiceWebViewOperating
 
-private typealias VoiceSetMicrophoneCaptureStateImplementation =
-    @convention(c) (
-        AnyObject,
-        Selector,
-        WKMediaCaptureState,
-        @convention(block) @escaping () -> Void
-    ) -> Void
-
 private final class VoiceJavaScriptCallbackOutcome: @unchecked Sendable {
     private enum Value {
         case success(Any?)
@@ -126,9 +118,6 @@ private final class VoiceJavaScriptCallbackOutcome: @unchecked Sendable {
 @MainActor
 final class VoiceWebViewOperations: VoiceWebViewOperating {
     private weak var webView: WKWebView?
-    private static let setMicrophoneCaptureStateSelector = NSSelectorFromString(
-        "setMicrophoneCaptureState:completionHandler:"
-    )
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -139,30 +128,8 @@ final class VoiceWebViewOperations: VoiceWebViewOperating {
     }
 
     func setMicrophoneCaptureState(_ state: WKMediaCaptureState) async {
-        await withCheckedContinuation { continuation in
-            guard
-                let webView,
-                webView.responds(
-                    to: Self.setMicrophoneCaptureStateSelector
-                )
-            else {
-                continuation.resume()
-                return
-            }
-            let implementation = unsafeBitCast(
-                webView.method(
-                    for: Self.setMicrophoneCaptureStateSelector
-                ),
-                to: VoiceSetMicrophoneCaptureStateImplementation.self
-            )
-            implementation(
-                webView,
-                Self.setMicrophoneCaptureStateSelector,
-                state
-            ) {
-                continuation.resume()
-            }
-        }
+        guard let webView else { return }
+        await webView.setMicrophoneCaptureState(state)
     }
 
     func callAsyncJavaScript(
