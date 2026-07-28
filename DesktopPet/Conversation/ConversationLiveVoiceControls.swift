@@ -68,11 +68,12 @@ enum ConversationLiveVoiceSurfaceProjection {
         } else {
             failureMessage = nil
         }
+        let controls = ConversationLiveVoiceControlPolicy.activeControls(for: inputs)
         return ConversationLiveVoiceSurfaceContent(
             captions: captions,
             failureMessage: failureMessage,
-            controls: ConversationLiveVoiceControlPolicy.activeControls(for: inputs),
-            showsComposerMicrophone: failureMessage == nil
+            controls: controls,
+            showsComposerMicrophone: !controls.contains { $0.action == .retry }
         )
     }
 }

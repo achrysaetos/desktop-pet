@@ -203,7 +203,17 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
 
         let reconnectContent = ConversationLiveVoiceSurfaceProjection.content(for: reconnect)
         XCTAssertTrue(reconnectContent.controls.isEmpty)
-        XCTAssertFalse(reconnectContent.showsComposerMicrophone)
+        XCTAssertTrue(reconnectContent.showsComposerMicrophone)
+        XCTAssertEqual(
+            ConversationLiveVoiceControlPolicy.microphone(for: reconnect),
+            ConversationLiveVoiceControl(
+                action: .start,
+                label: "Start Voice",
+                systemImage: "mic.fill",
+                isEnabled: false,
+                help: "Reconnect to Codex before starting Live Voice again."
+            )
+        )
     }
 
     private func inputs(
