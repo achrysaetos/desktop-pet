@@ -44,10 +44,10 @@ final class VoiceWebViewHostTests: XCTestCase {
 
     func testAppDeclaresMicrophoneUsageDescription() {
         XCTAssertEqual(
-            Bundle.main.object(
+            Bundle(for: VoiceWebViewHost.self).object(
                 forInfoDictionaryKey: "NSMicrophoneUsageDescription"
             ) as? String,
-            "Desktop Pet uses the microphone for live voice conversations."
+            "Desktop Pet uses your microphone only during a Live Voice session you start."
         )
     }
 

@@ -13,7 +13,7 @@ Requirements:
 - macOS 14 or newer
 - Xcode 26 or a compatible Swift 6 toolchain
 - Node.js 20.19 or newer, or Node.js 22.12 or newer
-- Authenticated Codex 0.144.4 at `/opt/homebrew/bin/codex`
+- Authenticated exact stable Codex 0.145.0 at `/opt/homebrew/bin/codex`
 
 Install the lockfile-pinned character build dependencies once:
 
@@ -83,11 +83,21 @@ Only unresolved server requests for the selected task drive actionable health. A
 
 ## Startup and compatibility
 
-Desktop Pet resolves the user's login-shell environment, launches `/opt/homebrew/bin/codex app-server --stdio` with the user home directory as the process cwd, then performs the `initialize`/`initialized` handshake. Folder-specific cwd values are supplied by explicit task requests.
+Desktop Pet resolves the user's login-shell environment and runs a bounded five-second `codex --version` preflight. Live Voice is available only when that preflight reports the exact stable release `codex-cli 0.145.0`. A matching runtime launches one app-server for both ordinary text turns and voice with `--enable realtime_conversation app-server --stdio` and `RUST_LOG=warn`; unsupported, malformed, or unavailable version probes launch the unflagged `app-server --stdio` text fallback. Folder-specific cwd values are supplied by explicit task requests.
 
-There is no separate `codex --version` preflight. The detected version is extracted from the app-server `initialize` response's `userAgent`. The protocol subset is pinned and verified against Codex 0.144.4; another or missing detected version produces a nonfatal warning in the status panel.
+The matching launch sends `initialize` with the experimental capability `experimentalApi: true` and the exact opt-out notification method `thread/realtime/outputAudio/delta`; the unflagged text launch omits both. The `initialize` response's `userAgent` is checked again, and a mismatch or startup failure leaves ordinary text available rather than starting Live Voice.
 
 Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect diagnostics. Unknown notification fields are ignored, unknown future task statuses map to **Unknown**, and malformed known notifications close the connection. Unsupported server request methods receive JSON-RPC `-32601`; malformed known requests receive `-32602`, surface a compatibility error for the selected task, and leave the connection usable.
+
+## Experimental live voice
+
+Desktop Pet uses WebRTC for microphone and remote-audio media, while its one Codex app-server connection continues to carry JSONL control signaling, task events, and ordinary turns. The existing Codex/ChatGPT login creates the call; Desktop Pet never requests, reads, or stores a provider API key. Start is explicit, mute changes the local media track, End stops the session, and wake, reconnect, or failure never automatically restart voice. Delegated ordinary turns and native Codex approvals retain their normal behavior.
+
+Desktop Pet deliberately omits `flushTranscriptTailOnSessionEnd`. Ending during an unfinished utterance can therefore discard that unfinished tail rather than synthesize client text. A configured V2-only voice path or a nonconversational realtime mode can also fail asynchronously. `call_id_not_found` is a known upstream backend/auth failure, not a recoverable pet-owned call identifier.
+
+Desktop Pet keeps Live Voice media, SDP, captions, and realtime identifiers in memory and does not persist or log them itself. This is not an absolute no-disk claim: stock Codex 0.145.0 can independently persist SDP, transcript, and output payloads in its SQLite diagnostic log even with `RUST_LOG=warn`. Strict no-local-persistence requires an audited upstream redaction or disable mechanism; Desktop Pet must not mutate or delete rows from Codex's shared database. The current app target explicitly keeps App Sandbox disabled and does not use an audio-input entitlement. A future sandboxed or Hardened Runtime distribution must add `com.apple.security.device.audio-input`.
+
+The protocol and disclosure are pinned to Codex rust-v0.145.0: [app-server realtime contract](https://github.com/openai/codex/blob/rust-v0.145.0/codex-rs/app-server/README.md#L898-L970), [experimental realtime methods](https://github.com/openai/codex/blob/rust-v0.145.0/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs#L476-L525), [call creation](https://github.com/openai/codex/blob/rust-v0.145.0/codex-rs/codex-api/src/endpoint/realtime_call.rs#L129-L136), [app-server initialization](https://github.com/openai/codex/blob/rust-v0.145.0/codex-rs/app-server/src/lib.rs#L564-L643), [diagnostic log schema](https://github.com/openai/codex/blob/rust-v0.145.0/codex-rs/state/src/log_db.rs#L53-L62), [diagnostic log writes](https://github.com/openai/codex/blob/rust-v0.145.0/codex-rs/state/src/log_db.rs#L203-L248), and the upstream [call_id_not_found issue](https://github.com/openai/codex/issues/35094).
 
 ## Architecture
 
