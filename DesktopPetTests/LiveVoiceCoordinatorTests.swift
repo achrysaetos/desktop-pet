@@ -19,14 +19,24 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertFalse(harness.coordinator.presentation.assistantIsSpeaking)
         XCTAssertFalse(harness.coordinator.presentation.canRetry)
 
-        let speaking = LiveVoicePresentation(
-            state: .speaking(muted: true),
-            userCaption: nil,
-            assistantCaption: nil
-        )
-        XCTAssertTrue(speaking.blocksTyping)
-        XCTAssertTrue(speaking.assistantIsSpeaking)
-        XCTAssertFalse(speaking.canRetry)
+        for (state, assistantIsSpeaking) in [
+            (LiveVoiceState.listening(muted: false), false),
+            (LiveVoiceState.listening(muted: true), false),
+            (LiveVoiceState.speaking(muted: false), true),
+            (LiveVoiceState.speaking(muted: true), true),
+        ] {
+            let active = LiveVoicePresentation(
+                state: state,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+            XCTAssertTrue(active.blocksTyping)
+            XCTAssertEqual(
+                active.assistantIsSpeaking,
+                assistantIsSpeaking
+            )
+            XCTAssertFalse(active.canRetry)
+        }
 
         let retryable = LiveVoicePresentation(
             state: .failed(VoiceFailure(message: "retry", retryGate: .allowed)),
@@ -91,6 +101,10 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually {
             harness.hosts.first?.requestOfferCount == 1
         }
+        XCTAssertEqual(harness.hosts[0].stopLocalMediaCount, 0)
+        XCTAssertEqual(harness.hosts[0].closeTransportCount, 0)
+        XCTAssertEqual(harness.hosts[0].disposeCount, 0)
+        XCTAssertEqual(harness.remote.stopRequests, [])
         harness.hosts[0].resolveOffer(.failure(.javascript(operation: "denied")))
         await eventually {
             harness.hosts[0].stopLocalMediaCount == 1
@@ -497,6 +511,58 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testDuplicateAndLateCaptureCannotLoseOrRecreateOwnedDeadline() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+
+        harness.coordinator.consumeMediaEvent(
+            .captureStarted(generation: host.generation)
+        )
+        XCTAssertEqual(harness.sleeper.activeDurations, [.seconds(20)])
+
+        harness.sleeper.failFirst(
+            duration: .seconds(20),
+            error: VoiceMediaHostError.pageUnavailable
+        )
+        await eventually {
+            harness.sleeper.activeDurations.isEmpty
+        }
+        await eventually {
+            harness.coordinator.consumeMediaEvent(
+                .captureStarted(generation: host.generation)
+            )
+            return harness.sleeper.activeDurations == [.seconds(20)]
+        }
+
+        harness.remote.resolveStart(.success(()))
+        harness.coordinator.consume(
+            .started(threadID: "thread-1", sessionID: nil, version: .v3),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            .sdp(threadID: "thread-1", value: "answer"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually { host.applyAnswerRequests.count == 1 }
+        host.resolveAnswer(.success(()))
+        harness.coordinator.consumeMediaEvent(
+            .peerState(generation: host.generation, state: .connected)
+        )
+        await eventually {
+            harness.coordinator.state == .listening(muted: false)
+                && harness.sleeper.activeDurations.isEmpty
+        }
+
+        harness.coordinator.consumeMediaEvent(
+            .captureStarted(generation: host.generation)
+        )
+        harness.coordinator.consumeMediaEvent(
+            .captureStarted(generation: host.generation)
+        )
+        await Task.yield()
+        XCTAssertEqual(harness.sleeper.activeDurations, [])
+    }
+
     func testOfferAnswerAndPeerFailuresStopLocalMediaWithoutRestart() async {
         enum FailureCase: CaseIterable {
             case offer
@@ -621,6 +687,43 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testLocalStopFailurePreservesReconnectAndCleansUpWithoutUnsentStopRPC() async {
+        let harness = VoiceCoordinatorHarness()
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        let host = harness.hosts[0]
+        await eventually { host.requestOfferCount == 1 }
+
+        harness.coordinator.consumeProtocolError(
+            threadID: "thread-1",
+            message: "configured voice is incompatible"
+        )
+        await eventually { host.stopLocalMediaCount == 1 }
+        XCTAssertEqual(harness.remote.startRequests.count, 0)
+        XCTAssertEqual(harness.remote.stopRequests, [])
+
+        host.resolveOffer(.failure(.staleGeneration))
+        host.resolveLocalStop(.failure(.captureDidNotRelease))
+        await eventually {
+            guard case .failed = harness.coordinator.state else {
+                return false
+            }
+            return true
+        }
+
+        guard case let .failed(failure) = harness.coordinator.state else {
+            return XCTFail("Expected terminal voice failure")
+        }
+        XCTAssertEqual(failure.retryGate, .reconnectRequired)
+        XCTAssertEqual(host.disposeCount, 1)
+        XCTAssertEqual(host.closeTransportCount, 1)
+        XCTAssertEqual(harness.remote.stopRequests, [])
+    }
+
     func testMalformedRealtimeNotificationUsesActiveThreadProvenance() async {
         for threadID in ["thread-1", nil] as [String?] {
             let harness = VoiceCoordinatorHarness()
@@ -684,6 +787,102 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         secondHost.resolveOffer(.failure(.invalidOffer))
         await eventually { secondHost.stopLocalMediaCount == 1 }
         secondHost.resolveLocalStop(.success(()))
+    }
+
+    func testStaleAnswerCompletionCannotClearRetryGenerationAnswerOwner() async {
+        let harness = VoiceCoordinatorHarness()
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        let firstHost = harness.hosts[0]
+        await eventually { firstHost.requestOfferCount == 1 }
+        harness.coordinator.consume(
+            .sdp(threadID: "thread-1", value: "old-answer"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually { firstHost.applyAnswerRequests.count == 1 }
+        harness.coordinator.consumeMediaEvent(
+            .peerState(generation: firstHost.generation, state: .failed)
+        )
+        await eventually { firstHost.stopLocalMediaCount == 1 }
+        firstHost.resolveLocalStop(.success(()))
+        await eventually { harness.coordinator.presentation.canRetry }
+
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        let secondHost = harness.hosts[1]
+        await eventually { secondHost.requestOfferCount == 1 }
+        harness.coordinator.consume(
+            .sdp(threadID: "thread-1", value: "new-answer"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually { secondHost.applyAnswerRequests.count == 1 }
+
+        firstHost.resolveAnswer(.success(()))
+        await eventually {
+            firstHost.answerCompletionCancellationStates == [true]
+        }
+        harness.coordinator.consumeMediaEvent(
+            .peerState(generation: secondHost.generation, state: .failed)
+        )
+        await eventually { secondHost.stopLocalMediaCount == 1 }
+        secondHost.resolveAnswer(.success(()))
+        await eventually {
+            secondHost.answerCompletionCancellationStates.count == 1
+        }
+
+        XCTAssertEqual(
+            secondHost.answerCompletionCancellationStates,
+            [true]
+        )
+        firstHost.resolveOffer(.failure(.staleGeneration))
+        secondHost.resolveOffer(.failure(.staleGeneration))
+        secondHost.resolveLocalStop(.success(()))
+    }
+
+    func testCoordinatorAndHostDeallocateWhileOfferPermissionIsPending() async {
+        let mount = FakeVoiceMediaMount()
+        let remote = FakeLiveVoiceRemote()
+        weak var weakCoordinator: LiveVoiceCoordinator?
+        weak var weakHost: FakeVoiceMediaHost?
+        var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
+            hostFactory: { generation, mount, eventHandler in
+                let host = FakeVoiceMediaHost(
+                    generation: generation,
+                    mount: mount,
+                    eventHandler: eventHandler,
+                    cancelsPendingOfferOnTaskCancellation: true
+                )
+                weakHost = host
+                return host
+            }
+        )
+        coordinator?.installMediaMount(mount)
+        weakCoordinator = coordinator
+
+        XCTAssertTrue(
+            coordinator?.start(
+                context: startContext(),
+                remote: remote
+            ) == true
+        )
+        await eventually { weakHost?.requestOfferCount == 1 }
+
+        coordinator = nil
+
+        await eventually {
+            weakCoordinator == nil && weakHost == nil
+        }
+        XCTAssertEqual(mount.unmountedViews.count, 1)
+        XCTAssertEqual(remote.startRequests.count, 0)
+        XCTAssertEqual(remote.stopRequests, [])
     }
 
     func testStaleOfferCompletionStopsTheOldHostWithoutSendingRPCOrRestarting() async {
@@ -812,9 +1011,11 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
     private let eventHandler: VoiceWebViewHost.EventHandler
     private weak var mount: (any VoiceMediaViewMounting)?
     private let mediaView = NSView()
+    private let cancelsPendingOfferOnTaskCancellation: Bool
 
     private(set) var requestOfferCount = 0
     private(set) var applyAnswerRequests: [String] = []
+    private(set) var answerCompletionCancellationStates: [Bool] = []
     private(set) var muteRequests: [Bool] = []
     private(set) var stopLocalMediaCount = 0
     private(set) var closeTransportCount = 0
@@ -830,24 +1031,35 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
         Result<Void, VoiceMediaHostError>?
     private var localStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
+    private var closeTransportTask: Task<Void, Never>?
 
     init(
         generation: UInt64,
         mount: any VoiceMediaViewMounting,
-        eventHandler: @escaping VoiceWebViewHost.EventHandler
+        eventHandler: @escaping VoiceWebViewHost.EventHandler,
+        cancelsPendingOfferOnTaskCancellation: Bool = false
     ) {
         self.generation = generation
         self.mount = mount
         self.eventHandler = eventHandler
+        self.cancelsPendingOfferOnTaskCancellation =
+            cancelsPendingOfferOnTaskCancellation
         mount.mountVoiceMediaView(mediaView)
     }
 
     func requestOffer() async throws -> String {
         requestOfferCount += 1
         try Task.checkCancellation()
-        return try await withCheckedThrowingContinuation { continuation in
-            offerContinuation = continuation
+        if cancelsPendingOfferOnTaskCancellation {
+            return try await withTaskCancellationHandler {
+                try await waitForOfferResolution()
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.cancelPendingOffer()
+                }
+            }
         }
+        return try await waitForOfferResolution()
     }
 
     func applyAnswer(_ sdp: String) async throws {
@@ -855,6 +1067,7 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
         try await withCheckedThrowingContinuation { continuation in
             answerContinuation = continuation
         }
+        answerCompletionCancellationStates.append(Task.isCancelled)
     }
 
     func setMuted(_ muted: Bool) async throws {
@@ -879,12 +1092,17 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
     }
 
     func closeTransport() -> Task<Void, Never> {
+        if let closeTransportTask { return closeTransportTask }
         closeTransportCount += 1
-        return Task {}
+        let task = Task {}
+        closeTransportTask = task
+        return task
     }
 
     func dispose() {
+        guard disposeCount == 0 else { return }
         disposeCount += 1
+        _ = closeTransport()
         mount?.unmountVoiceMediaView(mediaView)
     }
 
@@ -911,6 +1129,18 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
         }
         localStopContinuation = nil
         continuation.resume(returning: result)
+    }
+
+    private func waitForOfferResolution() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            offerContinuation = continuation
+        }
+    }
+
+    private func cancelPendingOffer() {
+        guard let continuation = offerContinuation else { return }
+        offerContinuation = nil
+        continuation.resume(throwing: CancellationError())
     }
 }
 
@@ -992,6 +1222,14 @@ private final class ManualLiveVoiceSleeper: LiveVoiceSleeping {
         }
         let request = requests.remove(at: index)
         request.continuation.resume()
+    }
+
+    func failFirst(duration: Duration, error: any Error) {
+        guard let index = requests.firstIndex(where: { $0.duration == duration }) else {
+            return XCTFail("No sleeper request for \(duration)")
+        }
+        let request = requests.remove(at: index)
+        request.continuation.resume(throwing: error)
     }
 
     private func cancel(id: UInt64) {

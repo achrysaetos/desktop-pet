@@ -50,6 +50,35 @@ final class LiveVoiceCoordinator: ObservableObject {
         var terminalFailure: VoiceFailure?
     }
 
+    private struct TaskOwner: Equatable {
+        let generation: UInt64
+        let sequence: UInt64
+    }
+
+    private enum AsyncResult<Value> {
+        case success(Value)
+        case failure(any Error)
+    }
+
+    private struct RemoteStartEffect {
+        let threadID: String
+        let offerSDP: String
+        let remote: any LiveVoiceRemoteServing
+    }
+
+    private final class DeinitHostTeardown: @unchecked Sendable {
+        private let host: any VoiceMediaHosting
+
+        init(host: any VoiceMediaHosting) {
+            self.host = host
+        }
+
+        @MainActor
+        func dispose() {
+            host.dispose()
+        }
+    }
+
     private let hostFactory: HostFactory
     private let sleeper: any LiveVoiceSleeping
     private let negotiationTimeout: Duration
@@ -58,13 +87,18 @@ final class LiveVoiceCoordinator: ObservableObject {
     private let speechTail: Duration
 
     private var generation: UInt64 = 0
+    private var nextTaskSequence: UInt64 = 0
     private var host: (any VoiceMediaHosting)?
+    private var deinitHostTeardown: DeinitHostTeardown?
     private weak var mediaMount: (any VoiceMediaViewMounting)?
     private var startup: StartupContext?
     private var remoteTeardown: RemoteTeardownContext?
     private var startupTask: Task<Void, Never>?
+    private var startupTaskOwner: TaskOwner?
     private var answerApplicationTask: Task<Void, Never>?
+    private var answerApplicationOwner: TaskOwner?
     private var negotiationDeadlineTask: Task<Void, Never>?
+    private var negotiationDeadlineOwner: TaskOwner?
     private var localMediaStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
     private var remoteStopTask: Task<Void, Never>?
@@ -88,6 +122,18 @@ final class LiveVoiceCoordinator: ObservableObject {
             userCaption: nil,
             assistantCaption: nil
         )
+    }
+
+    deinit {
+        startupTask?.cancel()
+        answerApplicationTask?.cancel()
+        negotiationDeadlineTask?.cancel()
+        localMediaStopTask?.cancel()
+        remoteStopTask?.cancel()
+        let disposingHost = deinitHostTeardown
+        Task { @MainActor in
+            disposingHost?.dispose()
+        }
     }
 
     static func live(bundle: Bundle = .main) -> LiveVoiceCoordinator {
@@ -171,6 +217,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
 
         host = createdHost
+        deinitHostTeardown = DeinitHostTeardown(host: createdHost)
         startup = StartupContext(
             threadID: threadID,
             generation: acceptedGeneration,
@@ -189,13 +236,25 @@ final class LiveVoiceCoordinator: ObservableObject {
             terminalFailure: nil
         )
 
+        let owner = makeTaskOwner(generation: acceptedGeneration)
+        startupTaskOwner = owner
         startupTask = Task { @MainActor [weak self, weak createdHost] in
-            guard let self, let createdHost else { return }
-            await self.performStartup(
+            let offerResult = await Self.requestOffer(from: createdHost)
+            guard let remoteStart = self?.reduceOfferResult(
+                offerResult,
                 generation: acceptedGeneration,
                 threadID: threadID,
                 host: createdHost,
+                owner: owner,
                 remote: remote
+            ) else { return }
+            let startResult = await Self.startRemote(remoteStart)
+            self?.reduceRemoteStartResult(
+                startResult,
+                generation: acceptedGeneration,
+                threadID: threadID,
+                host: createdHost,
+                owner: owner
             )
         }
         return true
@@ -367,24 +426,43 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
     }
 
-    private func performStartup(
+    private static func requestOffer(
+        from startupHost: (any VoiceMediaHosting)?
+    ) async -> AsyncResult<String> {
+        guard let startupHost else {
+            return .failure(VoiceMediaHostError.resourceUnavailable)
+        }
+        do {
+            return .success(try await startupHost.requestOffer())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func reduceOfferResult(
+        _ result: AsyncResult<String>,
         generation: UInt64,
         threadID: String,
-        host startupHost: any VoiceMediaHosting,
+        host startupHost: (any VoiceMediaHosting)?,
+        owner: TaskOwner,
         remote: any LiveVoiceRemoteServing
-    ) async {
-        let offerSDP: String
-        do {
-            offerSDP = try await startupHost.requestOffer()
-        } catch {
+    ) -> RemoteStartEffect? {
+        guard let startupHost else {
+            clearStartupTask(ifOwnedBy: owner)
+            return nil
+        }
+        switch result {
+        case let .failure(error):
             guard ownsStartup(
                 generation: generation,
                 threadID: threadID,
                 host: startupHost
             ), !Task.isCancelled else {
                 _ = startupHost.stopLocalMedia()
-                return
+                clearStartupTask(ifOwnedBy: owner)
+                return nil
             }
+            clearStartupTask(ifOwnedBy: owner)
             failActiveStartup(
                 message: displayMessage(
                     for: error,
@@ -392,34 +470,62 @@ final class LiveVoiceCoordinator: ObservableObject {
                 ),
                 retryGate: .allowed
             )
-            return
-        }
-
-        guard ownsStartup(
-            generation: generation,
-            threadID: threadID,
-            host: startupHost
-        ), !Task.isCancelled else {
-            _ = startupHost.stopLocalMedia()
-            return
-        }
-
-        remoteTeardown?.startMayHaveBeenSent = true
-        do {
-            try await remote.startRealtime(
-                threadID: threadID,
-                offerSDP: offerSDP
-            )
-        } catch {
+            return nil
+        case let .success(offerSDP):
             guard ownsStartup(
                 generation: generation,
                 threadID: threadID,
                 host: startupHost
             ), !Task.isCancelled else {
-                startupTask = nil
+                _ = startupHost.stopLocalMedia()
+                clearStartupTask(ifOwnedBy: owner)
+                return nil
+            }
+            remoteTeardown?.startMayHaveBeenSent = true
+            return RemoteStartEffect(
+                threadID: threadID,
+                offerSDP: offerSDP,
+                remote: remote
+            )
+        }
+    }
+
+    private static func startRemote(
+        _ effect: RemoteStartEffect
+    ) async -> AsyncResult<Void> {
+        do {
+            try await effect.remote.startRealtime(
+                threadID: effect.threadID,
+                offerSDP: effect.offerSDP
+            )
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func reduceRemoteStartResult(
+        _ result: AsyncResult<Void>,
+        generation: UInt64,
+        threadID: String,
+        host startupHost: (any VoiceMediaHosting)?,
+        owner: TaskOwner
+    ) {
+        guard let startupHost else {
+            clearStartupTask(ifOwnedBy: owner)
+            return
+        }
+        switch result {
+        case let .failure(error):
+            guard ownsStartup(
+                generation: generation,
+                threadID: threadID,
+                host: startupHost
+            ), !Task.isCancelled else {
+                clearStartupTask(ifOwnedBy: owner)
                 return
             }
-            startupTask = nil
+            clearStartupTask(ifOwnedBy: owner)
             failActiveStartup(
                 message: displayMessage(
                     for: error,
@@ -427,23 +533,22 @@ final class LiveVoiceCoordinator: ObservableObject {
                 ),
                 retryGate: .allowed
             )
-            return
+        case .success:
+            if remoteTeardown?.generation == generation {
+                remoteTeardown?.requestAccepted = true
+            }
+            guard ownsStartup(
+                generation: generation,
+                threadID: threadID,
+                host: startupHost
+            ), !Task.isCancelled else {
+                clearStartupTask(ifOwnedBy: owner)
+                return
+            }
+            clearStartupTask(ifOwnedBy: owner)
+            startup?.milestones.requestAccepted = true
+            enterListeningIfReady()
         }
-
-        if remoteTeardown?.generation == generation {
-            remoteTeardown?.requestAccepted = true
-        }
-        guard ownsStartup(
-            generation: generation,
-            threadID: threadID,
-            host: startupHost
-        ), !Task.isCancelled else {
-            startupTask = nil
-            return
-        }
-        startupTask = nil
-        startup?.milestones.requestAccepted = true
-        enterListeningIfReady()
     }
 
     private func enqueueAnswerApplication(
@@ -452,59 +557,116 @@ final class LiveVoiceCoordinator: ObservableObject {
         threadID: String
     ) {
         guard let answerHost = host else { return }
+        let owner = makeTaskOwner(generation: generation)
+        answerApplicationOwner = owner
         answerApplicationTask = Task {
             @MainActor [weak self, weak answerHost] in
-            guard let self, let answerHost else { return }
-            do {
-                try await answerHost.applyAnswer(answerSDP)
-            } catch {
-                guard self.ownsStartup(
-                    generation: generation,
-                    threadID: threadID,
-                    host: answerHost
-                ), !Task.isCancelled else { return }
-                self.answerApplicationTask = nil
-                self.failActiveStartup(
-                    message: self.displayMessage(
-                        for: error,
-                        fallback: "The Live Voice answer could not be applied."
-                    ),
-                    retryGate: .allowed
-                )
-                return
-            }
-            guard self.ownsStartup(
+            let result = await Self.applyAnswer(
+                answerSDP,
+                to: answerHost
+            )
+            self?.reduceAnswerResult(
+                result,
+                generation: generation,
+                threadID: threadID,
+                host: answerHost,
+                owner: owner
+            )
+        }
+    }
+
+    private static func applyAnswer(
+        _ answerSDP: String,
+        to answerHost: (any VoiceMediaHosting)?
+    ) async -> AsyncResult<Void> {
+        guard let answerHost else {
+            return .failure(VoiceMediaHostError.resourceUnavailable)
+        }
+        do {
+            try await answerHost.applyAnswer(answerSDP)
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func reduceAnswerResult(
+        _ result: AsyncResult<Void>,
+        generation: UInt64,
+        threadID: String,
+        host answerHost: (any VoiceMediaHosting)?,
+        owner: TaskOwner
+    ) {
+        guard let answerHost else {
+            clearAnswerApplicationTask(ifOwnedBy: owner)
+            return
+        }
+        switch result {
+        case let .failure(error):
+            guard ownsStartup(
                 generation: generation,
                 threadID: threadID,
                 host: answerHost
             ), !Task.isCancelled else {
-                self.answerApplicationTask = nil
+                clearAnswerApplicationTask(ifOwnedBy: owner)
                 return
             }
-            self.answerApplicationTask = nil
-            self.startup?.milestones.answerApplied = true
-            self.enterListeningIfReady()
+            clearAnswerApplicationTask(ifOwnedBy: owner)
+            failActiveStartup(
+                message: displayMessage(
+                    for: error,
+                    fallback: "The Live Voice answer could not be applied."
+                ),
+                retryGate: .allowed
+            )
+        case .success:
+            guard ownsStartup(
+                generation: generation,
+                threadID: threadID,
+                host: answerHost
+            ), !Task.isCancelled else {
+                clearAnswerApplicationTask(ifOwnedBy: owner)
+                return
+            }
+            clearAnswerApplicationTask(ifOwnedBy: owner)
+            startup?.milestones.answerApplied = true
+            enterListeningIfReady()
         }
     }
 
     private func scheduleNegotiationDeadlineIfNeeded(
         generation deadlineGeneration: UInt64
     ) {
-        guard negotiationDeadlineTask == nil else { return }
+        guard
+            negotiationDeadlineTask == nil,
+            let startup,
+            startup.generation == deadlineGeneration,
+            !startup.milestones.isMediaReady,
+            state == .requestingPermission || state == .connecting
+        else { return }
         let duration = negotiationTimeout
-        negotiationDeadlineTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+        let deadlineSleeper = sleeper
+        let owner = makeTaskOwner(generation: deadlineGeneration)
+        negotiationDeadlineOwner = owner
+        negotiationDeadlineTask = Task {
+            @MainActor [weak self, deadlineSleeper] in
+            let didReachDeadline: Bool
             do {
-                try await self.sleeper.sleep(for: duration)
+                try await deadlineSleeper.sleep(for: duration)
+                didReachDeadline = true
             } catch {
+                didReachDeadline = false
+            }
+            guard let self else { return }
+            guard self.clearNegotiationDeadlineTask(ifOwnedBy: owner) else {
                 return
             }
             guard
+                didReachDeadline,
                 !Task.isCancelled,
                 self.ownsActiveGeneration(deadlineGeneration),
                 self.startup?.milestones.isMediaReady == false
             else { return }
-            self.negotiationDeadlineTask = nil
             self.failActiveStartup(
                 message: "Live Voice negotiation timed out.",
                 retryGate: .allowed
@@ -514,8 +676,7 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     private func enterListeningIfReady() {
         guard startup?.milestones.isMediaReady == true else { return }
-        negotiationDeadlineTask?.cancel()
-        negotiationDeadlineTask = nil
+        cancelNegotiationDeadlineTask()
         publish(state: .listening(muted: false))
     }
 
@@ -530,10 +691,8 @@ final class LiveVoiceCoordinator: ObservableObject {
         )
         generation &+= 1
         startup = nil
-        answerApplicationTask?.cancel()
-        answerApplicationTask = nil
-        negotiationDeadlineTask?.cancel()
-        negotiationDeadlineTask = nil
+        cancelAnswerApplicationTask()
+        cancelNegotiationDeadlineTask()
         publish(state: .stopping)
 
         if remoteTeardown?.generation == failedStartup.generation {
@@ -544,7 +703,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             && remoteTeardown?.startMayHaveBeenSent == true
         if !sentStart {
             remoteTeardown = nil
-            startupTask?.cancel()
+            cancelStartupTask()
         } else {
             enqueueRemoteStopIfNeeded()
         }
@@ -580,6 +739,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         guard host === stoppedHost else { return }
         stoppedHost.dispose()
         host = nil
+        deinitHostTeardown = nil
         localMediaStopTask = nil
         guard !awaitingRemoteTeardown else { return }
 
@@ -594,7 +754,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                             for: error,
                             fallback: "Microphone capture did not release."
                         ),
-                        retryGate: .allowed
+                        retryGate: failure.retryGate
                     )
                 )
             )
@@ -639,6 +799,54 @@ final class LiveVoiceCoordinator: ObservableObject {
                 )
             )
         )
+    }
+
+    private func makeTaskOwner(generation: UInt64) -> TaskOwner {
+        nextTaskSequence &+= 1
+        return TaskOwner(
+            generation: generation,
+            sequence: nextTaskSequence
+        )
+    }
+
+    private func clearStartupTask(ifOwnedBy owner: TaskOwner) {
+        guard startupTaskOwner == owner else { return }
+        startupTask = nil
+        startupTaskOwner = nil
+    }
+
+    private func cancelStartupTask() {
+        startupTask?.cancel()
+        startupTask = nil
+        startupTaskOwner = nil
+    }
+
+    private func clearAnswerApplicationTask(ifOwnedBy owner: TaskOwner) {
+        guard answerApplicationOwner == owner else { return }
+        answerApplicationTask = nil
+        answerApplicationOwner = nil
+    }
+
+    private func cancelAnswerApplicationTask() {
+        answerApplicationTask?.cancel()
+        answerApplicationTask = nil
+        answerApplicationOwner = nil
+    }
+
+    @discardableResult
+    private func clearNegotiationDeadlineTask(
+        ifOwnedBy owner: TaskOwner
+    ) -> Bool {
+        guard negotiationDeadlineOwner == owner else { return false }
+        negotiationDeadlineTask = nil
+        negotiationDeadlineOwner = nil
+        return true
+    }
+
+    private func cancelNegotiationDeadlineTask() {
+        negotiationDeadlineTask?.cancel()
+        negotiationDeadlineTask = nil
+        negotiationDeadlineOwner = nil
     }
 
     private func ownsActiveThread(
