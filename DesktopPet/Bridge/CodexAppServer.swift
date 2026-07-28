@@ -38,7 +38,8 @@ actor CodexAppServer {
     private let requestCompletionObserver: (@Sendable (String) async -> Void)?
     private let writerLifecycleObserver: (@Sendable (CodexWriterLifecycleEvent) -> Void)?
 
-    private var eventDispatcher: OrderedEventDispatcher?
+    private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
+    private var eventHandlerEpoch: UInt64?
     private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
     private var connectionPhase: ConnectionPhase = .idle
@@ -73,22 +74,14 @@ actor CodexAppServer {
         guard connectionPhase == .idle, shutdownTask == nil else {
             throw CodexBridgeError.alreadyConnected
         }
-        guard eventDispatcher?.retire() != false else {
-            throw CodexBridgeError.transportClosed(
-                "The previous disconnect event is still being delivered."
-            )
-        }
-
         let connectionEpoch = nextConnectionEpoch
         nextConnectionEpoch &+= 1
         connectionPhase = .starting(connectionEpoch)
         writerGeneration &+= 1
         writerLifecycleObserver?(.generationAdvanced(writerGeneration))
         realtimeAvailable = false
-        eventDispatcher = OrderedEventDispatcher(
-            connectionEpoch: connectionEpoch,
-            handler: eventHandler
-        )
+        self.eventHandler = eventHandler
+        eventHandlerEpoch = connectionEpoch
         do {
             let startInfo = try await transport.start { [weak self] event in
                 await self?.handle(event, connectionEpoch: connectionEpoch)
@@ -134,7 +127,7 @@ actor CodexAppServer {
                 )
             }
             connectionPhase = .connected(connectionEpoch)
-            publish(.connected(info), connectionEpoch: connectionEpoch)
+            await publish(.connected(info), connectionEpoch: connectionEpoch)
             return info
         } catch {
             if connectionPhase.epoch == connectionEpoch {
@@ -194,7 +187,7 @@ actor CodexAppServer {
             connectionEpoch: connectionEpoch
         )
         let info = try Self.parseThread(result, fallbackCWD: cwd)
-        publish(.threadReady(info), connectionEpoch: connectionEpoch)
+        await publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }
 
@@ -206,7 +199,7 @@ actor CodexAppServer {
             connectionEpoch: connectionEpoch
         )
         let info = try Self.parseThread(result, fallbackCWD: cwd)
-        publish(.threadReady(info), connectionEpoch: connectionEpoch)
+        await publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }
 
@@ -458,15 +451,15 @@ actor CodexAppServer {
         _ event: RPCTransportEvent,
         connectionEpoch: UInt64
     ) async {
-        guard isCallbackEpochActive(connectionEpoch) else { return }
+        guard isTransportCallbackEpochActive(connectionEpoch) else { return }
         switch event {
         case let .line(data):
             do {
                 let message = try RPCMessageCodec.decode(data)
-                guard isCallbackEpochActive(connectionEpoch) else { return }
+                guard isTransportCallbackEpochActive(connectionEpoch) else { return }
                 try await handle(message, connectionEpoch: connectionEpoch)
             } catch {
-                guard isCallbackEpochActive(connectionEpoch) else { return }
+                guard isTransportCallbackEpochActive(connectionEpoch) else { return }
                 scheduleShutdown(
                     message: "Malformed app-server message from Codex \(detectedVersion): \(error.localizedDescription)",
                     publish: true,
@@ -495,7 +488,7 @@ actor CodexAppServer {
         _ message: RPCMessage,
         connectionEpoch: UInt64
     ) async throws {
-        guard isCallbackEpochActive(connectionEpoch) else { return }
+        guard isTransportCallbackEpochActive(connectionEpoch) else { return }
         switch message {
         case let .response(id, result):
             await finishRequest(
@@ -514,11 +507,11 @@ actor CodexAppServer {
         case let .notification(method, params):
             switch try CodexEventMapper.map(method: method, params: params) {
             case let .event(event):
-                publish(event, connectionEpoch: connectionEpoch)
+                await publish(event, connectionEpoch: connectionEpoch)
             case .ignored:
                 break
             case let .realtimeInvalid(threadID, message):
-                publish(
+                await publish(
                     .realtimeProtocolError(threadID: threadID, message: message),
                     connectionEpoch: connectionEpoch
                 )
@@ -539,8 +532,8 @@ actor CodexAppServer {
                     ),
                     connectionEpoch: connectionEpoch
                 )
-                guard isCallbackEpochActive(connectionEpoch) else { return }
-                publish(
+                guard isTransportCallbackEpochActive(connectionEpoch) else { return }
+                await publish(
                     .compatibilityError(
                         threadId: request.threadID,
                         turnId: request.turnID,
@@ -561,8 +554,8 @@ actor CodexAppServer {
                     ),
                     connectionEpoch: connectionEpoch
                 )
-                guard isCallbackEpochActive(connectionEpoch) else { return }
-                publish(
+                guard isTransportCallbackEpochActive(connectionEpoch) else { return }
+                await publish(
                     .compatibilityError(
                         threadId: request.threadID,
                         turnId: request.turnID,
@@ -571,7 +564,7 @@ actor CodexAppServer {
                     connectionEpoch: connectionEpoch
                 )
             } else {
-                publish(
+                await publish(
                     .pendingRequest(request),
                     connectionEpoch: connectionEpoch
                 )
@@ -733,10 +726,14 @@ actor CodexAppServer {
         await transport.stop()
         await state.worker?.value
         if publish {
-            self.publish(
+            await self.publish(
                 .disconnected(message),
                 connectionEpoch: state.connectionEpoch
             )
+        }
+        if eventHandlerEpoch == state.connectionEpoch {
+            eventHandler = nil
+            eventHandlerEpoch = nil
         }
         if connectionPhase == .shuttingDown(state.connectionEpoch) {
             connectionPhase = .idle
@@ -747,9 +744,13 @@ actor CodexAppServer {
     private func publish(
         _ event: CodexEvent,
         connectionEpoch: UInt64
-    ) {
-        guard self.connectionPhase.epoch == connectionEpoch else { return }
-        eventDispatcher?.enqueue(event, connectionEpoch: connectionEpoch)
+    ) async {
+        guard
+            eventHandlerEpoch == connectionEpoch,
+            isCallbackEpochActive(connectionEpoch),
+            let eventHandler
+        else { return }
+        await eventHandler(event)
     }
 
     private func requireConnection() throws -> UInt64 {
@@ -771,12 +772,16 @@ actor CodexAppServer {
     }
 
     private func requireCallbackAdmission(connectionEpoch: UInt64) throws {
-        guard isCallbackEpochActive(connectionEpoch) else {
+        guard isTransportCallbackEpochActive(connectionEpoch) else {
             throw CodexBridgeError.notConnected
         }
     }
 
     private func isCallbackEpochActive(_ connectionEpoch: UInt64) -> Bool {
+        connectionPhase.epoch == connectionEpoch
+    }
+
+    private func isTransportCallbackEpochActive(_ connectionEpoch: UInt64) -> Bool {
         switch connectionPhase {
         case let .starting(activeEpoch), let .connected(activeEpoch):
             activeEpoch == connectionEpoch
@@ -1015,79 +1020,6 @@ private enum RequestCompletion {
         case let .failure(error):
             .failure(error)
         }
-    }
-}
-
-private final class OrderedEventDispatcher: @unchecked Sendable {
-    private let connectionEpoch: UInt64
-    private let handler: @Sendable (CodexEvent) async -> Void
-    private let lock = NSLock()
-    private var queuedEvents: [CodexEvent] = []
-    private var isDraining = false
-    private var isRetired = false
-    private var isDeliveringTerminalEvent = false
-
-    init(
-        connectionEpoch: UInt64,
-        handler: @escaping @Sendable (CodexEvent) async -> Void
-    ) {
-        self.connectionEpoch = connectionEpoch
-        self.handler = handler
-    }
-
-    func enqueue(_ event: CodexEvent, connectionEpoch: UInt64) {
-        lock.lock()
-        guard !isRetired, self.connectionEpoch == connectionEpoch else {
-            lock.unlock()
-            return
-        }
-        queuedEvents.append(event)
-        guard !isDraining else {
-            lock.unlock()
-            return
-        }
-        isDraining = true
-        lock.unlock()
-        Task {
-            await drain()
-        }
-    }
-
-    func retire() -> Bool {
-        lock.lock()
-        isRetired = true
-        queuedEvents.removeAll()
-        let canReplace = !isDeliveringTerminalEvent
-        lock.unlock()
-        return canReplace
-    }
-
-    private func drain() async {
-        while let event = takeNextEvent() {
-            await handler(event)
-            finishDelivery(of: event)
-        }
-    }
-
-    private func takeNextEvent() -> CodexEvent? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isRetired, !queuedEvents.isEmpty else {
-            isDraining = false
-            return nil
-        }
-        let event = queuedEvents.removeFirst()
-        if case .disconnected = event {
-            isDeliveringTerminalEvent = true
-        }
-        return event
-    }
-
-    private func finishDelivery(of event: CodexEvent) {
-        guard case .disconnected = event else { return }
-        lock.lock()
-        isDeliveringTerminalEvent = false
-        lock.unlock()
     }
 }
 

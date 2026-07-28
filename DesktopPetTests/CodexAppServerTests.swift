@@ -911,149 +911,6 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
-    func testReconnectRetiresBlockedOldDispatcherBeforePublishingReplacementEvents() async throws {
-        let transport = TestRPCTransport()
-        var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(transport: transport)
-        let oldHandlerGate = AsyncEventGate()
-        let oldConnected = expectation(description: "old connected")
-        let oldDeltaReturned = expectation(description: "blocked old delta returned")
-        let staleDisconnect = expectation(description: "stale disconnect")
-        staleDisconnect.isInverted = true
-
-        try await completeHandshake(
-            server: server,
-            transport: transport,
-            outgoing: &outgoing,
-            eventHandler: { event in
-                switch event {
-                case .connected:
-                    oldConnected.fulfill()
-                case .agentDelta:
-                    await oldHandlerGate.wait()
-                    oldDeltaReturned.fulfill()
-                case .disconnected:
-                    staleDisconnect.fulfill()
-                default:
-                    break
-                }
-            }
-        )
-        await fulfillment(of: [oldConnected], timeout: 0.2)
-
-        await transport.receive(
-            try RPCWireEncoder.notification(
-                method: "item/agentMessage/delta",
-                params: .object([
-                    "threadId": .string("thread"),
-                    "turnId": .string("turn"),
-                    "itemId": .string("item"),
-                    "delta": .string("blocked"),
-                ])
-            )
-        )
-        await oldHandlerGate.waitUntilEntered()
-        await transport.terminate(exitCode: 7, stderr: "old generation")
-
-        let replacementConnected = expectation(description: "replacement connected")
-        let reconnect = Task {
-            try await server.connect { event in
-                if case .connected = event {
-                    replacementConnected.fulfill()
-                }
-            }
-        }
-        let initializeValue = await outgoing.next()
-        let initializeData = try XCTUnwrap(initializeValue)
-        guard case let .request(initializeID, _, _) =
-            try RPCMessageCodec.decode(initializeData)
-        else {
-            return XCTFail("Expected replacement initialize request")
-        }
-        await transport.receive(
-            try RPCWireEncoder.response(
-                id: initializeID,
-                result: .object([
-                    "codexHome": .string("/Users/test/.codex"),
-                    "platformFamily": .string("unix"),
-                    "platformOs": .string("macos"),
-                    "userAgent": .string("codex-app-server/0.144.4"),
-                ])
-            )
-        )
-        _ = await outgoing.next()
-        _ = try await reconnect.value
-        await fulfillment(of: [replacementConnected], timeout: 0.2)
-
-        await oldHandlerGate.open()
-        await fulfillment(of: [oldDeltaReturned], timeout: 0.2)
-        await fulfillment(of: [staleDisconnect], timeout: 0.1)
-        await server.disconnect()
-    }
-
-    func testReconnectIsRejectedWhileDisconnectedHandlerIsInFlight() async throws {
-        let transport = TestRPCTransport()
-        var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(transport: transport)
-        let disconnectedGate = AsyncEventGate()
-        let disconnectedReturned = expectation(description: "disconnected returned")
-        try await completeHandshake(
-            server: server,
-            transport: transport,
-            outgoing: &outgoing,
-            eventHandler: { event in
-                if case .disconnected = event {
-                    await disconnectedGate.wait()
-                    disconnectedReturned.fulfill()
-                }
-            }
-        )
-
-        let terminationReturned = expectation(description: "termination callback returned")
-        let termination = Task {
-            await transport.terminate(exitCode: 7, stderr: "old generation")
-            terminationReturned.fulfill()
-        }
-        await disconnectedGate.waitUntilEntered()
-        await fulfillment(of: [terminationReturned], timeout: 0.2)
-
-        let reconnectFinished = expectation(description: "reconnect rejected")
-        let reconnectState = CompletionState()
-        let reconnect = Task { () -> Result<ConnectionInfo, any Error> in
-            do {
-                let info = try await server.connect { _ in }
-                await reconnectState.markComplete()
-                reconnectFinished.fulfill()
-                return .success(info)
-            } catch {
-                await reconnectState.markComplete()
-                reconnectFinished.fulfill()
-                return .failure(error)
-            }
-        }
-        await fulfillment(of: [reconnectFinished], timeout: 0.2)
-        let reconnectCompleted = await reconnectState.isComplete
-        let startCallCount = await transport.startCallCount
-        XCTAssertEqual(startCallCount, 1)
-        if !reconnectCompleted {
-            await server.disconnect()
-        }
-        await disconnectedGate.open()
-        await fulfillment(of: [disconnectedReturned], timeout: 0.2)
-        await termination.value
-
-        switch await reconnect.value {
-        case .success:
-            XCTFail("Expected reconnect rejection during terminal delivery")
-        case let .failure(error as CodexBridgeError):
-            guard case .transportClosed = error else {
-                return XCTFail("Expected transport-closed rejection, got \(error)")
-            }
-        case let .failure(error):
-            XCTFail("Expected CodexBridgeError, got \(error)")
-        }
-    }
-
     func testRealtimeStartUnavailableDoesNotAllocateAnIDOrEnqueueAWrite() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
@@ -1154,27 +1011,25 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
-    func testTransportCallbacksDoNotWaitForOrderedEventDelivery() async throws {
+    func testTransportCallbackWaitsForApplicationReduction() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
-        let events = CodexEventRecorder()
-        let eventGate = AsyncEventGate()
+        let gate = AsyncEventGate()
+        let completion = CompletionState()
+
         try await completeHandshake(
             server: server,
             transport: transport,
             outgoing: &outgoing,
             eventHandler: { event in
                 if case .agentDelta = event {
-                    await eventGate.wait()
+                    await gate.wait()
                 }
-                await events.record(event)
             }
         )
-        _ = await events.next()
 
-        let receiveReturned = expectation(description: "transport callback returned")
-        let firstReceive = Task {
+        let delivery = Task {
             await transport.receive(
                 try! RPCWireEncoder.notification(
                     method: "item/agentMessage/delta",
@@ -1186,41 +1041,16 @@ final class CodexAppServerTests: XCTestCase {
                     ])
                 )
             )
-            receiveReturned.fulfill()
+            await completion.markComplete()
         }
-        await eventGate.waitUntilEntered()
-        await fulfillment(of: [receiveReturned], timeout: 0.2)
+        await gate.waitUntilEntered()
+        let completedWhileBlocked = await completion.isComplete
+        XCTAssertFalse(completedWhileBlocked)
 
-        await transport.receive(
-            try RPCWireEncoder.notification(
-                method: "item/agentMessage/delta",
-                params: .object([
-                    "threadId": .string("thread"),
-                    "turnId": .string("turn"),
-                    "itemId": .string("item"),
-                    "delta": .string("second"),
-                ])
-            )
-        )
-        await transport.receive(
-            try RPCWireEncoder.request(
-                id: .string("nested"),
-                method: "future/request",
-                params: .object([:])
-            )
-        )
-        let responseValue = await outgoing.next()
-        let responseData = try XCTUnwrap(responseValue)
-        guard case let .failure(id, _) = try RPCMessageCodec.decode(responseData) else {
-            return XCTFail("Expected server-request response")
-        }
-        XCTAssertEqual(id, .string("nested"))
-
-        await eventGate.open()
-        await firstReceive.value
-        let first = await events.next()
-        let second = await events.next()
-        XCTAssertEqual([first.deltaText, second.deltaText], ["first", "second"])
+        await gate.open()
+        await delivery.value
+        let completedAfterOpening = await completion.isComplete
+        XCTAssertTrue(completedAfterOpening)
         await server.disconnect()
     }
 
