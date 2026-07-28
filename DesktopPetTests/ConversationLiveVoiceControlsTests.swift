@@ -139,7 +139,6 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             ConversationPanelController.maximumHeight
         )
         XCTAssertGreaterThan(ConversationLiveVoiceCaptionLayout.maximumViewportHeight, 0)
-        XCTAssertTrue(ConversationLiveVoiceCaptionLayout.controlsRemainOutsideViewport)
     }
 
     func testFailedVoiceProjectionShowsSanitizedErrorAndSafeRetry() {

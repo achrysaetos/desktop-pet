@@ -4,7 +4,46 @@ import XCTest
 
 @MainActor
 final class ConversationPanelTests: XCTestCase {
-    func testCollapseFocusLossAndAppDeactivationDoNotEndConnectingLiveVoice() async throws {
+    func testExplicitCollapseDoesNotEndConnectingLiveVoice() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        fixture.controller.collapse()
+        XCTAssertNotEqual(fixture.voice.state, .stopping)
+        XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    func testPanelKeyLossDoesNotEndConnectingLiveVoice() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertNotEqual(fixture.voice.state, .stopping)
+        XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    func testAppDeactivationDoesNotEndConnectingLiveVoice() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertNotEqual(fixture.voice.state, .stopping)
+        XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    private func makeLiveVoiceFixture() async throws -> (
+        voice: LiveVoiceCoordinator,
+        controller: ConversationPanelController,
+        panel: ConversationPanel
+    ) {
         let mount = ConversationPanelVoiceMount()
         let voice = LiveVoiceCoordinator(hostFactory: { generation, _, _ in
             ConversationPanelVoiceHost(generation: generation)
@@ -16,25 +55,19 @@ final class ConversationPanelTests: XCTestCase {
         )
         let session = makeConversationPanelSession(service: service, liveVoice: voice)
         await session.connect()
+        let existingPanels = Set(
+            NSApp.windows.compactMap { ($0 as? ConversationPanel).map(ObjectIdentifier.init) }
+        )
         let controller = ConversationPanelController(session: session)
-        defer { controller.dispose() }
-
         controller.activateFromCharacter()
         XCTAssertTrue(session.startVoice())
         XCTAssertTrue(voice.presentation.blocksTyping)
-
-        NotificationCenter.default.post(
-            name: NSWindow.didResignKeyNotification,
-            object: NSApp.windows.compactMap { $0 as? ConversationPanel }.last
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
         )
-        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
-        NotificationCenter.default.post(
-            name: NSApplication.didResignActiveNotification,
-            object: NSApp
-        )
-
-        XCTAssertNotEqual(voice.state, .stopping)
-        XCTAssertTrue(voice.presentation.blocksTyping)
+        return (voice, controller, panel)
     }
     func testConversationUsesSharedFloatingSurfaceMetrics() {
         XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
