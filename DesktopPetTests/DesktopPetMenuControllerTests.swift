@@ -568,9 +568,9 @@ final class DesktopPetMenuControllerTests: XCTestCase {
             codexHome: "/Users/pet/" + String(repeating: "long/", count: 20),
             workspace: "/tmp/project",
             effectiveModel: "gpt-5",
-            sandbox: nil,
+            sandbox: "workspace-write",
             approvalPolicy: "on-request",
-            effectiveReviewer: nil,
+            effectiveReviewer: "Auto-review",
             connectionWarning: "Version warning",
             discoveryWarning: nil,
             error: "Line one\nLine two"
@@ -584,11 +584,78 @@ final class DesktopPetMenuControllerTests: XCTestCase {
             Codex Home: /Users/pet/\(String(repeating: "long/", count: 20))
             Workspace: /tmp/project
             Model: gpt-5
+            Sandbox: workspace-write
             Approval: on-request
-            Connection Warning: Version warning
-            Error: Line one Line two
+            Reviewer: Auto-review
+            Connection Warning: Codex version compatibility is unverified.
+            Error: A Codex operation failed.
             """
         )
+    }
+
+    func testDiagnosticsBoundaryExcludesRawWarningsAndErrorsFromStatusAndCopiedText() throws {
+        let connectionSentinel = "RAW_CONNECTION_CREDENTIAL=connection-secret"
+        let discoverySentinel = "RAW_DISCOVERY_RESPONSE=private-response"
+        let errorSentinel = "RAW_STDERR_TOOL=rm -rf /private/workspace"
+        let diagnostics = DesktopPetMenuSnapshot.Diagnostics(
+            connection: "Disconnected",
+            codexVersion: "0.144.4",
+            codexHome: "/Users/pet/.codex",
+            workspace: "/tmp/project",
+            effectiveModel: "gpt-5",
+            sandbox: "workspace-write",
+            approvalPolicy: "on-request",
+            effectiveReviewer: "Auto-review",
+            connectionWarning: connectionSentinel,
+            discoveryWarning: discoverySentinel,
+            error: errorSentinel
+        )
+        let controller = DesktopPetMenuController(
+            snapshotProvider: {
+                DesktopPetMenuSnapshot(
+                    pendingRequestCount: 0,
+                    reconnectVisible: true,
+                    reconnectEnabled: true,
+                    task: Self.snapshot().task,
+                    character: Self.snapshot().character,
+                    diagnostics: diagnostics
+                )
+            },
+            commandHandler: { _ in }
+        )
+
+        controller.menuNeedsUpdate(controller.menu)
+
+        let visibleStatus = try submenu("Status", in: controller.menu)
+            .items
+            .map(\.title)
+            .joined(separator: "\n")
+        for sentinel in [connectionSentinel, discoverySentinel, errorSentinel] {
+            XCTAssertFalse(visibleStatus.contains(sentinel))
+            XCTAssertFalse(diagnostics.text.contains(sentinel))
+        }
+        XCTAssertTrue(
+            visibleStatus.contains(
+                "Connection Warning: Codex version compatibility is unverified."
+            )
+        )
+        XCTAssertTrue(
+            visibleStatus.contains(
+                "Discovery Warning: Recent task or model discovery is unavailable."
+            )
+        )
+        XCTAssertTrue(visibleStatus.contains("Error: A Codex operation failed."))
+        XCTAssertTrue(
+            diagnostics.text.contains(
+                "Connection Warning: Codex version compatibility is unverified."
+            )
+        )
+        XCTAssertTrue(
+            diagnostics.text.contains(
+                "Discovery Warning: Recent task or model discovery is unavailable."
+            )
+        )
+        XCTAssertTrue(diagnostics.text.contains("Error: A Codex operation failed."))
     }
 
     func testControllerDoesNotRetainItselfThroughMenuTargets() {

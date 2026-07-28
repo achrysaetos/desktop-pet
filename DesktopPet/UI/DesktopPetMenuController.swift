@@ -53,6 +53,12 @@ struct DesktopPetMenuSnapshot: Equatable, Sendable {
     }
 
     struct Diagnostics: Equatable, Sendable {
+        enum Issue: String, Equatable, Sendable {
+            case unverifiedCodexVersion = "Codex version compatibility is unverified."
+            case discoveryUnavailable = "Recent task or model discovery is unavailable."
+            case operationFailed = "A Codex operation failed."
+        }
+
         let connection: String
         let codexVersion: String?
         let codexHome: String?
@@ -61,9 +67,35 @@ struct DesktopPetMenuSnapshot: Equatable, Sendable {
         let sandbox: String?
         let approvalPolicy: String?
         let effectiveReviewer: String?
-        let connectionWarning: String?
-        let discoveryWarning: String?
-        let error: String?
+        let connectionWarning: Issue?
+        let discoveryWarning: Issue?
+        let error: Issue?
+
+        init(
+            connection: String,
+            codexVersion: String?,
+            codexHome: String?,
+            workspace: String?,
+            effectiveModel: String,
+            sandbox: String?,
+            approvalPolicy: String?,
+            effectiveReviewer: String?,
+            connectionWarning: String?,
+            discoveryWarning: String?,
+            error: String?
+        ) {
+            self.connection = connection
+            self.codexVersion = codexVersion
+            self.codexHome = codexHome
+            self.workspace = workspace
+            self.effectiveModel = effectiveModel
+            self.sandbox = sandbox
+            self.approvalPolicy = approvalPolicy
+            self.effectiveReviewer = effectiveReviewer
+            self.connectionWarning = connectionWarning == nil ? nil : .unverifiedCodexVersion
+            self.discoveryWarning = discoveryWarning == nil ? nil : .discoveryUnavailable
+            self.error = error == nil ? nil : .operationFailed
+        }
 
         var text: String {
             [
@@ -75,9 +107,9 @@ struct DesktopPetMenuSnapshot: Equatable, Sendable {
                 ("Sandbox", sandbox),
                 ("Approval", approvalPolicy),
                 ("Reviewer", effectiveReviewer),
-                ("Connection Warning", connectionWarning),
-                ("Discovery Warning", discoveryWarning),
-                ("Error", error),
+                ("Connection Warning", connectionWarning?.rawValue),
+                ("Discovery Warning", discoveryWarning?.rawValue),
+                ("Error", error?.rawValue),
             ]
             .compactMap { label, value in
                 value.map { "\(label): \(DesktopPetMenuText.complete($0))" }
@@ -381,15 +413,15 @@ final class DesktopPetMenuController: NSObject, NSMenuDelegate {
         )
         addStatusItem(
             label: "Connection Warning",
-            value: diagnostics.connectionWarning,
+            value: diagnostics.connectionWarning?.rawValue,
             to: menu
         )
         addStatusItem(
             label: "Discovery Warning",
-            value: diagnostics.discoveryWarning,
+            value: diagnostics.discoveryWarning?.rawValue,
             to: menu
         )
-        addStatusItem(label: "Error", value: diagnostics.error, to: menu)
+        addStatusItem(label: "Error", value: diagnostics.error?.rawValue, to: menu)
         menu.addItem(.separator())
         menu.addItem(actionItem("Copy Diagnostics", command: .copyDiagnostics))
         return menu

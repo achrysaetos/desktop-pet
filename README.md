@@ -48,7 +48,7 @@ cli, vscode, appServer
 
 Switching commits the new selection immediately, then best-effort unsubscribes the previous idle task. Events from every unselected task are ignored.
 
-Resuming shows the task name or preview and last-active time. The prior conversation remains stored by Codex, but Desktop Pet intentionally does not render historical transcript messages.
+Recent Tasks uses name/preview labels ordered by recency. The prior conversation remains stored by Codex, but Desktop Pet intentionally does not render historical transcript messages.
 
 ## Turns, steering, and native menus
 
