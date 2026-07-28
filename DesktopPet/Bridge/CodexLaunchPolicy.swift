@@ -31,26 +31,11 @@ enum CodexVersionPolicy {
     }
 
     static func userAgentVersion(in value: String) -> String? {
-        guard value.lengthOfBytes(using: .utf8) <= maximumEnvelopeBytes else {
-            return nil
-        }
-        let envelope = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let productAndVersion: Substring
-        if let commentStart = envelope.range(of: " (", options: .backwards) {
-            guard envelope.hasSuffix(")") else { return nil }
-            let commentEnd = envelope.index(before: envelope.endIndex)
-            let comment = envelope[commentStart.upperBound..<commentEnd]
-            guard
-                !comment.contains(where: { $0.isNewline }),
-                comment.lengthOfBytes(using: .utf8) <= 512
-            else { return nil }
-            productAndVersion = envelope[..<commentStart.lowerBound]
-        } else {
-            productAndVersion = Substring(envelope)
-        }
         return capture(
-            pattern: #"^[A-Za-z0-9._-]{1,128}/("# + versionPattern + #")$"#,
-            in: String(productAndVersion)
+            pattern: #"^[A-Za-z0-9._-]{1,128}/("#
+                + versionPattern
+                + #")(?: [\x20-\x7E]*)?$"#,
+            in: value
         )
     }
 

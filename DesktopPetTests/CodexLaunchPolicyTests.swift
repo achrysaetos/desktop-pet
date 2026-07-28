@@ -2,6 +2,15 @@ import XCTest
 @testable import DesktopPet
 
 final class CodexLaunchPolicyTests: XCTestCase {
+    func testUserAgentParserExtractsVersionFromCodexInitializeResponse() {
+        XCTAssertEqual(
+            CodexVersionPolicy.userAgentVersion(
+                in: "macos_pet/0.145.0 (Mac OS 27.0.0; arm64) ghostty/1.2.3 (macos_pet; 0.1.0)"
+            ),
+            "0.145.0"
+        )
+    }
+
     func testAnchoredVersionParsersPreserveSuffixesWithoutScanningArbitraryText() {
         XCTAssertEqual(
             CodexVersionPolicy.preflightVersion(in: "codex-cli 0.145.0\n"),
