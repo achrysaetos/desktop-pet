@@ -17,3 +17,4 @@ globalThis.desktopPetVoice = Object.freeze({
   stopMedia: (generation) => runtime.stopMedia(generation),
   closeTransport: (generation) => runtime.closeTransport(generation),
 });
+globalThis.dispatchEvent(new Event("desktopPetVoiceReady"));

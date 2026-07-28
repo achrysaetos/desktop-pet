@@ -30,6 +30,67 @@ final class CharacterWebViewHostTests: XCTestCase {
         )
     }
 
+    func testMediaCaptureDelegateDeniesEveryNativeCaptureType() async throws {
+        let pageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("character-capture-\(UUID().uuidString)")
+            .appendingPathExtension("html")
+        try "<html></html>".write(to: pageURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: pageURL) }
+        let host = try XCTUnwrap(
+            CharacterWebViewHost(
+                frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+                pagePolicy: CharacterPagePolicy(
+                    pageURL: pageURL,
+                    readAccessURL: pageURL.deletingLastPathComponent()
+                )
+            )
+        )
+        defer { host.dispose() }
+
+        let frameCapture = CharacterFrameInfoCapture()
+        let controller = WKUserContentController()
+        controller.add(frameCapture, name: "frameCapture")
+        let probe = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+            configuration: {
+                let configuration = WKWebViewConfiguration()
+                configuration.userContentController = controller
+                return configuration
+            }()
+        )
+        let messageTask = Task { @MainActor in
+            await frameCapture.nextMessage()
+        }
+        probe.loadHTMLString(
+            """
+            <script>
+              webkit.messageHandlers.frameCapture.postMessage("frame");
+            </script>
+            """,
+            baseURL: nil
+        )
+        let message = await messageTask.value
+
+        for captureType: WKMediaCaptureType in [
+            .camera,
+            .microphone,
+            .cameraAndMicrophone
+        ] {
+            var decision: WKPermissionDecision?
+            host.webView(
+                host.webView,
+                requestMediaCapturePermissionFor: message.frameInfo.securityOrigin,
+                initiatedByFrame: message.frameInfo,
+                type: captureType
+            ) {
+                decision = $0
+            }
+            XCTAssertEqual(decision, .deny)
+        }
+        controller.removeScriptMessageHandler(forName: "frameCapture")
+        probe.stopLoading()
+    }
+
     func testProductionPageUsesBundleRelativeCharacterSubdirectory() {
         XCTAssertEqual(CharacterWebViewHost.resourceSubdirectory, "Character")
     }
@@ -619,6 +680,34 @@ final class CharacterWebViewHostTests: XCTestCase {
             avatar: .female,
             scale: .medium
         )
+    }
+}
+
+@MainActor
+private final class CharacterFrameInfoCapture: NSObject, WKScriptMessageHandler {
+    private var pendingMessage: WKScriptMessage?
+    private var continuation: CheckedContinuation<WKScriptMessage, Never>?
+
+    func nextMessage() async -> WKScriptMessage {
+        if let pendingMessage {
+            self.pendingMessage = nil
+            return pendingMessage
+        }
+        return await withCheckedContinuation {
+            continuation = $0
+        }
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        if let continuation {
+            self.continuation = nil
+            continuation.resume(returning: message)
+        } else {
+            pendingMessage = message
+        }
     }
 }
 
