@@ -1,5 +1,19 @@
 import AppKit
 
+enum CharacterInteractionGeometry {
+    static let widthRatio: CGFloat = 1.0 / 3.0
+
+    static func interactionFrame(for rendererFrame: NSRect) -> NSRect {
+        let width = rendererFrame.width * widthRatio
+        return NSRect(
+            x: rendererFrame.midX - width / 2,
+            y: rendererFrame.minY,
+            width: width,
+            height: rendererFrame.height
+        )
+    }
+}
+
 @MainActor
 final class CharacterPanel: NSPanel {
     let interactionOverlay: CharacterInteractionOverlay

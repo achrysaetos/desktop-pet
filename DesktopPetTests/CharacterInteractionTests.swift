@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class CharacterInteractionTests: XCTestCase {
+    func testInteractionFrameUsesCenteredThirdAtEveryCharacterScale() {
+        for scale in [CharacterScale.small, .medium, .large] {
+            let size = scale.windowSize
+            let rendererFrame = NSRect(
+                x: 120,
+                y: 80,
+                width: size.width,
+                height: size.height
+            )
+
+            let interactionFrame = CharacterInteractionGeometry.interactionFrame(
+                for: rendererFrame
+            )
+
+            XCTAssertEqual(
+                interactionFrame.width,
+                rendererFrame.width / 3,
+                accuracy: 0.0001
+            )
+            XCTAssertEqual(interactionFrame.height, rendererFrame.height, accuracy: 0.0001)
+            XCTAssertEqual(interactionFrame.midX, rendererFrame.midX, accuracy: 0.0001)
+            XCTAssertEqual(interactionFrame.minY, rendererFrame.minY, accuracy: 0.0001)
+        }
+    }
+
     func testDragBeginsAtExactlyFourPointsAndSuppressesClick() {
         var interaction = CharacterInteractionStateMachine()
         interaction.begin(at: NSPoint(x: 20, y: 30))
