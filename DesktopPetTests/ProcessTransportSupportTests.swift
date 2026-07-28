@@ -120,34 +120,45 @@ final class ProcessTransportSupportTests: XCTestCase {
         let target = try TemporaryExecutable(
             body: """
             #!/bin/sh
-            printf '{"launched":true}\\n'
+            printf '{"executable":"%s"}\\n' "$0"
             while :; do /bin/sleep 1; done
             """
         )
+        defer { target.remove() }
         let link = try TemporarySymlink(target: target.url)
-        defer {
-            link.remove()
-            target.remove()
-        }
-        let observed = URLRecorder()
+        defer { link.remove() }
+        let probeRecorder = URLRecorder()
+        let launchRecorder = URLRecorder()
+        let launched = expectation(description: "resolved executable launched")
         let transport = ProcessRPCTransport(
             executableURL: link.url,
             workingDirectoryURL: target.url.deletingLastPathComponent(),
             environmentProvider: { [:] },
             versionProbe: { url, _ in
-                await observed.record(url)
+                await probeRecorder.record(url)
                 return .verified
             }
         )
+        addTeardownBlock {
+            await transport.stop()
+        }
 
-        _ = try await transport.start { _ in }
-        await transport.stop()
+        _ = try await transport.start { event in
+            guard
+                case let .line(data) = event,
+                let identity = try? JSONDecoder().decode(ExecutableIdentity.self, from: data)
+            else { return }
+            await launchRecorder.record(URL(fileURLWithPath: identity.executable))
+            launched.fulfill()
+        }
+        await fulfillment(of: [launched], timeout: 1)
 
-        let observedURL = await observed.value
-        XCTAssertEqual(
-            observedURL,
-            target.url.resolvingSymlinksInPath().standardizedFileURL
-        )
+        let expectedURL = target.url.resolvingSymlinksInPath().standardizedFileURL
+        let probeURL = await probeRecorder.value
+        let launchURL = await launchRecorder.value
+        XCTAssertEqual(probeURL, expectedURL)
+        XCTAssertEqual(launchURL, expectedURL)
+        XCTAssertEqual(probeURL, launchURL)
     }
 
     func testProcessTransportPreservesLargeOrderedBurst() async throws {
@@ -726,6 +737,10 @@ private let testVersionProbe: CodexVersionProbing = { _, _ in
 private struct LaunchInvocation: Decodable, Equatable, Sendable {
     let arguments: String
     let rustLog: String
+}
+
+private struct ExecutableIdentity: Decodable, Sendable {
+    let executable: String
 }
 
 private actor LaunchInvocationRecorder {
