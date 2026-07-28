@@ -2,6 +2,11 @@ import Darwin
 import Dispatch
 import Foundation
 
+typealias CodexVersionProbing = @Sendable (
+    URL,
+    [String: String]
+) async throws -> CodexVersionPreflight
+
 enum ProcessTransportError: Error, LocalizedError, Sendable {
     case alreadyRunning
     case notRunning
@@ -187,9 +192,16 @@ private actor TransportEventDelivery {
 }
 
 actor ProcessRPCTransport: RPCTransport {
+    private enum Lifecycle: Equatable {
+        case idle
+        case starting(Int)
+        case running(Int)
+    }
+
     private let executableURL: URL
     private let workingDirectoryURL: URL
     private let environmentProvider: @Sendable () async throws -> [String: String]
+    private let versionProbe: CodexVersionProbing
     private let postRunInitialization: @Sendable () throws -> Void
 
     private var eventDelivery: TransportEventDelivery?
@@ -204,6 +216,7 @@ actor ProcessRPCTransport: RPCTransport {
     private var stdoutFramingFailed = false
     private var stderrTail: BoundedDataTail
     private var generation = 0
+    private var lifecycle: Lifecycle = .idle
 
     init(
         executableURL: URL,
@@ -212,19 +225,37 @@ actor ProcessRPCTransport: RPCTransport {
         environmentProvider: @escaping @Sendable () async throws -> [String: String] = {
             try await LoginShellEnvironment.resolve()
         },
+        versionProbe: @escaping CodexVersionProbing = { executableURL, environment in
+            try await CodexVersionProbe.run(
+                executableURL: executableURL,
+                environment: environment
+            )
+        },
         postRunInitialization: @escaping @Sendable () throws -> Void = {}
     ) {
         self.executableURL = executableURL
         self.workingDirectoryURL = workingDirectoryURL
         self.environmentProvider = environmentProvider
+        self.versionProbe = versionProbe
         self.postRunInitialization = postRunInitialization
         stderrTail = BoundedDataTail(limit: maxStderrBytes)
     }
 
     func start(
         eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
-    ) async throws {
-        guard process == nil else { throw ProcessTransportError.alreadyRunning }
+    ) async throws -> RPCTransportStartInfo {
+        guard lifecycle == .idle else { throw ProcessTransportError.alreadyRunning }
+        generation += 1
+        let activeGeneration = generation
+        lifecycle = .starting(activeGeneration)
+        var started = false
+        defer {
+            if !started, activeGeneration == generation {
+                resetProcessState()
+                lifecycle = .idle
+            }
+        }
+
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw ProcessTransportError.missingExecutable(executableURL.path)
         }
@@ -239,25 +270,31 @@ actor ProcessRPCTransport: RPCTransport {
             throw ProcessTransportError.invalidWorkingDirectory(workingDirectoryURL.path)
         }
 
-        generation += 1
-        let activeGeneration = generation
         stdoutFramer = JSONLineFramer()
         stdoutFramingFailed = false
         stderrTail = BoundedDataTail(limit: stderrTail.limit)
+
+        let environment = try await environmentProvider()
+        try Task.checkCancellation()
+        guard activeGeneration == generation else { throw CancellationError() }
+        let preflight = try await versionProbe(executableURL, environment)
+        try Task.checkCancellation()
+        guard activeGeneration == generation else { throw CancellationError() }
+        let selection = CodexLaunchPolicy.select(
+            preflight: preflight,
+            environment: environment
+        )
 
         let child = Process()
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         child.executableURL = executableURL
-        child.arguments = ["app-server", "--stdio"]
+        child.arguments = selection.arguments
         child.currentDirectoryURL = workingDirectoryURL
-        let environment = try await environmentProvider()
-        try Task.checkCancellation()
-        guard activeGeneration == generation else { throw CancellationError() }
         let delivery = TransportEventDelivery(handler: eventHandler)
         eventDelivery = delivery
-        child.environment = environment
+        child.environment = selection.environment
         child.standardInput = stdinPipe
         child.standardOutput = stdoutPipe
         child.standardError = stderrPipe
@@ -290,10 +327,13 @@ actor ProcessRPCTransport: RPCTransport {
             try? stderrPipe.fileHandleForReading.close()
             if activeGeneration == generation, process === child {
                 resetProcessState()
+                lifecycle = .idle
             }
             await delivery.cancel()
             throw error
         }
+
+        lifecycle = .running(activeGeneration)
 
         stdoutReader = Subprocess.startReader(
             handle: stdoutPipe.fileHandleForReading,
@@ -312,6 +352,8 @@ actor ProcessRPCTransport: RPCTransport {
         ) { [weak self] data in
             await self?.consumeStderr(data, generation: activeGeneration)
         }
+        started = true
+        return selection.startInfo
     }
 
     func send(_ data: Data) async throws {
@@ -330,6 +372,7 @@ actor ProcessRPCTransport: RPCTransport {
         let readers = [stdoutReader, stderrReader].compactMap { $0 }
         let outputHandles = [stdoutHandle, stderrHandle].compactMap { $0 }
         resetProcessState()
+        lifecycle = .idle
 
         await delivery?.cancel()
         await writer?.close()
@@ -385,7 +428,7 @@ actor ProcessRPCTransport: RPCTransport {
     }
 
     private func processTerminated(status: Int32, generation: Int) async {
-        guard generation == self.generation else { return }
+        guard generation == self.generation, lifecycle == .running(generation) else { return }
         let child = process
         let processGroupID = ownedProcessGroupID
         let writer = stdinWriter
@@ -403,6 +446,7 @@ actor ProcessRPCTransport: RPCTransport {
         guard generation == self.generation else { return }
         let tail = stderrTail.string
         resetProcessState()
+        lifecycle = .idle
         for handle in outputHandles { try? handle.close() }
         await delivery?.processDidTerminate(
             .terminated(exitCode: status, stderrTail: tail)

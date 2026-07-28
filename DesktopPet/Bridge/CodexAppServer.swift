@@ -55,7 +55,7 @@ actor CodexAppServer {
         }
 
         self.eventHandler = eventHandler
-        try await transport.start { [weak self] event in
+        _ = try await transport.start { [weak self] event in
             await self?.handle(event)
         }
 

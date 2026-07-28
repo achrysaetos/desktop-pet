@@ -903,10 +903,18 @@ private actor TestRPCTransport: RPCTransport {
 
     private let outgoingContinuation: AsyncStream<Data>.Continuation
     private let stopGate: AsyncStopGate?
+    private let startInfo: RPCTransportStartInfo
     private var eventHandler: (@Sendable (RPCTransportEvent) async -> Void)?
 
-    init(stopGate: AsyncStopGate? = nil) {
+    init(
+        stopGate: AsyncStopGate? = nil,
+        startInfo: RPCTransportStartInfo = RPCTransportStartInfo(
+            launchMode: .textOnly,
+            preflight: .unsupported(version: "test")
+        )
+    ) {
         self.stopGate = stopGate
+        self.startInfo = startInfo
         var outgoingContinuation: AsyncStream<Data>.Continuation!
         outgoing = AsyncStream { outgoingContinuation = $0 }
         self.outgoingContinuation = outgoingContinuation
@@ -914,8 +922,9 @@ private actor TestRPCTransport: RPCTransport {
 
     func start(
         eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
-    ) async throws {
+    ) async throws -> RPCTransportStartInfo {
         self.eventHandler = eventHandler
+        return startInfo
     }
 
     func send(_ data: Data) async throws {

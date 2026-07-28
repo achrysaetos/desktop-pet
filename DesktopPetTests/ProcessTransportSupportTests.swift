@@ -27,6 +27,95 @@ final class ProcessTransportSupportTests: XCTestCase {
         XCTAssertEqual(tail.string, "34567890")
     }
 
+    func testVerifiedPreflightLaunchesFeatureFlagAndReturnsRealtimeMetadata() async throws {
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /usr/bin/printf '{"arguments":"%s","rustLog":"%s"}\\n' "$*" "$RUST_LOG"
+            while :; do /bin/sleep 1; done
+            """
+        )
+        defer { script.remove() }
+        let received = expectation(description: "launch invocation")
+        let recorder = LaunchInvocationRecorder()
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ["RUST_LOG": "trace"] },
+            versionProbe: { _, _ in .verified }
+        )
+
+        let startInfo = try await transport.start { event in
+            guard
+                case let .line(data) = event,
+                let invocation = try? JSONDecoder().decode(LaunchInvocation.self, from: data)
+            else { return }
+            await recorder.record(invocation)
+            received.fulfill()
+        }
+
+        await fulfillment(of: [received], timeout: 1)
+        await transport.stop()
+        let invocation = await recorder.value
+        XCTAssertEqual(startInfo, RPCTransportStartInfo(
+            launchMode: .realtimeV3,
+            preflight: .verified
+        ))
+        XCTAssertEqual(
+            invocation,
+            LaunchInvocation(
+                arguments: "--enable realtime_conversation app-server --stdio",
+                rustLog: "warn"
+            )
+        )
+    }
+
+    func testNonverifiedPreflightLaunchesTextOnlyAndPreservesRustLog() async throws {
+        for preflight in [
+            CodexVersionPreflight.unsupported(version: "0.144.4"),
+            .unsupported(version: nil),
+            .unavailable,
+        ] {
+            let script = try TemporaryExecutable(
+                body: """
+                #!/bin/sh
+                /usr/bin/printf '{"arguments":"%s","rustLog":"%s"}\\n' "$*" "$RUST_LOG"
+                while :; do /bin/sleep 1; done
+                """
+            )
+            defer { script.remove() }
+            let received = expectation(description: "text launch invocation")
+            let recorder = LaunchInvocationRecorder()
+            let transport = ProcessRPCTransport(
+                executableURL: script.url,
+                workingDirectoryURL: script.url.deletingLastPathComponent(),
+                environmentProvider: { ["RUST_LOG": "trace"] },
+                versionProbe: { _, _ in preflight }
+            )
+
+            let startInfo = try await transport.start { event in
+                guard
+                    case let .line(data) = event,
+                    let invocation = try? JSONDecoder().decode(LaunchInvocation.self, from: data)
+                else { return }
+                await recorder.record(invocation)
+                received.fulfill()
+            }
+
+            await fulfillment(of: [received], timeout: 1)
+            await transport.stop()
+            let invocation = await recorder.value
+            XCTAssertEqual(startInfo, RPCTransportStartInfo(
+                launchMode: .textOnly,
+                preflight: preflight
+            ))
+            XCTAssertEqual(
+                invocation,
+                LaunchInvocation(arguments: "app-server --stdio", rustLog: "trace")
+            )
+        }
+    }
+
     func testProcessTransportPreservesLargeOrderedBurst() async throws {
         let script = try TemporaryExecutable(
             body: """
@@ -43,11 +132,12 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
         let received = expectation(description: "all ordered lines")
         let recorder = EventCounter()
-        try await transport.start { event in
+        _ = try await transport.start { event in
             guard case let .line(data) = event else { return }
             let value = try? JSONDecoder().decode([String: Int].self, from: data)
             if let index = value?["index"] {
@@ -81,10 +171,11 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
 
-        try await transport.start { event in
+        _ = try await transport.start { event in
             guard case let .line(data) = event else { return }
             let value = try? JSONDecoder().decode([String: Int].self, from: data)
             guard let index = value?["index"] else { return }
@@ -125,7 +216,8 @@ final class ProcessTransportSupportTests: XCTestCase {
             environmentProvider: {
                 resolving.fulfill()
                 return await gate.wait()
-            }
+            },
+            versionProbe: testVersionProbe
         )
         let start = Task { try await transport.start { _ in } }
         await fulfillment(of: [resolving], timeout: 1)
@@ -134,13 +226,140 @@ final class ProcessTransportSupportTests: XCTestCase {
         await gate.open(with: ProcessInfo.processInfo.environment)
 
         do {
-            try await start.value
+            _ = try await start.value
             XCTFail("Expected stopped startup to be cancelled")
             await transport.stop()
         } catch is CancellationError {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+    }
+
+    func testCancellationDuringVersionProbePreventsTextFallbackLaunch() async throws {
+        let launchFileURL = temporaryTransportPIDFileURL()
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /usr/bin/touch '\(launchFileURL.path)'
+            while :; do /bin/sleep 1; done
+            """
+        )
+        defer {
+            try? FileManager.default.removeItem(at: launchFileURL)
+            script.remove()
+        }
+        let gate = AsyncGate()
+        let probeStarted = expectation(description: "version probe started")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: { _, _ in
+                probeStarted.fulfill()
+                await gate.wait()
+                try Task.checkCancellation()
+                return .unsupported(version: "0.144.4")
+            }
+        )
+        let start = Task { try await transport.start { _ in } }
+        await fulfillment(of: [probeStarted], timeout: 1)
+
+        start.cancel()
+        await gate.open()
+
+        do {
+            _ = try await start.value
+            XCTFail("Expected cancelled probe to cancel startup")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: launchFileURL.path))
+    }
+
+    func testStopDuringVersionProbePreventsLateProcessLaunch() async throws {
+        let launchFileURL = temporaryTransportPIDFileURL()
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /usr/bin/touch '\(launchFileURL.path)'
+            while :; do /bin/sleep 1; done
+            """
+        )
+        defer {
+            try? FileManager.default.removeItem(at: launchFileURL)
+            script.remove()
+        }
+        let gate = AsyncGate()
+        let probeStarted = expectation(description: "version probe started")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: { _, _ in
+                probeStarted.fulfill()
+                await gate.wait()
+                return .unsupported(version: "0.144.4")
+            }
+        )
+        let start = Task { try await transport.start { _ in } }
+        await fulfillment(of: [probeStarted], timeout: 1)
+
+        await transport.stop()
+        await gate.open()
+
+        do {
+            _ = try await start.value
+            XCTFail("Expected stopped startup to be cancelled")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: launchFileURL.path))
+    }
+
+    func testConcurrentStartsDuringVersionProbeLaunchOnlyOneChild() async throws {
+        let launchFileURL = temporaryTransportPIDFileURL()
+        let script = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            /usr/bin/printf 'launched\\n' >> '\(launchFileURL.path)'
+            while :; do /bin/sleep 1; done
+            """
+        )
+        defer {
+            try? FileManager.default.removeItem(at: launchFileURL)
+            script.remove()
+        }
+        let gate = AsyncGate()
+        let probeStarted = expectation(description: "version probe started")
+        let transport = ProcessRPCTransport(
+            executableURL: script.url,
+            workingDirectoryURL: script.url.deletingLastPathComponent(),
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: { _, _ in
+                probeStarted.fulfill()
+                await gate.wait()
+                return .verified
+            }
+        )
+        let firstStart = Task { try await transport.start { _ in } }
+        await fulfillment(of: [probeStarted], timeout: 1)
+
+        do {
+            _ = try await transport.start { _ in }
+            XCTFail("Expected concurrent start to fail")
+        } catch ProcessTransportError.alreadyRunning {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        await gate.open()
+        _ = try await firstStart.value
+        try await waitForTransportFile(at: launchFileURL, for: .seconds(1))
+        await transport.stop()
+        let launches = try String(contentsOf: launchFileURL, encoding: .utf8)
+        XCTAssertEqual(launches.split(whereSeparator: { $0.isNewline }).count, 1)
     }
 
     func testFailedStartCleanupDoesNotResetRestartedProcess() async throws {
@@ -172,6 +391,7 @@ final class ProcessTransportSupportTests: XCTestCase {
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
             environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe,
             postRunInitialization: {
                 guard failpoint.take() else { return }
                 guard waitForTransportFile(at: readyFileURL, for: .seconds(1)) else {
@@ -187,10 +407,10 @@ final class ProcessTransportSupportTests: XCTestCase {
 
         let stopping = Task { await transport.stop() }
         try await waitForTransportLineCount(2, in: termFileURL, for: .seconds(1))
-        try await transport.start { _ in }
+        _ = try await transport.start { _ in }
 
         do {
-            try await firstStart.value
+            _ = try await firstStart.value
             XCTFail("Expected injected start failure")
         } catch TestStartFailure.injected {
         } catch {
@@ -214,9 +434,10 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
-        try await transport.start { _ in }
+        _ = try await transport.start { _ in }
 
         let write = Task {
             try await transport.send(Data(repeating: 0x41, count: 8 * 1024 * 1024))
@@ -252,9 +473,10 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
-        try await transport.start { _ in }
+        _ = try await transport.start { _ in }
         let pid = try await waitForTransportPID(in: pidFileURL, for: .seconds(1))
         descendantPID = pid
 
@@ -283,9 +505,10 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
-        try await transport.start { event in
+        _ = try await transport.start { event in
             guard
                 case let .line(data) = event,
                 let object = try? JSONDecoder().decode([String: String].self, from: data),
@@ -323,10 +546,11 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
 
-        try await transport.start { event in
+        _ = try await transport.start { event in
             switch event {
             case .line:
                 await recorder.beginLine()
@@ -378,9 +602,10 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
-        try await transport.start { event in
+        _ = try await transport.start { event in
             guard case let .terminated(exitCode, _) = event, exitCode == 7 else { return }
             terminated.fulfill()
         }
@@ -408,10 +633,11 @@ final class ProcessTransportSupportTests: XCTestCase {
         let transport = ProcessRPCTransport(
             executableURL: script.url,
             workingDirectoryURL: script.url.deletingLastPathComponent(),
-            environmentProvider: { ProcessInfo.processInfo.environment }
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            versionProbe: testVersionProbe
         )
 
-        try await transport.start { event in
+        _ = try await transport.start { event in
             guard case let .failed(message) = event else { return }
             await recorder.record(message)
             failed.fulfill()
@@ -439,6 +665,23 @@ private struct TemporaryExecutable {
 
     func remove() {
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+private let testVersionProbe: CodexVersionProbing = { _, _ in
+    .unsupported(version: "test")
+}
+
+private struct LaunchInvocation: Decodable, Equatable, Sendable {
+    let arguments: String
+    let rustLog: String
+}
+
+private actor LaunchInvocationRecorder {
+    private(set) var value: LaunchInvocation?
+
+    func record(_ value: LaunchInvocation) {
+        self.value = value
     }
 }
 
