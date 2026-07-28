@@ -1434,66 +1434,27 @@ final class LiveVoiceCoordinator: ObservableObject {
             teardown.threadID == threadID,
             remoteBarrier?.settled != true
         else { return }
-        let wasSolicited = teardown.stopEnqueued
-
-        switch reason {
-        case .requested:
-            if wasSolicited {
-                teardown.requestedCloseSeen = true
-                if teardown.observedAbnormalClose == nil {
-                    teardown.terminalFailure = nil
-                }
-                remoteTeardown = teardown
-                settleRemoteBarrier(generation: teardown.generation)
-                return
+        if reason == .requested, teardown.stopEnqueued {
+            teardown.requestedCloseSeen = true
+            if teardown.observedAbnormalClose == nil {
+                teardown.terminalFailure = nil
             }
-
-            let failure = sanitizedFailure(
-                message: "Live Voice closed unexpectedly.",
-                retryGate: .allowed
-            )
-            teardown.observedAbnormalClose = failure
             remoteTeardown = teardown
-            if state != .stopping {
-                beginAuthoritativeTeardown(
-                    reason: .failure(failure),
-                    resetAvailability: nil
-                )
-            }
             settleRemoteBarrier(generation: teardown.generation)
+            return
+        }
 
-        case .transportClosed:
-            if wasSolicited {
-                return
-            }
-            let failure = sanitizedFailure(
-                message: "The Live Voice transport closed unexpectedly.",
-                retryGate: .allowed
+        let failure = sanitizedFailure(
+            message: closeFailureMessage(reason),
+            retryGate: .allowed
+        )
+        teardown.observedAbnormalClose = failure
+        remoteTeardown = teardown
+        if state != .stopping {
+            beginAuthoritativeTeardown(
+                reason: .failure(failure),
+                resetAvailability: nil
             )
-            teardown.observedAbnormalClose = failure
-            remoteTeardown = teardown
-            if state != .stopping {
-                beginAuthoritativeTeardown(
-                    reason: .failure(failure),
-                    resetAvailability: nil
-                )
-            }
-            settleRemoteBarrier(generation: teardown.generation)
-
-        case .error, .other:
-            let failure = sanitizedFailure(
-                message: closeFailureMessage(reason),
-                retryGate: .allowed
-            )
-            teardown.observedAbnormalClose = failure
-            remoteTeardown = teardown
-            if state != .stopping {
-                beginAuthoritativeTeardown(
-                    reason: .failure(failure),
-                    resetAvailability: nil
-                )
-            }
-            settleRemoteBarrier(generation: teardown.generation)
         }
     }
 
@@ -1545,21 +1506,26 @@ final class LiveVoiceCoordinator: ObservableObject {
             remoteTeardown?.generation == deadlineGeneration,
             remoteBarrier?.settled == false
         else { return }
+        let deadlineFailure: VoiceFailure
         if
             let existing = explicitEndFailure
                 ?? remoteTeardown?.nonCloseFailure
                 ?? remoteTeardown?.terminalFailure
         {
-            remoteTeardown?.terminalFailure = VoiceFailure(
+            deadlineFailure = VoiceFailure(
                 message: existing.message,
                 retryGate: .reconnectRequired
             )
             explicitEndFailure = nil
         } else {
-            remoteTeardown?.terminalFailure = sanitizedFailure(
+            deadlineFailure = sanitizedFailure(
                 message: "Live Voice remote state is unknown; reconnect before retrying.",
                 retryGate: .reconnectRequired
             )
+        }
+        remoteTeardown?.terminalFailure = deadlineFailure
+        if remoteTeardown?.observedAbnormalClose != nil {
+            remoteTeardown?.observedAbnormalClose = deadlineFailure
         }
         settleRemoteBarrier(generation: deadlineGeneration)
     }
