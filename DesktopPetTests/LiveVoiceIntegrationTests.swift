@@ -1161,7 +1161,8 @@ private final class LiveVoiceIntegrationFixture {
                 selectedFolderPath: "/tmp",
                 threadID: nil,
                 isCollapsed: false,
-                keepsLatestReplyVisible: true
+                keepsLatestReplyVisible: true,
+                voiceDisclosureID: LiveVoiceDisclosure.currentID
             )
         )
         voice = IntegrationVoiceHarness()

@@ -9,11 +9,14 @@ final class PetSessionTests: XCTestCase {
             liveVoiceAvailability: .available
         )
         let harness = SessionVoiceHarness()
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(
+                voiceDisclosureID: "codex-0.144.0-sqlite-v1"
+            )
+        )
         let session = PetSession(
             serviceFactory: { service },
-            preferencesStore: InMemoryPetPreferencesStore(
-                preferences: PetPreferences()
-            ),
+            preferencesStore: store,
             cwd: "/tmp",
             liveVoice: harness.coordinator
         )
@@ -25,9 +28,27 @@ final class PetSessionTests: XCTestCase {
 
         session.acceptVoiceDisclosure()
 
+        XCTAssertEqual(
+            store.load().voiceDisclosureID,
+            LiveVoiceDisclosure.currentID
+        )
+
+        let reloadedService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let reloadedHarness = SessionVoiceHarness()
+        let reloadedSession = PetSession(
+            serviceFactory: { reloadedService },
+            preferencesStore: store,
+            cwd: "/tmp",
+            liveVoice: reloadedHarness.coordinator
+        )
+        await reloadedSession.connect()
+
         XCTAssertFalse(session.needsVoiceDisclosure)
-        XCTAssertTrue(session.startVoice())
-        XCTAssertEqual(harness.hosts.count, 1)
+        XCTAssertFalse(reloadedSession.needsVoiceDisclosure)
+        XCTAssertTrue(reloadedSession.startVoice())
+        XCTAssertEqual(reloadedHarness.hosts.count, 1)
     }
 
     func testVoiceStartUsesExactConnectionSelectionAndOrdinaryTurnAuthority() async {

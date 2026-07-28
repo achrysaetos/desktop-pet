@@ -899,7 +899,8 @@ private func makeConversationPanelSession(
         preferencesStore: ConversationPanelTestPreferencesStore(
             preferences: PetPreferences(
                 selectedFolderPath: "/tmp",
-                keepsLatestReplyVisible: keepsLatestReplyVisible
+                keepsLatestReplyVisible: keepsLatestReplyVisible,
+                voiceDisclosureID: LiveVoiceDisclosure.currentID
             )
         ),
         liveVoice: liveVoice
