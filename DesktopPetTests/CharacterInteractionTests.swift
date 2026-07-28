@@ -89,11 +89,10 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertEqual(overlay.accessibilityLabel(), "Desktop Pet character")
         XCTAssertEqual(overlay.accessibilityHelp(), "Chat with Desktop Pet")
         XCTAssertTrue(overlay.accessibilityPerformPress())
-        XCTAssertEqual(delegate.requestOpenCount, 0)
-        XCTAssertEqual(delegate.toggleCount, 1)
+        XCTAssertEqual(delegate.conversationRequestCount, 1)
     }
 
-    func testRightClickOpensPanelDirectly() throws {
+    func testRightClickForwardsOriginalEventForContextMenu() throws {
         let overlay = CharacterInteractionOverlay(frame: .zero)
         let delegate = InteractionDelegateSpy()
         overlay.delegate = delegate
@@ -113,7 +112,8 @@ final class CharacterInteractionTests: XCTestCase {
 
         overlay.rightMouseDown(with: event)
 
-        XCTAssertEqual(delegate.requestOpenCount, 1)
+        XCTAssertTrue(delegate.menuOverlay === overlay)
+        XCTAssertTrue(delegate.menuEvent === event)
     }
 
     func testDirectPressAlsoForwardsPointerActivityToRendererBridge() throws {
@@ -161,13 +161,6 @@ final class CharacterInteractionTests: XCTestCase {
         )
         XCTAssertNil(
             CharacterPointerNormalization.normalized(.zero, in: .zero)
-        )
-    }
-
-    func testStatusMenuContainsOnlyOpenAndQuit() {
-        XCTAssertEqual(
-            CharacterMenuCommand.statusCommands,
-            [.openPanel, .quit]
         )
     }
 
@@ -301,17 +294,24 @@ final class CharacterInteractionTests: XCTestCase {
 
 @MainActor
 private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate {
-    private(set) var toggleCount = 0
-    private(set) var requestOpenCount = 0
+    private(set) var conversationRequestCount = 0
+    private(set) weak var menuOverlay: CharacterInteractionOverlay?
+    private(set) var menuEvent: NSEvent?
     private(set) var hoverPoints: [NSPoint?] = []
     private(set) var directInteractionChanges: [Bool] = []
 
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
-        toggleCount += 1
+    func characterInteractionOverlayDidRequestConversation(
+        _ overlay: CharacterInteractionOverlay
+    ) {
+        conversationRequestCount += 1
     }
 
-    func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay) {
-        requestOpenCount += 1
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didRequestMenuFor event: NSEvent
+    ) {
+        menuOverlay = overlay
+        menuEvent = event
     }
 
     func characterInteractionOverlay(

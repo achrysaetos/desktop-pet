@@ -95,7 +95,6 @@ final class PetSession: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var operationalError: String?
     @Published private(set) var turnStatus: TurnStatus?
-    @Published private(set) var isCollapsed: Bool
     @Published private(set) var keepsLatestReplyVisible: Bool
     @Published private(set) var presentationState = PetPresentationState.offline
 
@@ -128,7 +127,6 @@ final class PetSession: ObservableObject {
             preferences.selectedFolderPath = cwd
         }
         selectedFolderPath = preferences.selectedFolderPath
-        isCollapsed = preferences.isCollapsed
         keepsLatestReplyVisible = preferences.keepsLatestReplyVisible
         publishPresentationState()
     }
@@ -799,7 +797,6 @@ final class PetSession: ObservableObject {
                 request.threadID == threadInfo?.id,
                 !respondingRequestIDs.contains(request.id)
             else { return }
-            if isCollapsed { setCollapsed(false) }
             upsertPendingRequest(request)
             scheduleAutoResolutionIfNeeded(for: request)
 
@@ -944,12 +941,6 @@ final class PetSession: ObservableObject {
         }
         clearPendingRequests()
         clearFileChangeContexts()
-    }
-
-    func setCollapsed(_ collapsed: Bool) {
-        isCollapsed = collapsed
-        preferences.isCollapsed = collapsed
-        preferencesStore.save(preferences)
     }
 
     func setKeepsLatestReplyVisible(_ enabled: Bool) {

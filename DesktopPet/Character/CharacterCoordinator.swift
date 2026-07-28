@@ -94,8 +94,7 @@ struct CharacterRenderLifecycleState: Equatable, Sendable {
 @MainActor
 final class CharacterCoordinator: NSObject {
     private let session: PetSession
-    private let petPanelController: PetPanelController
-    private let settingsModel: CharacterSettingsModel
+    private let attentionPanelController: AttentionPanelController
     private let preferencesStore: any CharacterPreferencesStoring
     private let bundle: Bundle
 
@@ -107,6 +106,7 @@ final class CharacterCoordinator: NSObject {
     private var conversationController: (any CharacterConversationControlling)?
     private var stateAdapter: CharacterStateAdapter!
     private var statusItem: NSStatusItem?
+    private var menuController: DesktopPetMenuController?
     private var cancellables: Set<AnyCancellable> = []
     private var disposed = false
     private var renderLifecycle = CharacterRenderLifecycleState()
@@ -120,8 +120,7 @@ final class CharacterCoordinator: NSObject {
 
     init(
         session: PetSession,
-        petPanelController: PetPanelController,
-        settingsModel: CharacterSettingsModel,
+        attentionPanelController: AttentionPanelController,
         preferencesStore: any CharacterPreferencesStoring =
             UserDefaultsCharacterPreferencesStore(),
         legacyPositionStore: any CharacterLegacyPositionStoring =
@@ -129,8 +128,7 @@ final class CharacterCoordinator: NSObject {
         bundle: Bundle = .main
     ) {
         self.session = session
-        self.petPanelController = petPanelController
-        self.settingsModel = settingsModel
+        self.attentionPanelController = attentionPanelController
         self.preferencesStore = preferencesStore
         self.bundle = bundle
 
@@ -147,7 +145,6 @@ final class CharacterCoordinator: NSObject {
             _ = preferencesStore.save(preferences)
         }
         super.init()
-        settingsModel.delegate = self
         configureShell()
     }
 
@@ -169,7 +166,6 @@ final class CharacterCoordinator: NSObject {
     func dispose() {
         guard !disposed else { return }
         disposed = true
-        settingsModel.delegate = nil
         cancellables.removeAll()
         stateAdapter?.dispose()
         stateAdapter = nil
@@ -180,10 +176,13 @@ final class CharacterCoordinator: NSObject {
         characterPanel?.interactionOverlay.delegate = nil
         characterPanel?.orderOut(nil)
         characterPanel = nil
+        statusItem?.menu = nil
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
         statusItem = nil
+        menuController = nil
+        attentionPanelController.dispose()
     }
 
     private func configureShell() {
@@ -200,8 +199,8 @@ final class CharacterCoordinator: NSObject {
         characterPanel.interactionOverlay.delegate = self
         characterPanel.ignoresMouseEvents = preferences.clickThrough
         conversationController = ConversationPanelController(session: session)
-        conversationController?.setSettingsPresented(!session.isCollapsed)
         positionConversationPanel()
+        positionAttentionPanel()
 
         stateAdapter = CharacterStateAdapter(
             onSnapshot: { [weak self] snapshot in
@@ -218,16 +217,8 @@ final class CharacterCoordinator: NSObject {
 
         configureStatusItem()
         observeState()
-        publishSettingsState()
         characterPanel.orderFrontRegardless()
         updateCharacterOcclusion()
-
-        if !session.isCollapsed {
-            positionPetPanel()
-        }
-        if !session.presentationState.pendingAttentionRequests.isEmpty {
-            presentPetPanelForAttention()
-        }
     }
 
     private func observeState() {
@@ -235,30 +226,10 @@ final class CharacterCoordinator: NSObject {
             .dropFirst()
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
-                let hasAttention = !presentation.pendingAttentionRequests.isEmpty
-                if hasAttention {
-                    self.conversationController?.collapse()
-                    self.positionPetPanel()
-                }
                 self.stateAdapter.update(
                     presentation: presentation,
                     configuration: self.currentSnapshotConfiguration()
                 )
-                if hasAttention {
-                    self.petPanelController.presentForPendingRequest()
-                }
-            }
-            .store(in: &cancellables)
-
-        session.$isCollapsed
-            .removeDuplicates()
-            .dropFirst()
-            .sink { [weak self] collapsed in
-                guard let self, !self.disposed else { return }
-                self.conversationController?.setSettingsPresented(!collapsed)
-                if !collapsed {
-                    self.positionPetPanel()
-                }
             }
             .store(in: &cancellables)
 
@@ -310,35 +281,186 @@ final class CharacterCoordinator: NSObject {
             accessibilityDescription: "Desktop Pet"
         )
         item.button?.toolTip = "Desktop Pet"
-        statusItem = item
-        rebuildStatusMenu()
-    }
 
-    private func rebuildStatusMenu() {
-        statusItem?.menu = makeMenu(commands: CharacterMenuCommand.statusCommands)
-    }
-
-    private func makeMenu(commands: [CharacterMenuCommand]) -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for command in commands {
-            switch command {
-            case .openPanel:
-                menu.addItem(menuItem("Open Panel", action: #selector(openPanelAction(_:))))
-            case .quit:
-                menu.addItem(menuItem("Quit", action: #selector(quit(_:))))
+        let controller = DesktopPetMenuController(
+            snapshotProvider: { [weak self] in
+                self?.makeMenuSnapshot()
+            },
+            commandHandler: { [weak self] command in
+                self?.handleMenuCommand(command)
             }
-        }
-        return menu
+        )
+        item.menu = controller.menu
+        menuController = controller
+        statusItem = item
     }
 
-    private func menuItem(
-        _ title: String,
-        action: Selector
-    ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        return item
+    private func makeMenuSnapshot() -> DesktopPetMenuSnapshot {
+        let effectiveReducedMotion =
+            preferences.forceReducedMotion
+            || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reconnectVisible: Bool
+        switch session.connectionState {
+        case .disconnected, .failed:
+            reconnectVisible = true
+        case .connecting, .connected:
+            reconnectVisible = false
+        }
+
+        return DesktopPetMenuSnapshot(
+            pendingRequestCount: session.pendingRequests.count,
+            reconnectVisible: reconnectVisible,
+            reconnectEnabled: !session.isTurnActive && !session.isSubmittingInput,
+            task: .init(
+                chooseFolderEnabled: session.canChangeSelection,
+                recentTasks: session.recentThreads.map {
+                    .init(id: $0.id, title: recentThreadTitle($0))
+                },
+                recentTasksEnabled:
+                    !session.recentThreads.isEmpty && session.canChangeSelection,
+                newTaskEnabled:
+                    session.threadInfo != nil && session.canChangeSelection,
+                models: session.modelOptions.map {
+                    .init(
+                        id: $0.model,
+                        title: $0.displayName.isEmpty ? $0.model : $0.displayName
+                    )
+                },
+                selectedModelID: session.pendingOverrides.model,
+                modelSelectionEnabled:
+                    session.threadInfo != nil && !session.isSubmittingInput,
+                selectedReviewer: session.pendingOverrides.approvalsReviewer,
+                reviewerSelectionEnabled:
+                    session.threadInfo != nil
+                    && !session.isSubmittingInput
+                    && session.canOverrideReviewer,
+                keepsLatestReplyVisible: session.keepsLatestReplyVisible
+            ),
+            character: .init(
+                avatar: preferences.avatar,
+                scale: preferences.scale,
+                clickThrough: preferences.clickThrough,
+                pausedAnimations: preferences.pausedAnimations,
+                forceReducedMotion: preferences.forceReducedMotion,
+                dancing: dancing,
+                effectiveReducedMotion: effectiveReducedMotion,
+                canRetry: rendererStatus == .fallback && isRetryAvailable
+            ),
+            diagnostics: .init(
+                connection: connectionLabel,
+                codexVersion: session.connectionInfo?.codexVersion,
+                codexHome: session.connectionInfo?.codexHome,
+                workspace: session.threadInfo?.cwd ?? session.selectedFolderPath,
+                effectiveModel: session.effectiveModel ?? "Codex Default",
+                sandbox: session.threadInfo?.sandbox,
+                approvalPolicy: session.threadInfo?.approvalPolicy,
+                effectiveReviewer: reviewerLabel(session.effectiveReviewer),
+                connectionWarning: session.connectionInfo?.warning,
+                discoveryWarning: session.discoveryWarning,
+                error: session.lastError
+            )
+        )
+    }
+
+    private func handleMenuCommand(_ command: DesktopPetMenuCommand) {
+        guard !disposed else { return }
+        switch command {
+        case .openConversation:
+            conversationController?.activateFromCharacter()
+        case .showAttention:
+            guard !session.pendingRequests.isEmpty else { return }
+            conversationController?.collapse()
+            positionAttentionPanel()
+            attentionPanelController.focusPendingRequest()
+        case .reconnect:
+            let session = session
+            Task { await session.reconnect() }
+        case .chooseFolder:
+            chooseFolder()
+        case let .resumeRecentThread(id):
+            guard let thread = session.recentThreads.first(where: { $0.id == id }) else {
+                return
+            }
+            let session = session
+            Task { await session.resumeRecentThread(thread) }
+        case .newTask:
+            let session = session
+            Task { await session.newTask() }
+        case let .selectModel(model):
+            session.selectModel(model)
+        case let .selectReviewer(reviewer):
+            session.selectReviewer(reviewer)
+        case let .setKeepsLatestReplyVisible(enabled):
+            session.setKeepsLatestReplyVisible(enabled)
+        case let .selectAvatar(avatar):
+            selectAvatar(avatar)
+        case let .selectScale(scale):
+            selectScale(scale)
+        case let .setClickThrough(enabled):
+            setClickThrough(enabled)
+        case let .setPausedAnimations(enabled):
+            setPausedAnimations(enabled)
+        case let .setReducedMotion(enabled):
+            setReducedMotion(enabled)
+        case let .setDancing(enabled):
+            setDancing(enabled)
+        case .resetPosition:
+            resetPosition()
+        case .retryCharacter:
+            retryCharacter()
+        case .copyDiagnostics:
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(makeMenuSnapshot().diagnostics.text, forType: .string)
+        case .quit:
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    private var connectionLabel: String {
+        switch session.connectionState {
+        case .disconnected:
+            "Disconnected"
+        case .connecting:
+            "Connecting…"
+        case .connected:
+            "Connected"
+        case .failed:
+            "Failed"
+        }
+    }
+
+    private func reviewerLabel(_ reviewer: ApprovalsReviewer?) -> String? {
+        switch reviewer {
+        case .user:
+            "Ask me"
+        case .autoReview:
+            "Auto-review"
+        case nil:
+            nil
+        }
+    }
+
+    private func recentThreadTitle(_ thread: ThreadSummary) -> String {
+        if let name = thread.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty
+        {
+            return name
+        }
+        let preview = thread.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+        return preview.isEmpty ? thread.id : preview
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Select Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let session = session
+        Task { await session.selectFolder(url) }
     }
 
     private func currentSnapshotConfiguration() -> CharacterSnapshotConfiguration {
@@ -362,24 +484,6 @@ final class CharacterCoordinator: NSObject {
 
     private func publishCurrentState() {
         publishCurrentConfiguration()
-        publishSettingsState()
-    }
-
-    private func publishSettingsState() {
-        let systemReducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        settingsModel.publish(
-            CharacterSettingsState(
-                avatar: preferences.avatar,
-                scale: preferences.scale,
-                clickThrough: preferences.clickThrough,
-                pausedAnimations: preferences.pausedAnimations,
-                forceReducedMotion: preferences.forceReducedMotion,
-                dancing: dancing,
-                effectiveReducedMotion: preferences.forceReducedMotion || systemReducedMotion,
-                rendererStatus: rendererStatus,
-                retryAvailable: isRetryAvailable
-            )
-        )
     }
 
     private func applyRenderLifecycle(_ event: CharacterRenderLifecycleEvent) {
@@ -432,9 +536,7 @@ final class CharacterCoordinator: NSObject {
         characterPanel.setFrame(resolvedCharacterFrame(), display: true)
         saveCharacterPosition()
         positionConversationPanel()
-        if petPanelController.isVisible {
-            positionPetPanel()
-        }
+        positionAttentionPanel()
     }
 
     private func moveCharacter(by delta: NSPoint) {
@@ -454,9 +556,7 @@ final class CharacterCoordinator: NSObject {
         characterPanel.setFrameOrigin(origin)
         saveCharacterPosition(on: screen)
         positionConversationPanel(on: screen)
-        if petPanelController.isVisible {
-            positionPetPanel(on: screen)
-        }
+        positionAttentionPanel(on: screen)
     }
 
     private func saveCharacterPosition(on knownScreen: CharacterScreenGeometry? = nil) {
@@ -480,7 +580,7 @@ final class CharacterCoordinator: NSObject {
         persistPreferences()
     }
 
-    private func positionPetPanel(
+    private func positionAttentionPanel(
         on knownScreen: CharacterScreenGeometry? = nil
     ) {
         let screens = NSScreen.screens.map(\.characterGeometry)
@@ -491,7 +591,7 @@ final class CharacterCoordinator: NSObject {
             mainScreenNumber: NSScreen.main?.characterGeometry.number
         )
         guard let screen else { return }
-        petPanelController.setAnchor(
+        attentionPanelController.setAnchor(
             characterFrame: characterPanel.frame,
             visibleFrame: screen.visibleFrame
         )
@@ -514,28 +614,11 @@ final class CharacterCoordinator: NSObject {
         )
     }
 
-    private func presentPetPanelForAttention() {
-        conversationController?.collapse()
-        positionPetPanel()
-        petPanelController.presentForPendingRequest()
-    }
-
-    private func openPetPanelFromUser() {
-        conversationController?.collapse()
-        positionPetPanel()
-        petPanelController.open(activate: true)
-    }
-
-    @objc private func openPanelAction(_ sender: Any?) {
-        openPetPanelFromUser()
-    }
-
     private func setClickThrough(_ enabled: Bool) {
         guard preferences.clickThrough != enabled else { return }
         preferences.clickThrough = enabled
         characterPanel.ignoresMouseEvents = preferences.clickThrough
         persistPreferences()
-        publishSettingsState()
     }
 
     private func setPausedAnimations(_ enabled: Bool) {
@@ -579,7 +662,6 @@ final class CharacterCoordinator: NSObject {
             rendererStatus = .loading
             characterPanel.installRendererView(nativeFallbackView)
             webViewHost.retry()
-            publishSettingsState()
             return
         }
 
@@ -590,7 +672,6 @@ final class CharacterCoordinator: NSObject {
             hostRecreationFailed = true
             rendererStatus = .fallback
             characterPanel.installRendererView(nativeFallbackView)
-            publishSettingsState()
             return
         }
         replacement.delegate = self
@@ -598,7 +679,6 @@ final class CharacterCoordinator: NSObject {
         hostRecreationFailed = false
         rendererStatus = .loading
         characterPanel.installRendererView(nativeFallbackView)
-        publishSettingsState()
     }
 
     private func resetPosition() {
@@ -617,30 +697,22 @@ final class CharacterCoordinator: NSObject {
         )
         saveCharacterPosition(on: screen)
         positionConversationPanel(on: screen)
-        if petPanelController.isVisible {
-            positionPetPanel(on: screen)
-        }
-    }
-
-    @objc private func quit(_ sender: Any?) {
-        NSApplication.shared.terminate(nil)
+        positionAttentionPanel(on: screen)
     }
 }
 
 extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
-        if petPanelController.isVisible,
-           !petPanelController.dismissForConversation()
-        {
-            return
-        }
+    func characterInteractionOverlayDidRequestConversation(
+        _ overlay: CharacterInteractionOverlay
+    ) {
         conversationController?.activateFromCharacter()
     }
 
-    func characterInteractionOverlayDidRequestOpenPanel(
-        _ overlay: CharacterInteractionOverlay
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didRequestMenuFor event: NSEvent
     ) {
-        openPetPanelFromUser()
+        menuController?.presentContextMenu(for: event, in: overlay)
     }
 
     func characterInteractionOverlay(
@@ -669,33 +741,6 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
 
 }
 
-extension CharacterCoordinator: CharacterSettingsModelDelegate {
-    func characterSettingsModel(
-        _ model: CharacterSettingsModel,
-        didRequest intent: CharacterSettingsIntent
-    ) {
-        guard model === settingsModel, !disposed else { return }
-        switch intent {
-        case let .avatar(avatar):
-            selectAvatar(avatar)
-        case let .scale(scale):
-            selectScale(scale)
-        case let .clickThrough(enabled):
-            setClickThrough(enabled)
-        case let .pausedAnimations(enabled):
-            setPausedAnimations(enabled)
-        case let .reducedMotion(enabled):
-            setReducedMotion(enabled)
-        case let .dancing(enabled):
-            setDancing(enabled)
-        case .resetPosition:
-            resetPosition()
-        case .retryCharacter:
-            retryCharacter()
-        }
-    }
-}
-
 extension CharacterCoordinator: CharacterWebViewHostDelegate {
     func characterWebViewHost(
         _ host: CharacterWebViewHost,
@@ -709,7 +754,6 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
         case .nativeFallback:
             characterPanel.installRendererView(nativeFallbackView)
         }
-        publishSettingsState()
     }
 
     func characterWebViewHost(

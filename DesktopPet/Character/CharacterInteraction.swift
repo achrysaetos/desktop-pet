@@ -73,20 +73,15 @@ enum CharacterPointerNormalization {
     }
 }
 
-enum CharacterMenuCommand: Equatable, Sendable {
-    case openPanel
-    case quit
-
-    static let statusCommands: [CharacterMenuCommand] = [
-        .openPanel,
-        .quit,
-    ]
-}
-
 @MainActor
 protocol CharacterInteractionOverlayDelegate: AnyObject {
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay)
-    func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay)
+    func characterInteractionOverlayDidRequestConversation(
+        _ overlay: CharacterInteractionOverlay
+    )
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didRequestMenuFor event: NSEvent
+    )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
         didDragBy delta: NSPoint
@@ -156,12 +151,12 @@ final class CharacterInteractionOverlay: NSView {
     override func mouseUp(with event: NSEvent) {
         delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: false)
         if interaction.end() {
-            delegate?.characterInteractionOverlayDidTogglePanel(self)
+            delegate?.characterInteractionOverlayDidRequestConversation(self)
         }
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        delegate?.characterInteractionOverlayDidRequestOpenPanel(self)
+        delegate?.characterInteractionOverlay(self, didRequestMenuFor: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -176,7 +171,7 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        delegate?.characterInteractionOverlayDidTogglePanel(self)
+        delegate?.characterInteractionOverlayDidRequestConversation(self)
         return true
     }
 

@@ -1397,14 +1397,11 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
-    func testConcurrentRequestsAndResolvedNotificationRemovesOnlyMatchingCard() async {
+    func testConcurrentRequestsRemainQueuedUntilMatchingResolution() async {
         let service = FakeCodexService()
-        let store = InMemoryPetPreferencesStore(
-            preferences: PetPreferences(isCollapsed: true)
-        )
         let session = PetSession(
             serviceFactory: { service },
-            preferencesStore: store,
+            preferencesStore: InMemoryPetPreferencesStore(),
             cwd: "/tmp"
         )
         await session.connect()
