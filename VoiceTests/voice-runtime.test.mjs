@@ -12,6 +12,16 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+async function rejectionSoon(promise) {
+  return await Promise.race([
+    promise.then(
+      () => ({ error: null }),
+      (error) => ({ error }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), 25)),
+  ]);
+}
+
 class FakeTrack {
   constructor(kind = "audio") {
     this.kind = kind;
@@ -191,11 +201,42 @@ test("closeTransport is idempotent and closes channel and peer", async () => {
   assert.equal(peer.createdChannels[0].closeCalls, 1); assert.equal(peer.closeCalls, 1);
 });
 
-test("stopMedia settles pending permission, offer, ICE, and answer operations", async () => {
+test("stopMedia settles pending permission", async () => {
   const media = deferred(); const { runtime } = makeRuntime({ media });
   const pending = runtime.start("1"); runtime.stopMedia("1");
   await assert.rejects(pending, (error) => error.name === "AbortError");
   media.resolve(new FakeStream([new FakeTrack()]));
+});
+
+test("stopMedia settles a pending offer", async () => {
+  const offer = deferred(); const peer = new FakePeer(); peer.offer = offer;
+  const { runtime } = makeRuntime({ peer });
+  const pending = runtime.start("1");
+  await new Promise((resolve) => setImmediate(resolve));
+  runtime.stopMedia("1");
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  offer.resolve({ type: "offer", sdp: "late" });
+});
+
+test("stopMedia settles incomplete ICE without a later peer event", async () => {
+  const peer = new FakePeer(); peer.iceGatheringState = "gathering";
+  const { runtime } = makeRuntime({ peer });
+  const pending = runtime.start("1");
+  await new Promise((resolve) => setImmediate(resolve));
+  runtime.stopMedia("1");
+  const outcome = await rejectionSoon(pending);
+  assert.equal(outcome.timedOut, undefined);
+  assert.equal(outcome.error?.name, "AbortError");
+});
+
+test("stopMedia settles a pending applyAnswer", async () => {
+  const answer = deferred(); const peer = new FakePeer(); peer.answer = answer;
+  const { runtime } = makeRuntime({ peer });
+  await runtime.start("1");
+  const pending = runtime.applyAnswer("1", "answer-sdp");
+  runtime.stopMedia("1");
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  answer.resolve();
 });
 
 test("every failed start path releases acquired media", async () => {

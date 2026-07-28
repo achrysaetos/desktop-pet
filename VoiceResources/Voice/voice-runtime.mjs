@@ -108,7 +108,7 @@ export function createVoiceRuntime({ adapter, emit }) {
     const peer = record.peer;
     if (peer.iceConnectionState === "failed" || peer.connectionState === "failed") throw new Error("Peer connection failed.");
     if (peer.iceGatheringState === "complete") return;
-    await new Promise((resolve, reject) => {
+    const iceWait = new Promise((resolve, reject) => {
       const settle = (callback, value) => {
         removeAll(record.operationCleanups);
         callback(value);
@@ -124,6 +124,7 @@ export function createVoiceRuntime({ adapter, emit }) {
       listen(record, peer, "connectionstatechange", failed, true);
       if (record.cancelled) settle(reject, abortError());
     });
+    await Promise.race([iceWait, record.cancelPromise]);
     if (!mayUseMedia(record.generation)) throw abortError();
   }
 
