@@ -39,6 +39,18 @@ struct VoiceFailure: Equatable, Sendable {
     let retryGate: VoiceRetryGate
 }
 
+enum LiveVoiceEndReason: Equatable, Sendable {
+    case user
+    case selectionChange
+    case disconnect
+    case reconnect
+    case systemSleep
+    case sessionLock
+    case mediaProcessTermination
+    case applicationTermination
+    case failure(VoiceFailure)
+}
+
 struct LiveVoiceCaption: Equatable, Sendable {
     let role: RealtimeTranscriptRole
     let text: String

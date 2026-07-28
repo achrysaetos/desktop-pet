@@ -166,7 +166,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         private var localMediaStopTask:
             Task<Result<Void, VoiceMediaHostError>, Never>?
         @MainActor
-        private var disposalTask: Task<Void, Never>?
+        private var terminalTask: Task<Void, Never>?
 
         init(host: any VoiceMediaHosting) {
             self.host = host
@@ -190,13 +190,59 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
 
         @MainActor
-        func beginOutlivingTeardown() {
-            let stopTask = stopLocalMedia()
-            guard disposalTask == nil else { return }
-            disposalTask = Task { @MainActor [host] in
-                _ = await stopTask.value
+        func closeAndDispose() -> Task<Void, Never> {
+            if let terminalTask {
+                return terminalTask
+            }
+            let closeTask = host.closeTransport()
+            let task = Task { @MainActor [host] in
+                await closeTask.value
                 host.dispose()
             }
+            terminalTask = task
+            return task
+        }
+
+        @MainActor
+        func beginOutlivingTeardown() {
+            let stopTask = stopLocalMedia()
+            guard terminalTask == nil else { return }
+            terminalTask = Task { @MainActor [host] in
+                _ = await stopTask.value
+                await host.closeTransport().value
+                host.dispose()
+            }
+        }
+    }
+
+    @MainActor
+    private final class TeardownBarrier {
+        private var isSettled = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if isSettled { return }
+            await withCheckedContinuation { continuation in
+                if isSettled {
+                    continuation.resume()
+                } else {
+                    waiters.append(continuation)
+                }
+            }
+        }
+
+        func settle() {
+            guard !isSettled else { return }
+            isSettled = true
+            let continuations = waiters
+            waiters.removeAll()
+            for continuation in continuations {
+                continuation.resume()
+            }
+        }
+
+        var settled: Bool {
+            isSettled
         }
     }
 
@@ -223,6 +269,16 @@ final class LiveVoiceCoordinator: ObservableObject {
     private var localMediaStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
     private var remoteStopTask: Task<Void, Never>?
+    private var remoteDeadlineTask: Task<Void, Never>?
+    private var remoteDeadlineOwner: TaskOwner?
+    private var remoteDeadlineDuration: Duration?
+    private var terminalTeardownTask: Task<Void, Never>?
+    private var terminalTeardownOwner: TaskOwner?
+    private var localBarrier: TeardownBarrier?
+    private var remoteBarrier: TeardownBarrier?
+    private var explicitEndFailure: VoiceFailure?
+    private var localTeardownFailure: VoiceFailure?
+    private var resetAvailability: LiveVoiceAvailability?
     private var userCaption = CaptionAccumulator()
     private var assistantCaption = CaptionAccumulator()
     private var captionPublicationTask: Task<Void, Never>?
@@ -258,6 +314,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         startupTask?.cancel()
         answerApplicationTask?.cancel()
         negotiationDeadlineTask?.cancel()
+        remoteDeadlineTask?.cancel()
         captionPublicationTask?.cancel()
         speakingTailTask?.cancel()
         muteTask?.cancel()
@@ -376,6 +433,11 @@ final class LiveVoiceCoordinator: ObservableObject {
         guard mayStartFromCurrentState, let mediaMount else { return false }
 
         resetTransientPresentation()
+        localBarrier = nil
+        remoteBarrier = nil
+        explicitEndFailure = nil
+        localTeardownFailure = nil
+        resetAvailability = nil
         generation &+= 1
         let acceptedGeneration = generation
         publish(
@@ -451,8 +513,53 @@ final class LiveVoiceCoordinator: ObservableObject {
         return true
     }
 
+    func end(reason: LiveVoiceEndReason) {
+        beginAuthoritativeTeardown(
+            reason: reason,
+            resetAvailability: nil
+        )
+    }
+
+    func waitForLocalMediaStop() async {
+        let barrier = localBarrier
+        await barrier?.wait()
+    }
+
+    func waitForRemoteTeardown() async {
+        let barrier = remoteBarrier
+        await barrier?.wait()
+    }
+
+    func connectionDidReset(availability: LiveVoiceAvailability) {
+        if ownsTeardownResources {
+            beginAuthoritativeTeardown(
+                reason: .disconnect,
+                resetAvailability: availability
+            )
+            settleRemoteAfterConnectionReset()
+            return
+        }
+
+        resetTransientPresentation()
+        switch availability {
+        case .available:
+            publish(state: .idle)
+        case let .unavailable(reason):
+            publish(state: .unavailable(reason))
+        }
+    }
+
     private var mayEvaluateStartContext: Bool {
         LiveVoiceStartPolicy.mayEvaluateContext(in: state)
+    }
+
+    private var ownsTeardownResources: Bool {
+        startup != nil
+            || host != nil
+            || remoteTeardown != nil
+            || localMediaStopTask != nil
+            || terminalTeardownTask != nil
+            || state == .stopping
     }
 
     func consume(
@@ -461,27 +568,34 @@ final class LiveVoiceCoordinator: ObservableObject {
     ) {
         switch event {
         case let .started(threadID, sessionID, version):
-            guard ownsActiveThread(
+            let ownsActive = ownsActiveThread(
                 eventThreadID: threadID,
                 selectedThreadID: selectedThreadID
-            ) else { return }
+            )
+            let ownsRetained = ownsRetainedThread(threadID)
+            guard ownsActive || ownsRetained else { return }
             guard version == .v3 else {
-                failActiveStartup(
+                recordRemoteErrorAndTeardown(
                     message: "Codex reported an incompatible Live Voice protocol version.",
                     retryGate: .reconnectRequired
                 )
                 return
             }
-            guard sessionID == nil || sessionID == selectedThreadID else {
-                failActiveStartup(
+            guard sessionID == nil || sessionID == threadID else {
+                recordRemoteErrorAndTeardown(
                     message: "Codex reported an incompatible Live Voice session.",
                     retryGate: .reconnectRequired
                 )
                 return
             }
-            startup?.milestones.startedValidated = true
-            remoteTeardown?.startedValidated = true
-            enterListeningIfReady()
+            if ownsActive {
+                startup?.milestones.startedValidated = true
+                enterListeningIfReady()
+            }
+            if remoteTeardown?.threadID == threadID {
+                remoteTeardown?.startedValidated = true
+                promoteRemoteDeadlineIfNeeded()
+            }
 
         case let .sdp(threadID, answerSDP):
             guard ownsActiveThread(
@@ -497,24 +611,23 @@ final class LiveVoiceCoordinator: ObservableObject {
             )
 
         case let .error(threadID, message):
-            guard ownsActiveThread(
-                eventThreadID: threadID,
-                selectedThreadID: selectedThreadID
-            ) else { return }
+            guard
+                ownsActiveThread(
+                    eventThreadID: threadID,
+                    selectedThreadID: selectedThreadID
+                ) || ownsRetainedThread(threadID)
+            else { return }
             let retryGate: VoiceRetryGate = isConfigurationIncompatibility(
                 message.value
             ) ? .reconnectRequired : .allowed
-            failActiveStartup(message: message.value, retryGate: retryGate)
+            recordRemoteErrorAndTeardown(
+                message: message.value,
+                retryGate: retryGate
+            )
 
         case let .closed(threadID, reason):
-            guard ownsActiveThread(
-                eventThreadID: threadID,
-                selectedThreadID: selectedThreadID
-            ) else { return }
-            failActiveStartup(
-                message: closeFailureMessage(reason),
-                retryGate: .allowed
-            )
+            guard ownsRetainedThread(threadID) else { return }
+            reduceRemoteClose(reason, threadID: threadID)
 
         case let .transcriptDelta(threadID, role, delta):
             guard acceptsTranscript(
@@ -533,9 +646,11 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     func consumeProtocolError(threadID: String?, message: String) {
-        guard let active = startup else { return }
-        guard threadID == nil || threadID == active.threadID else { return }
-        failActiveStartup(
+        guard
+            let ownedThread = startup?.threadID ?? remoteTeardown?.threadID,
+            threadID == nil || threadID == ownedThread
+        else { return }
+        recordRemoteErrorAndTeardown(
             message: message,
             retryGate: .reconnectRequired
         )
@@ -831,6 +946,15 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
         switch result {
         case let .failure(error):
+            if remoteTeardown?.generation == generation, state == .stopping {
+                remoteTeardown?.terminalFailure = sanitizedFailure(
+                    message: displayMessage(
+                        for: error,
+                        fallback: "Codex could not start Live Voice."
+                    ),
+                    retryGate: .allowed
+                )
+            }
             guard ownsStartup(
                 generation: generation,
                 threadID: threadID,
@@ -914,6 +1038,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         case .success:
             if remoteTeardown?.generation == generation {
                 remoteTeardown?.requestAccepted = true
+                promoteRemoteDeadlineIfNeeded()
             }
             guard ownsStartup(
                 generation: generation,
@@ -1039,6 +1164,15 @@ final class LiveVoiceCoordinator: ObservableObject {
             guard self.clearNegotiationDeadlineTask(ifOwnedBy: owner) else {
                 return
             }
+            if
+                didReachDeadline,
+                !Task.isCancelled,
+                self.state == .stopping,
+                self.remoteTeardown?.generation == deadlineGeneration
+            {
+                self.reduceRemoteDeadline(generation: deadlineGeneration)
+                return
+            }
             guard
                 didReachDeadline,
                 !Task.isCancelled,
@@ -1065,98 +1199,150 @@ final class LiveVoiceCoordinator: ObservableObject {
         message: String,
         retryGate: VoiceRetryGate
     ) {
-        guard let failedStartup = startup else { return }
         let failure = sanitizedFailure(
             message: message,
             retryGate: retryGate
         )
+        beginAuthoritativeTeardown(
+            reason: .failure(failure),
+            resetAvailability: nil
+        )
+    }
+
+    private func beginAuthoritativeTeardown(
+        reason: LiveVoiceEndReason,
+        resetAvailability requestedResetAvailability: LiveVoiceAvailability?
+    ) {
+        if let requestedResetAvailability {
+            resetAvailability = requestedResetAvailability
+        }
+        if case let .failure(failure) = reason, explicitEndFailure == nil {
+            explicitEndFailure = failure
+        }
+
+        guard state != .stopping else { return }
+        guard startup != nil || host != nil || remoteTeardown != nil else {
+            return
+        }
+
+        let teardownGeneration = startup?.generation
+            ?? remoteTeardown?.generation
+            ?? host?.generation
+            ?? generation
+        let retainsCaptureDeadline =
+            remoteTeardown?.generation == teardownGeneration
+                && remoteTeardown?.startMayHaveBeenSent == true
+                && remoteTeardown?.requestAccepted == false
+                && remoteTeardown?.startedValidated == false
+                && negotiationDeadlineTask != nil
+
         resetTransientPresentation()
         generation &+= 1
         startup = nil
+        cancelStartupTask()
         cancelAnswerApplicationTask()
-        cancelNegotiationDeadlineTask()
-        publish(state: .stopping)
-
-        if remoteTeardown?.generation == failedStartup.generation {
-            remoteTeardown?.terminalFailure = failure
+        if !retainsCaptureDeadline {
+            cancelNegotiationDeadlineTask()
         }
+        cancelRemoteDeadlineTask()
+        publish(
+            state: .stopping,
+            userCaption: nil,
+            assistantCaption: nil
+        )
 
-        let sentStart = remoteTeardown?.generation == failedStartup.generation
-            && remoteTeardown?.startMayHaveBeenSent == true
-        if !sentStart {
+        localBarrier = TeardownBarrier()
+        remoteBarrier = TeardownBarrier()
+
+        let mayHaveSentStart =
+            remoteTeardown?.generation == teardownGeneration
+                && remoteTeardown?.startMayHaveBeenSent == true
+        if !mayHaveSentStart {
             remoteTeardown = nil
-            cancelStartupTask()
         }
 
-        guard
-            let failedHost = host,
-            let failedHostTeardown = hostTeardown
-        else {
-            if sentStart {
-                enqueueRemoteStopIfNeeded()
+        if
+            let stoppingHost = host,
+            let stoppingHostTeardown = hostTeardown
+        {
+            let hostStopTask = stoppingHostTeardown.stopLocalMedia()
+            localMediaStopTask = Task {
+                @MainActor [
+                    weak self,
+                    weak stoppingHost,
+                    stoppingHostTeardown
+                ] in
+                let result = await hostStopTask.value
+                guard let self, let stoppingHost else { return result }
+                self.finishLocalMediaStop(
+                    result,
+                    host: stoppingHost,
+                    teardown: stoppingHostTeardown,
+                    generation: teardownGeneration
+                )
+                return result
             }
-            if !sentStart {
-                publish(state: .failed(failure))
-            }
+        } else {
+            localBarrier?.settle()
+        }
+
+        guard mayHaveSentStart else {
+            remoteBarrier?.settle()
+            finishTeardownIfReady(generation: teardownGeneration)
             return
         }
-        let hostStopTask = failedHostTeardown.stopLocalMedia()
-        if sentStart {
+
+        if requestedResetAvailability == nil {
             enqueueRemoteStopIfNeeded()
+            if
+                remoteTeardown?.requestAccepted == true
+                    || remoteTeardown?.startedValidated == true
+            {
+                cancelNegotiationDeadlineTask()
+                scheduleRemoteDeadline(
+                    duration: stopTimeout,
+                    generation: teardownGeneration
+                )
+            } else if negotiationDeadlineTask == nil {
+                scheduleRemoteDeadline(
+                    duration: negotiationTimeout,
+                    generation: teardownGeneration
+                )
+            }
         }
-        localMediaStopTask = Task {
-            @MainActor [weak self, weak failedHost, failedHostTeardown] in
-            let result = await hostStopTask.value
-            guard let self, let failedHost else { return result }
-            self.finishLocalMediaStop(
-                result,
-                host: failedHost,
-                teardown: failedHostTeardown,
-                generation: failedStartup.generation,
-                failure: failure,
-                awaitingRemoteTeardown: sentStart
-            )
-            return result
-        }
+        finishTeardownIfReady(generation: teardownGeneration)
     }
 
     private func finishLocalMediaStop(
         _ result: Result<Void, VoiceMediaHostError>,
         host stoppedHost: any VoiceMediaHosting,
         teardown stoppedHostTeardown: HostTeardown,
-        generation failedGeneration: UInt64,
-        failure: VoiceFailure,
-        awaitingRemoteTeardown: Bool
+        generation stoppedGeneration: UInt64
     ) {
         guard
             host === stoppedHost,
             hostTeardown === stoppedHostTeardown
         else { return }
-        stoppedHostTeardown.dispose()
-        host = nil
-        hostTeardown = nil
         localMediaStopTask = nil
-        guard !awaitingRemoteTeardown else { return }
+        localBarrier?.settle()
 
-        switch result {
-        case .success:
-            publish(state: .failed(failure))
-        case let .failure(error):
-            publish(
-                state: .failed(
-                    sanitizedFailure(
-                        message: displayMessage(
-                            for: error,
-                            fallback: "Microphone capture did not release."
-                        ),
-                        retryGate: failure.retryGate
-                    )
-                )
+        if case let .failure(error) = result {
+            let retryGate = explicitEndFailure?.retryGate
+                ?? remoteTeardown?.observedAbnormalClose?.retryGate
+                ?? .allowed
+            localTeardownFailure = sanitizedFailure(
+                message: displayMessage(
+                    for: error,
+                    fallback: "Microphone capture did not release."
+                ),
+                retryGate: retryGate
             )
+            stoppedHostTeardown.dispose()
+            host = nil
+            hostTeardown = nil
         }
-        if remoteTeardown?.generation == failedGeneration {
-            remoteTeardown = nil
-        }
+
+        finishTeardownIfReady(generation: stoppedGeneration)
     }
 
     private func enqueueRemoteStopIfNeeded() {
@@ -1168,15 +1354,288 @@ final class LiveVoiceCoordinator: ObservableObject {
         teardown.stopEnqueued = true
         remoteTeardown = teardown
         remoteStopTask = Task { @MainActor [weak self] in
-            _ = try? await teardown.remote.stopRealtime(
-                threadID: teardown.threadID
-            )
+            let result: AsyncResult<Void>
+            do {
+                try await teardown.remote.stopRealtime(
+                    threadID: teardown.threadID
+                )
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
             guard
                 let self,
                 self.remoteTeardown?.generation == teardown.generation
             else { return }
             self.remoteStopTask = nil
+            if
+                case let .failure(error) = result,
+                self.remoteTeardown?.requestedCloseSeen == false,
+                self.remoteTeardown?.observedAbnormalClose == nil
+            {
+                self.remoteTeardown?.terminalFailure =
+                    self.sanitizedFailure(
+                        message: self.displayMessage(
+                            for: error,
+                            fallback: "Codex could not stop Live Voice."
+                        ),
+                        retryGate: .allowed
+                    )
+            }
         }
+    }
+
+    private func recordRemoteErrorAndTeardown(
+        message: String,
+        retryGate: VoiceRetryGate
+    ) {
+        let failure = sanitizedFailure(
+            message: message,
+            retryGate: retryGate
+        )
+        remoteTeardown?.observedAbnormalClose = failure
+        if state != .stopping {
+            beginAuthoritativeTeardown(
+                reason: .failure(failure),
+                resetAvailability: nil
+            )
+        }
+    }
+
+    private func reduceRemoteClose(
+        _ reason: RealtimeCloseReason,
+        threadID: String
+    ) {
+        guard
+            var teardown = remoteTeardown,
+            teardown.threadID == threadID
+        else { return }
+        let wasSolicited = teardown.stopEnqueued
+
+        switch reason {
+        case .requested:
+            if wasSolicited {
+                teardown.requestedCloseSeen = true
+                if teardown.observedAbnormalClose == nil {
+                    teardown.terminalFailure = nil
+                }
+                remoteTeardown = teardown
+                settleRemoteBarrier(generation: teardown.generation)
+                return
+            }
+
+            let failure = sanitizedFailure(
+                message: "Live Voice closed unexpectedly.",
+                retryGate: .allowed
+            )
+            teardown.observedAbnormalClose = failure
+            remoteTeardown = teardown
+            if state != .stopping {
+                beginAuthoritativeTeardown(
+                    reason: .failure(failure),
+                    resetAvailability: nil
+                )
+            }
+            settleRemoteBarrier(generation: teardown.generation)
+
+        case .transportClosed:
+            if wasSolicited {
+                return
+            }
+            let failure = sanitizedFailure(
+                message: "The Live Voice transport closed unexpectedly.",
+                retryGate: .allowed
+            )
+            teardown.observedAbnormalClose = failure
+            remoteTeardown = teardown
+            if state != .stopping {
+                beginAuthoritativeTeardown(
+                    reason: .failure(failure),
+                    resetAvailability: nil
+                )
+            }
+            settleRemoteBarrier(generation: teardown.generation)
+
+        case .error, .other:
+            let failure = sanitizedFailure(
+                message: closeFailureMessage(reason),
+                retryGate: .allowed
+            )
+            teardown.observedAbnormalClose = failure
+            remoteTeardown = teardown
+            if state != .stopping {
+                beginAuthoritativeTeardown(
+                    reason: .failure(failure),
+                    resetAvailability: nil
+                )
+            }
+            settleRemoteBarrier(generation: teardown.generation)
+        }
+    }
+
+    private func promoteRemoteDeadlineIfNeeded() {
+        guard
+            state == .stopping,
+            let teardown = remoteTeardown,
+            teardown.requestAccepted || teardown.startedValidated,
+            remoteBarrier?.settled == false,
+            remoteDeadlineDuration != stopTimeout
+        else { return }
+        cancelNegotiationDeadlineTask()
+        cancelRemoteDeadlineTask()
+        scheduleRemoteDeadline(
+            duration: stopTimeout,
+            generation: teardown.generation
+        )
+    }
+
+    private func scheduleRemoteDeadline(
+        duration: Duration,
+        generation deadlineGeneration: UInt64
+    ) {
+        guard remoteDeadlineTask == nil else { return }
+        let deadlineSleeper = sleeper
+        let owner = makeTaskOwner(generation: deadlineGeneration)
+        remoteDeadlineOwner = owner
+        remoteDeadlineDuration = duration
+        remoteDeadlineTask = Task {
+            @MainActor [weak self, deadlineSleeper] in
+            let didReachDeadline: Bool
+            do {
+                try await deadlineSleeper.sleep(for: duration)
+                didReachDeadline = true
+            } catch {
+                didReachDeadline = false
+            }
+            guard let self else { return }
+            guard self.clearRemoteDeadlineTask(ifOwnedBy: owner) else {
+                return
+            }
+            guard didReachDeadline, !Task.isCancelled else { return }
+            self.reduceRemoteDeadline(generation: deadlineGeneration)
+        }
+    }
+
+    private func reduceRemoteDeadline(generation deadlineGeneration: UInt64) {
+        guard
+            remoteTeardown?.generation == deadlineGeneration,
+            remoteBarrier?.settled == false
+        else { return }
+        if let existing = explicitEndFailure {
+            remoteTeardown?.terminalFailure = VoiceFailure(
+                message: existing.message,
+                retryGate: .reconnectRequired
+            )
+            explicitEndFailure = nil
+        } else {
+            remoteTeardown?.terminalFailure = sanitizedFailure(
+                message: "Live Voice remote state is unknown; reconnect before retrying.",
+                retryGate: .reconnectRequired
+            )
+        }
+        settleRemoteBarrier(generation: deadlineGeneration)
+    }
+
+    private func settleRemoteAfterConnectionReset() {
+        guard let teardown = remoteTeardown else {
+            remoteBarrier?.settle()
+            finishTeardownIfReady(generation: generation)
+            return
+        }
+        remoteTeardown?.terminalFailure = nil
+        cancelNegotiationDeadlineTask()
+        cancelRemoteDeadlineTask()
+        settleRemoteBarrier(generation: teardown.generation)
+    }
+
+    private func settleRemoteBarrier(generation settledGeneration: UInt64) {
+        guard
+            remoteTeardown?.generation == settledGeneration,
+            remoteBarrier?.settled == false
+        else { return }
+        cancelNegotiationDeadlineTask()
+        cancelRemoteDeadlineTask()
+        remoteBarrier?.settle()
+        finishTeardownIfReady(generation: settledGeneration)
+    }
+
+    private func finishTeardownIfReady(generation teardownGeneration: UInt64) {
+        guard
+            localBarrier?.settled == true,
+            remoteBarrier?.settled == true,
+            terminalTeardownTask == nil
+        else { return }
+
+        guard
+            let terminalHost = host,
+            let terminalHostTeardown = hostTeardown
+        else {
+            finishTerminalPresentation(generation: teardownGeneration)
+            return
+        }
+
+        let owner = makeTaskOwner(generation: teardownGeneration)
+        terminalTeardownOwner = owner
+        let closeTask = terminalHostTeardown.closeAndDispose()
+        terminalTeardownTask = Task {
+            @MainActor [
+                weak self,
+                weak terminalHost,
+                terminalHostTeardown
+            ] in
+            await closeTask.value
+            guard let self else { return }
+            guard self.terminalTeardownOwner == owner else { return }
+            self.terminalTeardownTask = nil
+            self.terminalTeardownOwner = nil
+            if
+                let terminalHost,
+                self.host === terminalHost,
+                self.hostTeardown === terminalHostTeardown
+            {
+                self.host = nil
+                self.hostTeardown = nil
+            }
+            self.finishTerminalPresentation(
+                generation: teardownGeneration
+            )
+        }
+    }
+
+    private func finishTerminalPresentation(generation teardownGeneration: UInt64) {
+        guard
+            localBarrier?.settled == true,
+            remoteBarrier?.settled == true
+        else { return }
+
+        let remote = remoteTeardown?.generation == teardownGeneration
+            ? remoteTeardown
+            : nil
+        let failure = localTeardownFailure
+            ?? explicitEndFailure
+            ?? remote?.observedAbnormalClose
+            ?? remote?.terminalFailure
+        remoteTeardown = nil
+        remoteStopTask = nil
+        cancelNegotiationDeadlineTask()
+        cancelRemoteDeadlineTask()
+
+        if let failure {
+            publish(state: .failed(failure))
+        } else if let resetAvailability {
+            switch resetAvailability {
+            case .available:
+                publish(state: .idle)
+            case let .unavailable(reason):
+                publish(state: .unavailable(reason))
+            }
+        } else {
+            publish(state: .idle)
+        }
+
+        explicitEndFailure = nil
+        localTeardownFailure = nil
+        resetAvailability = nil
     }
 
     private func finishFailureWithoutHost(
@@ -1246,6 +1705,24 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     @discardableResult
+    private func clearRemoteDeadlineTask(
+        ifOwnedBy owner: TaskOwner
+    ) -> Bool {
+        guard remoteDeadlineOwner == owner else { return false }
+        remoteDeadlineTask = nil
+        remoteDeadlineOwner = nil
+        remoteDeadlineDuration = nil
+        return true
+    }
+
+    private func cancelRemoteDeadlineTask() {
+        remoteDeadlineTask?.cancel()
+        remoteDeadlineTask = nil
+        remoteDeadlineOwner = nil
+        remoteDeadlineDuration = nil
+    }
+
+    @discardableResult
     private func clearCaptionPublicationTask(
         ifOwnedBy owner: TaskOwner
     ) -> Bool {
@@ -1306,6 +1783,10 @@ final class LiveVoiceCoordinator: ObservableObject {
         guard let startup else { return false }
         return startup.threadID == eventThreadID
             && selectedThreadID == startup.threadID
+    }
+
+    private func ownsRetainedThread(_ eventThreadID: String) -> Bool {
+        remoteTeardown?.threadID == eventThreadID
     }
 
     private func ownsActiveGeneration(_ eventGeneration: UInt64) -> Bool {
