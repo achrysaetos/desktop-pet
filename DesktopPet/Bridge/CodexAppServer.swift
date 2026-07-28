@@ -33,6 +33,8 @@ enum CodexWriterLifecycleEvent: Equatable, Sendable {
 }
 
 actor CodexAppServer {
+    @TaskLocal private static var applicationDeliveryEpoch: UInt64?
+
     private let transport: any RPCTransport
     private let requestTimeout: Duration
     private let requestCompletionObserver: (@Sendable (String) async -> Void)?
@@ -40,7 +42,7 @@ actor CodexAppServer {
 
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private var eventHandlerEpoch: UInt64?
-    private var inFlightEventDelivery: InFlightEventDelivery?
+    private var eventDeliveryDrain: EventDeliveryDrain?
     private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
     private var connectionPhase: ConnectionPhase = .idle
@@ -83,6 +85,12 @@ actor CodexAppServer {
         realtimeAvailable = false
         self.eventHandler = eventHandler
         eventHandlerEpoch = connectionEpoch
+        eventDeliveryDrain = EventDeliveryDrain(
+            connectionEpoch: connectionEpoch,
+            isAdmitting: true,
+            activeCount: 0,
+            completion: EventDeliveryCompletion()
+        )
         do {
             let startInfo = try await transport.start { [weak self] event in
                 await self?.handle(event, connectionEpoch: connectionEpoch)
@@ -306,7 +314,15 @@ actor CodexAppServer {
     }
 
     func disconnect() async {
-        if case .shuttingDown = connectionPhase { return }
+        if let deliveryEpoch = Self.applicationDeliveryEpoch {
+            guard connectionPhase.epoch == deliveryEpoch else { return }
+            scheduleShutdown(
+                message: "Disconnected",
+                publish: false,
+                connectionEpoch: deliveryEpoch
+            )
+            return
+        }
         await shutDown(message: "Disconnected", publish: false)
     }
 
@@ -666,6 +682,13 @@ actor CodexAppServer {
             return Task {}
         }
         self.connectionPhase = .shuttingDown(connectionEpoch)
+        if
+            var drain = eventDeliveryDrain,
+            drain.connectionEpoch == connectionEpoch
+        {
+            drain.isAdmitting = false
+            eventDeliveryDrain = drain
+        }
         realtimeAvailable = false
         let oldGeneration = writerGeneration
         writerGeneration &+= 1
@@ -727,21 +750,24 @@ actor CodexAppServer {
         await state.inFlightReceipt?.completion?.resolve(.failure(error))
         await transport.stop()
         await state.worker?.value
+        await waitForEventDeliveryDrain(connectionEpoch: state.connectionEpoch)
         if
-            let delivery = inFlightEventDelivery,
-            delivery.connectionEpoch == state.connectionEpoch
+            publish,
+            eventHandlerEpoch == state.connectionEpoch,
+            let eventHandler
         {
-            await delivery.completion.wait()
-        }
-        if publish {
-            await self.publish(
-                .disconnected(message),
-                connectionEpoch: state.connectionEpoch
-            )
+            await Self.$applicationDeliveryEpoch.withValue(
+                state.connectionEpoch
+            ) {
+                await eventHandler(.disconnected(message))
+            }
         }
         if eventHandlerEpoch == state.connectionEpoch {
             eventHandler = nil
             eventHandlerEpoch = nil
+        }
+        if eventDeliveryDrain?.connectionEpoch == state.connectionEpoch {
+            eventDeliveryDrain = nil
         }
         if connectionPhase == .shuttingDown(state.connectionEpoch) {
             connectionPhase = .idle
@@ -756,19 +782,41 @@ actor CodexAppServer {
         guard
             eventHandlerEpoch == connectionEpoch,
             isCallbackEpochActive(connectionEpoch),
-            let eventHandler
+            let eventHandler,
+            var drain = eventDeliveryDrain,
+            drain.connectionEpoch == connectionEpoch,
+            drain.isAdmitting
         else { return }
 
-        let completion = EventDeliveryCompletion()
-        inFlightEventDelivery = InFlightEventDelivery(
-            connectionEpoch: connectionEpoch,
-            completion: completion
-        )
-        await eventHandler(event)
-        if inFlightEventDelivery?.completion === completion {
-            inFlightEventDelivery = nil
+        drain.activeCount += 1
+        eventDeliveryDrain = drain
+        await Self.$applicationDeliveryEpoch.withValue(connectionEpoch) {
+            await eventHandler(event)
         }
-        await completion.complete()
+        await finishEventDelivery(connectionEpoch: connectionEpoch)
+    }
+
+    private func finishEventDelivery(connectionEpoch: UInt64) async {
+        guard
+            var drain = eventDeliveryDrain,
+            drain.connectionEpoch == connectionEpoch,
+            drain.activeCount > 0
+        else { return }
+        drain.activeCount -= 1
+        let didFinishClosedDrain = !drain.isAdmitting && drain.activeCount == 0
+        eventDeliveryDrain = drain
+        if didFinishClosedDrain {
+            await drain.completion.complete()
+        }
+    }
+
+    private func waitForEventDeliveryDrain(connectionEpoch: UInt64) async {
+        guard
+            let drain = eventDeliveryDrain,
+            drain.connectionEpoch == connectionEpoch,
+            drain.activeCount > 0
+        else { return }
+        await drain.completion.wait()
     }
 
     private func requireConnection() throws -> UInt64 {
@@ -1027,8 +1075,10 @@ private struct WriterShutdownState: Sendable {
     let requests: [PendingRequest]
 }
 
-private struct InFlightEventDelivery: Sendable {
+private struct EventDeliveryDrain: Sendable {
     let connectionEpoch: UInt64
+    var isAdmitting: Bool
+    var activeCount: Int
     let completion: EventDeliveryCompletion
 }
 

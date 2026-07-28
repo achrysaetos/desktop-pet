@@ -1121,6 +1121,201 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(disconnectedCount, 1)
     }
 
+    func testShutdownDrainsOverlappingApplicationReductionsAndRejectsLateEvents() async throws {
+        let stopGate = AsyncStopGate()
+        let transport = TestRPCTransport(stopGate: stopGate)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let olderGate = AsyncEventGate()
+        let newerGate = AsyncEventGate()
+        let trace = ApplicationDeliveryTrace()
+        let disconnectedEntered = expectation(
+            description: "disconnected entered while older reduction was blocked"
+        )
+        disconnectedEntered.isInverted = true
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                switch event.deltaText {
+                case "older":
+                    await trace.record("older-entered")
+                    await olderGate.wait()
+                    await trace.record("older-completed")
+                case "newer":
+                    await trace.record("newer-entered")
+                    await newerGate.wait()
+                    await trace.record("newer-completed")
+                case "late":
+                    await trace.record("late-entered")
+                default:
+                    if case .disconnected = event {
+                        await trace.record("disconnected")
+                        disconnectedEntered.fulfill()
+                    }
+                }
+            }
+        )
+
+        let olderDelivery = Task {
+            await transport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("older-item"),
+                        "delta": .string("older"),
+                    ])
+                )
+            )
+        }
+        await olderGate.waitUntilEntered()
+
+        let newerDelivery = Task {
+            await transport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("newer-item"),
+                        "delta": .string("newer"),
+                    ])
+                )
+            )
+        }
+        await newerGate.waitUntilEntered()
+        await newerGate.open()
+        await newerDelivery.value
+
+        let termination = Task {
+            await transport.terminate(exitCode: 7, stderr: "closed")
+        }
+        await stopGate.waitUntilEntered()
+        let lateDelivery = Task {
+            await transport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("late-item"),
+                        "delta": .string("late"),
+                    ])
+                ),
+                handlerAt: 0
+            )
+        }
+        await lateDelivery.value
+        await stopGate.open()
+        await fulfillment(of: [disconnectedEntered], timeout: 0.1)
+
+        await olderGate.open()
+        await olderDelivery.value
+        await termination.value
+
+        let entries = await trace.entries
+        XCTAssertEqual(entries, [
+            "older-entered",
+            "newer-entered",
+            "newer-completed",
+            "older-completed",
+            "disconnected",
+        ])
+    }
+
+    func testNonterminalHandlerDisconnectDoesNotAwaitItsOwnDelivery() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let handlerEntry = AsyncEventGate()
+        let handlerCompletion = CompletionState()
+        let reentrantDisconnectReturned = expectation(
+            description: "nonterminal handler disconnect returned"
+        )
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                guard case .agentDelta = event else { return }
+                await handlerEntry.signalEntry()
+                await server.disconnect()
+                await handlerCompletion.markComplete()
+                reentrantDisconnectReturned.fulfill()
+            }
+        )
+
+        let delivery = Task {
+            await transport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("item"),
+                        "delta": .string("first"),
+                    ])
+                )
+            )
+        }
+        await handlerEntry.waitUntilEntered()
+        await fulfillment(of: [reentrantDisconnectReturned], timeout: 0.2)
+
+        if await handlerCompletion.isComplete {
+            await delivery.value
+            await server.disconnect()
+        }
+    }
+
+    func testExternalDuplicateDisconnectWaitsForShutdownBeforeReconnect() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let terminalGate = AsyncEventGate()
+        let duplicateDisconnectReturned = expectation(
+            description: "external duplicate disconnect returned during shutdown"
+        )
+        duplicateDisconnectReturned.isInverted = true
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                guard case .disconnected = event else { return }
+                await terminalGate.wait()
+            }
+        )
+
+        let termination = Task {
+            await transport.terminate(exitCode: 7, stderr: "closed")
+        }
+        await terminalGate.waitUntilEntered()
+        let duplicateDisconnect = Task {
+            await server.disconnect()
+            duplicateDisconnectReturned.fulfill()
+        }
+        await fulfillment(of: [duplicateDisconnectReturned], timeout: 0.1)
+
+        await terminalGate.open()
+        await termination.value
+        await duplicateDisconnect.value
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let startCallCount = await transport.startCallCount
+        XCTAssertEqual(startCallCount, 2)
+        await server.disconnect()
+    }
+
     func testReentrantDisconnectReturnsInsideTerminalHandler() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
@@ -2578,15 +2773,19 @@ private actor AsyncEventGate {
     }
 
     func wait() async {
+        signalEntry()
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuation in
+            openWaiters.append(continuation)
+        }
+    }
+
+    func signalEntry() {
         isEntered = true
         let waiters = entryWaiters
         entryWaiters.removeAll()
         for waiter in waiters {
             waiter.resume()
-        }
-        guard !isOpen else { return }
-        await withCheckedContinuation { continuation in
-            openWaiters.append(continuation)
         }
     }
 
