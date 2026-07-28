@@ -737,6 +737,49 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertTrue(message.contains("Malformed app-server message"))
     }
 
+    func testMalformedRealtimeNotificationPublishesLocalErrorAndKeepsConnectionUsable() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
+
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "thread/realtime/sdp",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "sdp": .string(String(repeating: "a", count: RealtimeLimits.sdpBytes + 1)),
+                ])
+            )
+        )
+        guard case let .realtimeProtocolError(threadID, message) = await events.next() else {
+            return XCTFail("Expected local realtime protocol error")
+        }
+        XCTAssertEqual(threadID, "thread-1")
+        XCTAssertTrue(message.contains("thread/realtime/sdp"))
+
+        let models = Task { try await server.listModels() }
+        let requestValue = await outgoing.next()
+        let requestData = try XCTUnwrap(requestValue)
+        guard case let .request(id, method, _) = try RPCMessageCodec.decode(requestData) else {
+            return XCTFail("Expected model/list request")
+        }
+        XCTAssertEqual(method, "model/list")
+        await transport.receive(
+            try RPCWireEncoder.response(id: id, result: .object(["data": .array([])]))
+        )
+        let receivedModels = try await models.value
+        XCTAssertEqual(receivedModels, [])
+        await server.disconnect()
+    }
+
     func testEventsAreIgnoredOnceShutdownBegins() async throws {
         let stopGate = AsyncStopGate()
         let transport = TestRPCTransport(stopGate: stopGate)

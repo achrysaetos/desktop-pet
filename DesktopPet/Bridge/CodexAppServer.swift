@@ -288,8 +288,13 @@ actor CodexAppServer {
             finishRequest(id: id, with: .failure(error))
 
         case let .notification(method, params):
-            if let event = try CodexEventMapper.map(method: method, params: params) {
+            switch try CodexEventMapper.map(method: method, params: params) {
+            case let .event(event):
                 await publish(event)
+            case .ignored:
+                break
+            case let .realtimeInvalid(threadID, message):
+                await publish(.realtimeProtocolError(threadID: threadID, message: message))
             }
 
         case let .request(id, method, params):

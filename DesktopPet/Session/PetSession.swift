@@ -815,6 +815,9 @@ final class PetSession: ObservableObject {
             lastError = message
             operationalError = message
 
+        case .realtime, .realtimeProtocolError:
+            break
+
         case let .disconnected(message):
             selectionGeneration &+= 1
             connectionState = .disconnected
@@ -873,7 +876,8 @@ final class PetSession: ObservableObject {
             let .retryingError(threadID, turnID, _, _):
             (threadID, turnID)
         case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
-            .requestResolved, .compatibilityError, .disconnected:
+            .requestResolved, .compatibilityError, .realtime, .realtimeProtocolError,
+            .disconnected:
             nil
         }
     }
@@ -888,7 +892,8 @@ final class PetSession: ObservableObject {
             case .turnCompleted:
                 isActive = false
             case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
-                .requestResolved, .compatibilityError, .disconnected:
+                .requestResolved, .compatibilityError, .realtime, .realtimeProtocolError,
+                .disconnected:
                 break
             }
         }
@@ -921,7 +926,7 @@ final class PetSession: ObservableObject {
         case let .compatibilityError(threadID, _, _):
             threadID
         case .connected, .threadReady, .agentDelta, .itemStarted, .itemCompleted,
-            .retryingError, .disconnected:
+            .retryingError, .realtime, .realtimeProtocolError, .disconnected:
             nil
         }
     }
