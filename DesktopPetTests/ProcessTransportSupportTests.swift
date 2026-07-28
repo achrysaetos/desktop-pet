@@ -356,7 +356,7 @@ final class ProcessTransportSupportTests: XCTestCase {
 
         await gate.open()
         _ = try await firstStart.value
-        try await waitForTransportFile(at: launchFileURL, for: .seconds(1))
+        try await waitForTransportLineCount(1, in: launchFileURL, for: .seconds(1))
         await transport.stop()
         let launches = try String(contentsOf: launchFileURL, encoding: .utf8)
         XCTAssertEqual(launches.split(whereSeparator: { $0.isNewline }).count, 1)

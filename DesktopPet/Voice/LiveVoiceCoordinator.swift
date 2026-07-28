@@ -1460,7 +1460,6 @@ final class LiveVoiceCoordinator: ObservableObject {
                     resetAvailability: nil
                 )
             }
-            settleRemoteBarrier(generation: teardown.generation)
 
         case .transportClosed:
             if wasSolicited {
@@ -1478,7 +1477,6 @@ final class LiveVoiceCoordinator: ObservableObject {
                     resetAvailability: nil
                 )
             }
-            settleRemoteBarrier(generation: teardown.generation)
 
         case .error, .other:
             let failure = sanitizedFailure(
@@ -1493,7 +1491,6 @@ final class LiveVoiceCoordinator: ObservableObject {
                     resetAvailability: nil
                 )
             }
-            settleRemoteBarrier(generation: teardown.generation)
         }
     }
 
@@ -1545,6 +1542,10 @@ final class LiveVoiceCoordinator: ObservableObject {
             remoteTeardown?.generation == deadlineGeneration,
             remoteBarrier?.settled == false
         else { return }
+        if remoteTeardown?.observedAbnormalClose != nil {
+            settleRemoteBarrier(generation: deadlineGeneration)
+            return
+        }
         if
             let existing = explicitEndFailure
                 ?? remoteTeardown?.nonCloseFailure

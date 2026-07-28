@@ -2079,7 +2079,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.disposeEffectiveCount, 1)
     }
 
-    func testWellFormedAbnormalClosePreservesFailureButPermitsExplicitRetry() async {
+    func testWellFormedAbnormalCloseBlocksRetryUntilRequestedBarrier() async {
         let cases: [(String, RealtimeCloseReason)] = [
             ("null", .other(nil)),
             ("unknown", .other("mystery")),
@@ -2093,6 +2093,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             await Task.yield()
             harness.coordinator.end(reason: .user)
             await eventually { harness.remote.stopRequests.count == 1 }
+            var remoteTeardownFinished = false
+            Task { @MainActor in
+                await harness.coordinator.waitForRemoteTeardown()
+                remoteTeardownFinished = true
+            }
+            await Task.yield()
+            XCTAssertFalse(remoteTeardownFinished, name)
             host.resolveLocalStop(.success(()))
             harness.remote.resolveStop(.failure(.unavailable))
             harness.coordinator.consume(
@@ -2100,8 +2107,28 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                 selectedThreadID: "thread-1"
             )
 
+            await Task.yield()
+            XCTAssertFalse(remoteTeardownFinished, name)
+            XCTAssertEqual(harness.coordinator.state, .stopping, name)
+            XCTAssertEqual(host.disposeEffectiveCount, 0, name)
+            XCTAssertFalse(
+                harness.coordinator.start(
+                    context: startContext(),
+                    remote: harness.remote
+                ),
+                name
+            )
+            XCTAssertEqual(harness.hosts.count, 1, name)
+
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: .requested),
+                selectedThreadID: "thread-1"
+            )
             await eventually {
-                guard case let .failed(failure) = harness.coordinator.state else {
+                guard
+                    remoteTeardownFinished,
+                    case let .failed(failure) = harness.coordinator.state
+                else {
                     return false
                 }
                 return failure.retryGate == .allowed
@@ -2121,6 +2148,55 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testWellFormedAbnormalCloseAtDeadlinePreservesRetryableFailure() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        harness.remote.resolveStart(.success(()))
+        await eventually {
+            harness.remote.startCompletionCount == 1
+        }
+        harness.coordinator.end(reason: .user)
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+                && harness.sleeper.activeDurations.contains(.seconds(2))
+        }
+        host.resolveLocalStop(.success(()))
+        harness.remote.resolveStop(.success(()))
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .error),
+            selectedThreadID: "thread-1"
+        )
+
+        await Task.yield()
+        XCTAssertEqual(harness.coordinator.state, .stopping)
+        XCTAssertFalse(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        harness.sleeper.fireFirst(duration: .seconds(2))
+        await eventually {
+            guard case let .failed(failure) = harness.coordinator.state else {
+                return false
+            }
+            return failure.message == "Codex closed Live Voice because of an error."
+                && failure.retryGate == .allowed
+        }
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        let retryHost = harness.hosts[1]
+        harness.coordinator.end(reason: .user)
+        retryHost.resolveLocalStop(.success(()))
+        await eventually {
+            harness.coordinator.state == .idle
+        }
+    }
+
     func testUnsolicitedRequestedAndTransportCloseAreAbnormalAndStartCleanup() async {
         for reason in [
             RealtimeCloseReason.requested,
@@ -2136,10 +2212,33 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             XCTAssertEqual(harness.coordinator.state, .stopping)
             XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
             await eventually { harness.remote.stopRequests == ["thread-1"] }
+            var remoteTeardownFinished = false
+            Task { @MainActor in
+                await harness.coordinator.waitForRemoteTeardown()
+                remoteTeardownFinished = true
+            }
+            await Task.yield()
+            XCTAssertFalse(remoteTeardownFinished)
             host.resolveLocalStop(.success(()))
             harness.remote.resolveStop(.success(()))
+            await Task.yield()
+            XCTAssertFalse(remoteTeardownFinished)
+            XCTAssertEqual(harness.coordinator.state, .stopping)
+            XCTAssertFalse(
+                harness.coordinator.start(
+                    context: startContext(),
+                    remote: harness.remote
+                )
+            )
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: .requested),
+                selectedThreadID: "thread-1"
+            )
             await eventually {
-                guard case let .failed(failure) = harness.coordinator.state else {
+                guard
+                    remoteTeardownFinished,
+                    case let .failed(failure) = harness.coordinator.state
+                else {
                     return false
                 }
                 return failure.retryGate == .allowed
@@ -2357,6 +2456,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                 harness.remote.resolveStart(.success(()))
                 host.resolveLocalStop(.success(()))
                 harness.remote.resolveStop(.success(()))
+                harness.coordinator.consume(
+                    .closed(
+                        threadID: "thread-1",
+                        reason: .requested
+                    ),
+                    selectedThreadID: "thread-1"
+                )
                 await eventually {
                     if case .failed = harness.coordinator.state {
                         return true

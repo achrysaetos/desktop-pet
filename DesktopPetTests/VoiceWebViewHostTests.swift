@@ -922,7 +922,7 @@ final class VoiceWebViewHostTests: XCTestCase {
         }
         XCTAssertEqual(fixture.operations.captureStateRequests.first, .muted)
 
-        await sleeper.resumeAll()
+        await sleeper.resumeCurrentOrNextSleep()
         assertFailure(await stop.value, equals: .captureDidNotRelease)
         XCTAssertEqual(fixture.mount.unmountedViews.count, 1)
         XCTAssertNil(fixture.host.webView)
@@ -1149,7 +1149,7 @@ final class VoiceWebViewHostTests: XCTestCase {
         }
         fixture.host.dispose()
 
-        await sleeper.resumeAll()
+        await sleeper.resumeCurrentOrNextSleep()
         await close.value
         await waitUntil { fixture.host.webView == nil }
         XCTAssertEqual(fixture.mount.unmountedViews.count, 1)
@@ -1690,22 +1690,52 @@ private final class VoiceOperationsFake: VoiceWebViewOperating {
 }
 
 private actor VoiceManualSleeper {
-    private var continuations: [
-        CheckedContinuation<Void, any Error>
-    ] = []
+    private struct Request {
+        let id: UInt64
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private var nextID: UInt64 = 0
+    private var requests: [Request] = []
+    private var resumePermits = 0
 
     func sleep(_ duration: Duration) async throws {
-        try await withCheckedThrowingContinuation {
-            continuations.append($0)
+        try Task.checkCancellation()
+        if resumePermits > 0 {
+            resumePermits -= 1
+            return
+        }
+        nextID &+= 1
+        let id = nextID
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation {
+                requests.append(Request(id: id, continuation: $0))
+            }
+        } onCancel: {
+            Task { await self.cancel(id: id) }
         }
     }
 
-    func resumeAll() {
-        let pending = continuations
-        continuations.removeAll()
-        for continuation in pending {
-            continuation.resume()
+    func resumeCurrentOrNextSleep() {
+        guard !requests.isEmpty else {
+            resumePermits += 1
+            return
         }
+        let pending = requests
+        requests.removeAll()
+        for request in pending {
+            request.continuation.resume()
+        }
+    }
+
+    private func cancel(id: UInt64) {
+        guard let index = requests.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        requests.remove(at: index).continuation.resume(
+            throwing: CancellationError()
+        )
     }
 }
 

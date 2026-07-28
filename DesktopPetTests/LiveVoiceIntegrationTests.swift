@@ -1107,15 +1107,6 @@ private enum IntegrationVoiceOutcome: String, CaseIterable {
     case errorClose
     case nullClose
     case unknownClose
-
-    var remoteCloseAlreadySettled: Bool {
-        switch self {
-        case .requestedClose, .errorClose, .nullClose, .unknownClose:
-            true
-        default:
-            false
-        }
-    }
 }
 
 @MainActor
@@ -1641,15 +1632,13 @@ private final class LiveVoiceIntegrationFixture {
         let stop = try await nextRequest("thread/realtime/stop")
         try await respond(id: stop.id)
         host.resolveLocalStop(.success(()))
-        if !outcome.remoteCloseAlreadySettled {
-            try await notify(
-                "thread/realtime/closed",
-                [
-                    "threadId": .string(threadID),
-                    "reason": .string("requested"),
-                ]
-            )
-        }
+        try await notify(
+            "thread/realtime/closed",
+            [
+                "threadId": .string(threadID),
+                "reason": .string("requested"),
+            ]
+        )
         await eventually {
             if case .failed = self.session.liveVoice.state { return true }
             return false
