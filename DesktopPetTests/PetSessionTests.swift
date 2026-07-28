@@ -5,26 +5,32 @@ import XCTest
 @MainActor
 final class PetSessionTests: XCTestCase {
     func testVoiceStartRequiresVersionedDisclosure() async {
-        let service = FakeCodexService(
-            liveVoiceAvailability: .available
-        )
-        let harness = SessionVoiceHarness()
-        let store = InMemoryPetPreferencesStore(
-            preferences: PetPreferences(
-                voiceDisclosureID: "codex-0.144.0-sqlite-v1"
-            )
-        )
-        let session = PetSession(
-            serviceFactory: { service },
-            preferencesStore: store,
-            cwd: "/tmp",
-            liveVoice: harness.coordinator
-        )
-        await session.connect()
+        let unacceptedDisclosureIDs: [String?] = [
+            nil,
+            "codex-0.144.0-sqlite-v1",
+        ]
+        var staleSession: PetSession?
+        var staleStore: InMemoryPetPreferencesStore?
 
-        XCTAssertTrue(session.needsVoiceDisclosure)
-        XCTAssertFalse(session.startVoice())
-        XCTAssertTrue(harness.hosts.isEmpty)
+        for disclosureID in unacceptedDisclosureIDs {
+            let fixture = await makeConnectedVoiceDisclosureSession(
+                disclosureID: disclosureID
+            )
+
+            XCTAssertTrue(fixture.session.needsVoiceDisclosure)
+            XCTAssertFalse(fixture.session.startVoice())
+            XCTAssertTrue(fixture.harness.hosts.isEmpty)
+
+            if disclosureID != nil {
+                staleSession = fixture.session
+                staleStore = fixture.store
+            }
+        }
+
+        guard let session = staleSession, let store = staleStore else {
+            XCTFail("Missing stale-disclosure fixture")
+            return
+        }
 
         session.acceptVoiceDisclosure()
 
@@ -3186,6 +3192,32 @@ final class PetSessionTests: XCTestCase {
             cwd: "/tmp",
             liveVoice: liveVoice
         )
+    }
+
+    private func makeConnectedVoiceDisclosureSession(
+        disclosureID: String?
+    ) async -> (
+        session: PetSession,
+        store: InMemoryPetPreferencesStore,
+        harness: SessionVoiceHarness
+    ) {
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(
+                voiceDisclosureID: disclosureID
+            )
+        )
+        let harness = SessionVoiceHarness()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store,
+            cwd: "/tmp",
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        return (session, store, harness)
     }
 
     private func startListening(
