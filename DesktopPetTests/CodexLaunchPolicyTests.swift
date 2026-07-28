@@ -112,6 +112,32 @@ final class CodexLaunchPolicyTests: XCTestCase {
         XCTAssertEqual(nonzeroResult, .unavailable)
     }
 
+    func testVersionProbeClassifiesBuildSuffixAndMalformedUTF8Output() async throws {
+        let build = try LaunchPolicyExecutable(
+            body: "#!/bin/sh\nprintf 'codex-cli 0.145.0+local\\n'\n"
+        )
+        let invalidUTF8 = try LaunchPolicyExecutable(
+            body: "#!/bin/sh\nprintf '\\377'\n"
+        )
+        defer {
+            build.remove()
+            invalidUTF8.remove()
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        let buildResult = try await CodexVersionProbe.run(
+            executableURL: build.url,
+            environment: environment
+        )
+        let invalidUTF8Result = try await CodexVersionProbe.run(
+            executableURL: invalidUTF8.url,
+            environment: environment
+        )
+
+        XCTAssertEqual(buildResult, .unsupported(version: "0.145.0+local"))
+        XCTAssertEqual(invalidUTF8Result, .unsupported(version: nil))
+    }
+
     func testVersionProbeUsesInjectedTimeoutAndRethrowsCancellation() async throws {
         let sleeping = try LaunchPolicyExecutable(body: "#!/bin/sh\n/bin/sleep 10\n")
         defer { sleeping.remove() }
