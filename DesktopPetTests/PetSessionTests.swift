@@ -1,8 +1,915 @@
+import AppKit
 import XCTest
 @testable import DesktopPet
 
 @MainActor
 final class PetSessionTests: XCTestCase {
+    func testVoiceStartUsesExactConnectionSelectionAndOrdinaryTurnAuthority() async {
+        let availableService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let availableHarness = SessionVoiceHarness()
+        let availableSession = makeConnectedSession(
+            service: availableService,
+            liveVoice: availableHarness.coordinator
+        )
+
+        XCTAssertFalse(availableSession.startVoice())
+        XCTAssertEqual(
+            availableSession.liveVoice.state,
+            .unavailable(.notConnected)
+        )
+        await availableSession.connect()
+        XCTAssertEqual(availableSession.liveVoice.state, .idle)
+        XCTAssertTrue(availableSession.startVoice())
+        XCTAssertEqual(availableHarness.hosts.count, 1)
+        XCTAssertFalse(availableSession.startVoice())
+
+        let unavailable = LiveVoiceAvailability.unavailable(
+            .unsupportedCodexVersion(expected: "0.145.0", detected: "0.144.4")
+        )
+        let unavailableService = FakeCodexService(
+            liveVoiceAvailability: unavailable
+        )
+        let unavailableHarness = SessionVoiceHarness()
+        let unavailableSession = makeConnectedSession(
+            service: unavailableService,
+            liveVoice: unavailableHarness.coordinator
+        )
+        await unavailableSession.connect()
+
+        XCTAssertFalse(unavailableSession.startVoice())
+        XCTAssertEqual(
+            unavailableSession.liveVoice.state,
+            .unavailable(
+                .unsupportedCodexVersion(
+                    expected: "0.145.0",
+                    detected: "0.144.4"
+                )
+            )
+        )
+
+        let noTaskService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let noTaskHarness = SessionVoiceHarness()
+        let noTaskSession = PetSession(
+            serviceFactory: { noTaskService },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "",
+            liveVoice: noTaskHarness.coordinator
+        )
+        await noTaskSession.connect()
+        XCTAssertFalse(noTaskSession.startVoice())
+        XCTAssertTrue(noTaskHarness.hosts.isEmpty)
+
+        let petTurnService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let petTurnHarness = SessionVoiceHarness()
+        let petTurnSession = makeConnectedSession(
+            service: petTurnService,
+            liveVoice: petTurnHarness.coordinator
+        )
+        await petTurnSession.connect()
+        petTurnSession.composerText = "ordinary text turn"
+        let petTurnDidSend = await petTurnSession.send()
+        XCTAssertTrue(petTurnDidSend)
+        XCTAssertNotNil(petTurnSession.petOwnedTurnID)
+        XCTAssertFalse(petTurnSession.startVoice())
+        XCTAssertTrue(petTurnHarness.hosts.isEmpty)
+
+        let externalTurnService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let externalTurnHarness = SessionVoiceHarness()
+        let externalTurnSession = makeConnectedSession(
+            service: externalTurnService,
+            liveVoice: externalTurnHarness.coordinator
+        )
+        await externalTurnSession.connect()
+        externalTurnSession.receive(
+            .turnStarted(threadId: "live-thread", turnId: "delegated-turn")
+        )
+        XCTAssertNil(externalTurnSession.petOwnedTurnID)
+        XCTAssertTrue(externalTurnSession.isTurnActive)
+        XCTAssertFalse(externalTurnSession.startVoice())
+        XCTAssertTrue(externalTurnHarness.hosts.isEmpty)
+    }
+
+    func testVoiceStartRejectsSwitchingAndSubmittingAndHonorsRetryGate() async {
+        let selectionGate = ResponseGate()
+        let selectionService = FakeCodexService(
+            startedThreadIDs: ["live-thread", "replacement-thread"],
+            gatedStartRequestNumber: 2,
+            startGate: selectionGate,
+            liveVoiceAvailability: .available
+        )
+        let selectionHarness = SessionVoiceHarness()
+        let selectionSession = makeConnectedSession(
+            service: selectionService,
+            liveVoice: selectionHarness.coordinator
+        )
+        await selectionSession.connect()
+
+        let replacement = Task { await selectionSession.newTask() }
+        await selectionGate.waitUntilEntered()
+        XCTAssertTrue(selectionSession.isSwitchingThread)
+        XCTAssertFalse(selectionSession.startVoice())
+        await selectionGate.open()
+        await replacement.value
+        XCTAssertTrue(selectionHarness.hosts.isEmpty)
+
+        let turnGate = ResponseGate()
+        let submittingService = FakeCodexService(
+            firstTurnGate: turnGate,
+            liveVoiceAvailability: .available
+        )
+        let submittingHarness = SessionVoiceHarness()
+        let submittingSession = makeConnectedSession(
+            service: submittingService,
+            liveVoice: submittingHarness.coordinator
+        )
+        await submittingSession.connect()
+        submittingSession.composerText = "ordinary prompt"
+        let submission = Task { await submittingSession.send() }
+        await turnGate.waitUntilEntered()
+        XCTAssertTrue(submittingSession.isSubmittingInput)
+        XCTAssertFalse(submittingSession.startVoice())
+        await turnGate.open()
+        _ = await submission.value
+        XCTAssertTrue(submittingHarness.hosts.isEmpty)
+
+        let retryService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let retryHarness = SessionVoiceHarness()
+        let retrySession = makeConnectedSession(
+            service: retryService,
+            liveVoice: retryHarness.coordinator
+        )
+        await retrySession.connect()
+        XCTAssertTrue(retrySession.startVoice())
+        let firstHost = retryHarness.hosts[0]
+        firstHost.emit(
+            .failure(
+                generation: firstHost.generation,
+                message: "Retryable media failure"
+            )
+        )
+        await eventually {
+            retrySession.liveVoice.presentation.canRetry
+        }
+        XCTAssertTrue(retrySession.startVoice())
+        XCTAssertEqual(retryHarness.hosts.count, 2)
+
+        let reconnectService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let reconnectHarness = SessionVoiceHarness()
+        let reconnectSession = makeConnectedSession(
+            service: reconnectService,
+            liveVoice: reconnectHarness.coordinator
+        )
+        await reconnectSession.connect()
+        XCTAssertTrue(reconnectSession.startVoice())
+        reconnectSession.receive(
+            .realtimeProtocolError(
+                threadID: "live-thread",
+                message: "Protocol ownership is uncertain"
+            )
+        )
+        await eventually {
+            if case let .failed(failure) = reconnectSession.liveVoice.state {
+                return failure.retryGate == .reconnectRequired
+            }
+            return false
+        }
+        XCTAssertFalse(reconnectSession.startVoice())
+        XCTAssertEqual(reconnectHarness.hosts.count, 1)
+    }
+
+    func testRealtimeRoutingReturnsBeforeHostAndRemoteContinuations() async {
+        let answerGate = ResponseGate()
+        let stopGate = ResponseGate()
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available,
+            stopRealtimeGate: stopGate
+        )
+        let harness = SessionVoiceHarness(answerGate: answerGate)
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        XCTAssertTrue(session.startVoice())
+        await eventually {
+            await service.realtimeStartRequests.count == 1
+        }
+
+        let answerEmission = Task {
+            await service.emit(
+                .realtime(
+                    .sdp(threadID: "live-thread", value: "answer-sdp")
+                )
+            )
+        }
+        await answerEmission.value
+        await answerGate.waitUntilEntered()
+        XCTAssertEqual(
+            harness.hosts[0].applyAnswerRequests,
+            ["answer-sdp"]
+        )
+
+        let errorEmission = Task {
+            await service.emit(
+                .realtimeProtocolError(
+                    threadID: "live-thread",
+                    message: "bad realtime payload"
+                )
+            )
+        }
+        await errorEmission.value
+        XCTAssertEqual(session.liveVoice.state, .stopping)
+        await stopGate.waitUntilEntered()
+        let realtimeStopRequests = await service.realtimeStopRequests
+        XCTAssertEqual(realtimeStopRequests, ["live-thread"])
+
+        await answerGate.open()
+        await stopGate.open()
+        await service.emit(
+            .realtime(
+                .closed(
+                    threadID: "live-thread",
+                    reason: .requested
+                )
+            )
+        )
+    }
+
+    func testRealtimeCaptionsAndVoiceFailureStayOutOfSessionAndPreferences() async {
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(
+                selectedFolderPath: "/tmp",
+                threadID: nil,
+                isCollapsed: false,
+                keepsLatestReplyVisible: false
+            )
+        )
+        let service = FakeCodexService(
+            recentThreads: [
+                ThreadSummary(
+                    id: "live-thread",
+                    name: "Task",
+                    preview: "Visible ordinary history",
+                    cwd: "/tmp",
+                    recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+                ),
+            ],
+            liveVoiceAvailability: .available
+        )
+        let harness = SessionVoiceHarness()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: store,
+            cwd: "/tmp",
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        session.composerText = "draft survives voice"
+        await startListening(
+            session: session,
+            service: service,
+            harness: harness
+        )
+
+        let response = session.responseText
+        let revision = session.presentationState.responseRevision
+        let recent = session.recentThreads
+        let preferences = store.load()
+        let lastError = session.lastError
+        let operationalError = session.operationalError
+
+        session.receive(
+            .realtime(
+                .transcriptDelta(
+                    threadID: "live-thread",
+                    role: .user,
+                    delta: BoundedRealtimeText(
+                        value: "private user caption",
+                        wasTruncated: false
+                    )
+                )
+            )
+        )
+        session.receive(
+            .realtime(
+                .transcriptDone(
+                    threadID: "live-thread",
+                    role: .assistant,
+                    text: BoundedRealtimeText(
+                        value: "private assistant caption",
+                        wasTruncated: false
+                    )
+                )
+            )
+        )
+        XCTAssertEqual(
+            session.liveVoice.presentation.userCaption?.text,
+            "private user caption"
+        )
+        XCTAssertEqual(
+            session.liveVoice.presentation.assistantCaption?.text,
+            "private assistant caption"
+        )
+        session.receive(
+            .realtime(
+                .error(
+                    threadID: "live-thread",
+                    message: BoundedRealtimeText(
+                        value: "voice-local failure",
+                        wasTruncated: false
+                    )
+                )
+            )
+        )
+
+        XCTAssertEqual(session.composerText, "draft survives voice")
+        XCTAssertEqual(session.responseText, response)
+        XCTAssertEqual(session.presentationState.responseRevision, revision)
+        XCTAssertEqual(session.recentThreads, recent)
+        XCTAssertEqual(store.load(), preferences)
+        XCTAssertEqual(session.lastError, lastError)
+        XCTAssertEqual(session.operationalError, operationalError)
+    }
+
+    func testVoiceBlocksProgrammaticSendAcrossActiveStatesButNotTerminalStates() async {
+        let localStopGate = ResponseGate()
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let harness = SessionVoiceHarness(localStopGate: localStopGate)
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        session.composerText = "programmatic draft"
+        XCTAssertTrue(session.startVoice())
+
+        XCTAssertEqual(session.liveVoice.state, .requestingPermission)
+        let permissionDidSend = await session.send()
+        XCTAssertFalse(permissionDidSend)
+        XCTAssertEqual(session.composerText, "programmatic draft")
+
+        let host = harness.hosts[0]
+        host.emit(.captureStarted(generation: host.generation))
+        XCTAssertEqual(session.liveVoice.state, .connecting)
+        let connectingDidSend = await session.send()
+        XCTAssertFalse(connectingDidSend)
+        XCTAssertEqual(session.composerText, "programmatic draft")
+
+        await finishListeningStartup(
+            session: session,
+            service: service,
+            harness: harness
+        )
+        XCTAssertEqual(session.liveVoice.state, .listening(muted: false))
+        let listeningDidSend = await session.send()
+        XCTAssertFalse(listeningDidSend)
+
+        session.receive(
+            .realtime(
+                .transcriptDelta(
+                    threadID: "live-thread",
+                    role: .assistant,
+                    delta: BoundedRealtimeText(
+                        value: "speaking",
+                        wasTruncated: false
+                    )
+                )
+            )
+        )
+        XCTAssertEqual(session.liveVoice.state, .speaking(muted: false))
+        let speakingDidSend = await session.send()
+        XCTAssertFalse(speakingDidSend)
+
+        session.toggleVoiceMute()
+        await eventually {
+            session.liveVoice.state == .speaking(muted: true)
+        }
+        let mutedDidSend = await session.send()
+        XCTAssertFalse(mutedDidSend)
+
+        session.endVoice()
+        XCTAssertEqual(session.liveVoice.state, .stopping)
+        let stoppingDidSend = await session.send()
+        XCTAssertFalse(stoppingDidSend)
+        XCTAssertEqual(session.composerText, "programmatic draft")
+        let blockedTurnRequests = await service.turnRequests
+        XCTAssertTrue(blockedTurnRequests.isEmpty)
+
+        await localStopGate.open()
+        session.receive(
+            .realtime(
+                .closed(threadID: "live-thread", reason: .requested)
+            )
+        )
+        await eventually {
+            session.liveVoice.state == .idle
+        }
+        let terminalDidSend = await session.send()
+        XCTAssertTrue(terminalDidSend)
+        let terminalTurnRequests = await service.turnRequests
+        XCTAssertEqual(terminalTurnRequests.count, 1)
+
+        let unavailableService = FakeCodexService(
+            liveVoiceAvailability: .unavailable(.notConnected)
+        )
+        let unavailableHarness = SessionVoiceHarness()
+        let unavailableSession = makeConnectedSession(
+            service: unavailableService,
+            liveVoice: unavailableHarness.coordinator
+        )
+        await unavailableSession.connect()
+        unavailableSession.composerText = "text remains available"
+        XCTAssertFalse(unavailableSession.startVoice())
+        let unavailableDidSend = await unavailableSession.send()
+        XCTAssertTrue(unavailableDidSend)
+
+        let failedService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let failedHarness = SessionVoiceHarness()
+        let failedSession = makeConnectedSession(
+            service: failedService,
+            liveVoice: failedHarness.coordinator
+        )
+        await failedSession.connect()
+        XCTAssertTrue(failedSession.startVoice())
+        let failedHost = failedHarness.hosts[0]
+        failedHost.emit(
+            .failure(
+                generation: failedHost.generation,
+                message: "Retryable permission failure"
+            )
+        )
+        await eventually {
+            failedSession.liveVoice.presentation.canRetry
+        }
+        failedSession.composerText = "failed voice permits text"
+        let failedDidSend = await failedSession.send()
+        XCTAssertTrue(failedDidSend)
+    }
+
+    func testSelectionWaitsForVoiceTeardownAndFailureDoesNotRestartVoice() async throws {
+        let log = SessionVoiceActionLog()
+        let service = FakeCodexService(
+            startedThreadIDs: ["live-thread", "new-thread"],
+            failingStartRequestNumbers: [2],
+            liveVoiceAvailability: .available,
+            actionLog: log
+        )
+        let harness = SessionVoiceHarness(actionLog: log)
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        await startListening(
+            session: session,
+            service: service,
+            harness: harness
+        )
+        log.clear()
+
+        let replacement = Task { await session.newTask() }
+        await eventually {
+            log.entries.contains("remote.stop")
+        }
+        XCTAssertEqual(
+            Array(log.entries.prefix(2)),
+            ["local.stop", "remote.stop"]
+        )
+        XCTAssertFalse(log.entries.contains("service.startThread.2"))
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+
+        session.receive(
+            .realtime(
+                .closed(threadID: "live-thread", reason: .requested)
+            )
+        )
+        await replacement.value
+
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+        XCTAssertNotNil(session.lastError)
+        XCTAssertEqual(harness.hosts.count, 1)
+        XCTAssertEqual(session.liveVoice.state, .idle)
+        let remoteStopIndex = try XCTUnwrap(
+            log.entries.firstIndex(of: "remote.stop")
+        )
+        let startIndex = try XCTUnwrap(
+            log.entries.firstIndex(of: "service.startThread.2")
+        )
+        XCTAssertLessThan(remoteStopIndex, startIndex)
+    }
+
+    func testFolderAndRecentSelectionInvalidateVoiceBeforeServiceOperation() async throws {
+        let firstFolder = try makeTemporaryDirectory()
+        let secondFolder = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: firstFolder)
+            try? FileManager.default.removeItem(at: secondFolder)
+        }
+
+        let folderLog = SessionVoiceActionLog()
+        let folderService = FakeCodexService(
+            startedThreadIDs: ["live-thread", "folder-thread"],
+            liveVoiceAvailability: .available,
+            actionLog: folderLog
+        )
+        let folderHarness = SessionVoiceHarness(actionLog: folderLog)
+        let folderSession = PetSession(
+            serviceFactory: { folderService },
+            preferencesStore: InMemoryPetPreferencesStore(
+                preferences: PetPreferences(
+                    selectedFolderPath: firstFolder.path
+                )
+            ),
+            cwd: "",
+            liveVoice: folderHarness.coordinator
+        )
+        await folderSession.connect()
+        await startListening(
+            session: folderSession,
+            service: folderService,
+            harness: folderHarness
+        )
+        let folderGeneration = folderHarness.hosts[0].generation
+        folderLog.clear()
+
+        let folderChange = Task {
+            await folderSession.selectFolder(secondFolder)
+        }
+        await eventually {
+            folderLog.entries.contains("remote.stop")
+        }
+        XCTAssertEqual(folderSession.liveVoice.state, .stopping)
+        XCTAssertFalse(
+            folderLog.entries.contains("service.startThread.2")
+        )
+        folderHarness.hosts[0].emit(
+            .peerState(
+                generation: folderGeneration,
+                state: .connected
+            )
+        )
+        XCTAssertEqual(folderSession.liveVoice.state, .stopping)
+        await folderService.emit(
+            .realtime(
+                .closed(
+                    threadID: "live-thread",
+                    reason: .requested
+                )
+            )
+        )
+        await folderChange.value
+
+        XCTAssertEqual(folderSession.threadInfo?.id, "folder-thread")
+        XCTAssertEqual(folderHarness.hosts.count, 1)
+        XCTAssertEqual(folderSession.liveVoice.state, .idle)
+        let folderStopIndex = try XCTUnwrap(
+            folderLog.entries.firstIndex(of: "remote.stop")
+        )
+        let folderStartIndex = try XCTUnwrap(
+            folderLog.entries.firstIndex(of: "service.startThread.2")
+        )
+        XCTAssertLessThan(folderStopIndex, folderStartIndex)
+
+        let recentSummary = ThreadSummary(
+            id: "recent-thread",
+            name: "Recent task",
+            preview: "Resume this",
+            cwd: "/tmp",
+            recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let recentLog = SessionVoiceActionLog()
+        let recentService = FakeCodexService(
+            recentThreads: [recentSummary],
+            liveVoiceAvailability: .available,
+            actionLog: recentLog
+        )
+        let recentHarness = SessionVoiceHarness(actionLog: recentLog)
+        let recentSession = makeConnectedSession(
+            service: recentService,
+            liveVoice: recentHarness.coordinator
+        )
+        await recentSession.connect()
+        await startListening(
+            session: recentSession,
+            service: recentService,
+            harness: recentHarness
+        )
+        let recentGeneration = recentHarness.hosts[0].generation
+        recentLog.clear()
+
+        let recentChange = Task {
+            await recentSession.resumeRecentThread(recentSummary)
+        }
+        await eventually {
+            recentLog.entries.contains("remote.stop")
+        }
+        XCTAssertEqual(recentSession.liveVoice.state, .stopping)
+        XCTAssertFalse(
+            recentLog.entries.contains("service.resumeThread.1")
+        )
+        recentHarness.hosts[0].emit(
+            .captureStarted(generation: recentGeneration)
+        )
+        XCTAssertEqual(recentSession.liveVoice.state, .stopping)
+        await recentService.emit(
+            .realtime(
+                .closed(
+                    threadID: "live-thread",
+                    reason: .requested
+                )
+            )
+        )
+        await recentChange.value
+
+        XCTAssertEqual(recentSession.threadInfo?.id, "recent-thread")
+        XCTAssertEqual(recentHarness.hosts.count, 1)
+        XCTAssertEqual(recentSession.liveVoice.state, .idle)
+        let recentStopIndex = try XCTUnwrap(
+            recentLog.entries.firstIndex(of: "remote.stop")
+        )
+        let recentResumeIndex = try XCTUnwrap(
+            recentLog.entries.firstIndex(of: "service.resumeThread.1")
+        )
+        XCTAssertLessThan(recentStopIndex, recentResumeIndex)
+    }
+
+    func testShutdownAndReconnectStopLocallyBeforeDisconnectAndNeverRestartVoice() async throws {
+        let shutdownLog = SessionVoiceActionLog()
+        let shutdownLocalGate = ResponseGate()
+        let shutdownService = FakeCodexService(
+            liveVoiceAvailability: .available,
+            actionLog: shutdownLog
+        )
+        let shutdownHarness = SessionVoiceHarness(
+            localStopGate: shutdownLocalGate,
+            actionLog: shutdownLog
+        )
+        let shutdownSession = makeConnectedSession(
+            service: shutdownService,
+            liveVoice: shutdownHarness.coordinator
+        )
+        await shutdownSession.connect()
+        await startListening(
+            session: shutdownSession,
+            service: shutdownService,
+            harness: shutdownHarness
+        )
+        shutdownLog.clear()
+
+        let shutdown = Task { await shutdownSession.shutdown() }
+        await eventually {
+            shutdownLog.entries.contains("local.stop")
+        }
+        XCTAssertFalse(shutdownLog.entries.contains("service.disconnect"))
+        await shutdownLocalGate.open()
+        await shutdown.value
+
+        let localStopIndex = try XCTUnwrap(
+            shutdownLog.entries.firstIndex(of: "local.stop")
+        )
+        let remoteStopIndex = try XCTUnwrap(
+            shutdownLog.entries.firstIndex(of: "remote.stop")
+        )
+        let disconnectIndex = try XCTUnwrap(
+            shutdownLog.entries.firstIndex(of: "service.disconnect")
+        )
+        XCTAssertLessThan(localStopIndex, remoteStopIndex)
+        XCTAssertLessThan(remoteStopIndex, disconnectIndex)
+        XCTAssertEqual(
+            shutdownSession.liveVoice.state,
+            .unavailable(.notConnected)
+        )
+        XCTAssertEqual(shutdownHarness.hosts.count, 1)
+
+        let reconnectLog = SessionVoiceActionLog()
+        let reconnectService = FakeCodexService(
+            startedThreadIDs: ["live-thread", "reconnected-thread"],
+            liveVoiceAvailability: .available,
+            actionLog: reconnectLog
+        )
+        let reconnectHarness = SessionVoiceHarness(actionLog: reconnectLog)
+        let reconnectSession = makeConnectedSession(
+            service: reconnectService,
+            liveVoice: reconnectHarness.coordinator
+        )
+        await reconnectSession.connect()
+        await startListening(
+            session: reconnectSession,
+            service: reconnectService,
+            harness: reconnectHarness
+        )
+        reconnectLog.clear()
+
+        await reconnectSession.reconnect()
+
+        XCTAssertEqual(reconnectHarness.hosts.count, 1)
+        XCTAssertEqual(reconnectSession.liveVoice.state, .idle)
+        XCTAssertEqual(reconnectSession.threadInfo?.id, "live-thread")
+        let reconnectLocalIndex = try XCTUnwrap(
+            reconnectLog.entries.firstIndex(of: "local.stop")
+        )
+        let reconnectRemoteIndex = try XCTUnwrap(
+            reconnectLog.entries.firstIndex(of: "remote.stop")
+        )
+        let reconnectDisconnectIndex = try XCTUnwrap(
+            reconnectLog.entries.firstIndex(of: "service.disconnect")
+        )
+        XCTAssertLessThan(reconnectLocalIndex, reconnectRemoteIndex)
+        XCTAssertLessThan(reconnectRemoteIndex, reconnectDisconnectIndex)
+    }
+
+    func testSleepAndLockLifecycleEndDoNotRestartVoiceOnTheirOwn() async {
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let harness = SessionVoiceHarness()
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+
+        for (reason, expectedHostCount) in [
+            (LiveVoiceEndReason.systemSleep, 1),
+            (.sessionLock, 2),
+        ] {
+            await startListening(
+                session: session,
+                service: service,
+                harness: harness
+            )
+            session.stopVoiceForLifecycle(reason)
+
+            XCTAssertEqual(session.liveVoice.state, .stopping)
+            await service.emit(
+                .realtime(
+                    .closed(
+                        threadID: "live-thread",
+                        reason: .requested
+                    )
+                )
+            )
+            await eventually {
+                session.liveVoice.state == .idle
+            }
+            await Task.yield()
+            await Task.yield()
+
+            XCTAssertEqual(harness.hosts.count, expectedHostCount)
+        }
+    }
+
+    func testDisconnectEventClearsRemoteUncertaintyWithoutDeadlockingEmitter() async {
+        let stopGate = ResponseGate()
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available,
+            stopRealtimeGate: stopGate
+        )
+        let harness = SessionVoiceHarness()
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        await startListening(
+            session: session,
+            service: service,
+            harness: harness
+        )
+
+        let emission = Task {
+            await service.emit(.disconnected("process exited"))
+        }
+        await emission.value
+        await stopGate.waitUntilEntered()
+
+        XCTAssertEqual(session.connectionState, .disconnected)
+        XCTAssertEqual(
+            session.liveVoice.state,
+            .unavailable(.notConnected)
+        )
+        let realtimeStopRequests = await service.realtimeStopRequests
+        XCTAssertEqual(realtimeStopRequests, ["live-thread"])
+        await stopGate.open()
+    }
+
+    func testDelegatedTurnAndApprovalRetainOrdinaryAuthorityDuringVoice() async {
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let harness = SessionVoiceHarness()
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        await startListening(
+            session: session,
+            service: service,
+            harness: harness
+        )
+        let request = PendingServerRequest(
+            id: .integer(700),
+            method: "item/commandExecution/requestApproval",
+            params: .object([
+                "threadId": .string("live-thread"),
+                "turnId": .string("delegated-turn"),
+                "command": .string("git status"),
+            ])
+        )
+        let externalTool: JSONValue = .object([
+            "id": .string("external-tool"),
+            "type": .string("commandExecution"),
+            "command": .string("git status"),
+        ])
+
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "delegated-turn")
+        )
+        session.receive(
+            .itemStarted(
+                threadId: "live-thread",
+                turnId: "delegated-turn",
+                item: externalTool
+            )
+        )
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "delegated-turn",
+                itemId: "external-message",
+                delta: "delegated private output"
+            )
+        )
+        session.receive(.pendingRequest(request))
+
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertEqual(session.presentationState.turnID, "delegated-turn")
+        XCTAssertEqual(session.presentationState.activeToolCount, 1)
+        XCTAssertEqual(session.healthState, .needsApproval)
+        XCTAssertTrue(session.responseText.isEmpty)
+        XCTAssertTrue(session.toolActivity.isEmpty)
+        XCTAssertEqual(session.pendingRequests, [request])
+
+        await session.answer(request, with: .approval(.accept))
+        let responses = await service.responses
+        XCTAssertEqual(responses.count, 1)
+        let didStop = await session.stop()
+        XCTAssertFalse(didStop)
+        let interruptsAfterStop = await service.interruptRequests
+        XCTAssertTrue(interruptsAfterStop.isEmpty)
+
+        session.receive(
+            .realtime(
+                .transcriptDelta(
+                    threadID: "live-thread",
+                    role: .user,
+                    delta: BoundedRealtimeText(
+                        value: "unfinished utterance",
+                        wasTruncated: false
+                    )
+                )
+            )
+        )
+        session.endVoice()
+
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "delegated-turn")
+        XCTAssertTrue(session.responseText.isEmpty)
+        let turnRequests = await service.turnRequests
+        let interruptsAfterEnd = await service.interruptRequests
+        XCTAssertTrue(turnRequests.isEmpty)
+        XCTAssertTrue(interruptsAfterEnd.isEmpty)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "delegated-turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertEqual(session.turnStatus, .completed)
+    }
+
     func testLatestReplyPersistencePublishesAndSavesImmediately() {
         let store = InMemoryPetPreferencesStore()
         let session = PetSession(
@@ -1835,6 +2742,82 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.presentationState.responseRevision, 3)
     }
 
+    private func makeConnectedSession(
+        service: FakeCodexService,
+        liveVoice: LiveVoiceCoordinator
+    ) -> PetSession {
+        PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp",
+            liveVoice: liveVoice
+        )
+    }
+
+    private func startListening(
+        session: PetSession,
+        service: FakeCodexService,
+        harness: SessionVoiceHarness
+    ) async {
+        let expectedStartCount = await service.realtimeStartRequests.count + 1
+        XCTAssertTrue(session.startVoice())
+        await finishListeningStartup(
+            session: session,
+            service: service,
+            harness: harness,
+            expectedStartCount: expectedStartCount
+        )
+    }
+
+    private func finishListeningStartup(
+        session: PetSession,
+        service: FakeCodexService,
+        harness: SessionVoiceHarness,
+        expectedStartCount: Int = 1
+    ) async {
+        await eventually {
+            await service.realtimeStartRequests.count == expectedStartCount
+        }
+        session.receive(
+            .realtime(
+                .started(
+                    threadID: "live-thread",
+                    sessionID: "live-thread",
+                    version: .v3
+                )
+            )
+        )
+        session.receive(
+            .realtime(
+                .sdp(threadID: "live-thread", value: "answer-sdp")
+            )
+        )
+        guard let host = harness.hosts.last else {
+            return XCTFail("Expected a media host")
+        }
+        host.emit(.captureStarted(generation: host.generation))
+        host.emit(
+            .peerState(
+                generation: host.generation,
+                state: .connected
+            )
+        )
+        await eventually {
+            session.liveVoice.state == .listening(muted: false)
+        }
+    }
+
+    private func eventually(
+        attempts: Int = 200,
+        _ condition: () async -> Bool
+    ) async {
+        for _ in 0..<attempts {
+            if await condition() { return }
+            await Task.yield()
+        }
+        XCTFail("Condition did not become true")
+    }
+
     private func makeConnectedSession(service: FakeCodexService) -> PetSession {
         PetSession(
             serviceFactory: { service },
@@ -1873,6 +2856,180 @@ final class PetSessionTests: XCTestCase {
             "type": .string("fileChange"),
             "changes": .array([.object(["diff": .string(text)])]),
         ])
+    }
+}
+
+@MainActor
+private final class SessionVoiceActionLog {
+    private(set) var entries: [String] = []
+
+    func record(_ entry: String) {
+        entries.append(entry)
+    }
+
+    func clear() {
+        entries.removeAll()
+    }
+}
+
+@MainActor
+private final class SessionVoiceHarness {
+    let mount = SessionVoiceMediaMount()
+    let sleeper = SessionVoiceSleeper()
+    private let answerGate: ResponseGate?
+    private let localStopGate: ResponseGate?
+    private let actionLog: SessionVoiceActionLog?
+    private(set) var hosts: [SessionVoiceMediaHost] = []
+
+    init(
+        answerGate: ResponseGate? = nil,
+        localStopGate: ResponseGate? = nil,
+        actionLog: SessionVoiceActionLog? = nil
+    ) {
+        self.answerGate = answerGate
+        self.localStopGate = localStopGate
+        self.actionLog = actionLog
+    }
+
+    lazy var coordinator: LiveVoiceCoordinator = {
+        let coordinator = LiveVoiceCoordinator(
+            hostFactory: { [unowned self] generation, _, eventHandler in
+                let host = SessionVoiceMediaHost(
+                    generation: generation,
+                    eventHandler: eventHandler,
+                    answerGate: self.answerGate,
+                    localStopGate: self.localStopGate,
+                    actionLog: self.actionLog
+                )
+                self.hosts.append(host)
+                return host
+            },
+            sleeper: sleeper
+        )
+        coordinator.installMediaMount(mount)
+        return coordinator
+    }()
+}
+
+@MainActor
+private final class SessionVoiceSleeper: LiveVoiceSleeping {
+    private struct Request {
+        let id: UInt64
+        let duration: Duration
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private var nextID: UInt64 = 0
+    private var requests: [Request] = []
+
+    var activeDurations: [Duration] {
+        requests.map(\.duration)
+    }
+
+    func sleep(for duration: Duration) async throws {
+        nextID &+= 1
+        let id = nextID
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { continuation in
+                requests.append(
+                    Request(
+                        id: id,
+                        duration: duration,
+                        continuation: continuation
+                    )
+                )
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancel(id: id)
+            }
+        }
+    }
+
+    func fireFirst(duration: Duration) {
+        guard let index = requests.firstIndex(where: { $0.duration == duration }) else {
+            return XCTFail("No sleeper request for \(duration)")
+        }
+        let request = requests.remove(at: index)
+        request.continuation.resume()
+    }
+
+    private func cancel(id: UInt64) {
+        guard let index = requests.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let request = requests.remove(at: index)
+        request.continuation.resume(throwing: CancellationError())
+    }
+}
+
+@MainActor
+private final class SessionVoiceMediaMount: VoiceMediaViewMounting {
+    func mountVoiceMediaView(_: NSView) {}
+    func unmountVoiceMediaView(_: NSView) {}
+}
+
+@MainActor
+private final class SessionVoiceMediaHost: VoiceMediaHosting {
+    let generation: UInt64
+    private let eventHandler: VoiceWebViewHost.EventHandler
+    private let answerGate: ResponseGate?
+    private let localStopGate: ResponseGate?
+    private let actionLog: SessionVoiceActionLog?
+    private(set) var applyAnswerRequests: [String] = []
+    private(set) var muteRequests: [Bool] = []
+
+    init(
+        generation: UInt64,
+        eventHandler: @escaping VoiceWebViewHost.EventHandler,
+        answerGate: ResponseGate?,
+        localStopGate: ResponseGate?,
+        actionLog: SessionVoiceActionLog?
+    ) {
+        self.generation = generation
+        self.eventHandler = eventHandler
+        self.answerGate = answerGate
+        self.localStopGate = localStopGate
+        self.actionLog = actionLog
+    }
+
+    func requestOffer() async throws -> String {
+        "offer-sdp"
+    }
+
+    func applyAnswer(_ sdp: String) async throws {
+        applyAnswerRequests.append(sdp)
+        if let answerGate {
+            await answerGate.wait()
+        }
+    }
+
+    func setMuted(_ muted: Bool) async throws {
+        muteRequests.append(muted)
+    }
+
+    func stopLocalMedia()
+        -> Task<Result<Void, VoiceMediaHostError>, Never>
+    {
+        actionLog?.record("local.stop")
+        let gate = localStopGate
+        return Task {
+            if let gate {
+                await gate.wait()
+            }
+            return .success(())
+        }
+    }
+
+    func closeTransport() -> Task<Void, Never> {
+        Task {}
+    }
+
+    func dispose() {}
+
+    func emit(_ event: VoiceMediaEvent) {
+        eventHandler(event)
     }
 }
 
@@ -1980,6 +3137,7 @@ private actor FakeCodexService: CodexServing {
     private(set) var realtimeStartRequests: [RealtimeStartRequest] = []
     private(set) var realtimeStopRequests: [String] = []
     private(set) var responses: [Response] = []
+    private(set) var disconnectRequests = 0
     private let firstResponseGate: ResponseGate?
     private let failFirstResponse: Bool
     private let resumeBehavior: ResumeBehavior
@@ -2003,6 +3161,8 @@ private actor FakeCodexService: CodexServing {
     private let provisionalTurnIDBeforeResponse: String?
     private let initialThreadStatus: ThreadRuntimeStatus
     private let approvalPolicy: String
+    private let liveVoiceAvailability: LiveVoiceAvailability
+    private let actionLog: SessionVoiceActionLog?
     private let startRealtimeGate: ResponseGate?
     private let stopRealtimeGate: ResponseGate?
     private let startRealtimeError: FakeCodexServiceError?
@@ -2032,6 +3192,10 @@ private actor FakeCodexService: CodexServing {
         provisionalTurnIDBeforeResponse: String? = nil,
         initialThreadStatus: ThreadRuntimeStatus = .idle,
         approvalPolicy: String = "on-request",
+        liveVoiceAvailability: LiveVoiceAvailability = .unavailable(
+            .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
+        ),
+        actionLog: SessionVoiceActionLog? = nil,
         startRealtimeGate: ResponseGate? = nil,
         stopRealtimeGate: ResponseGate? = nil,
         startRealtimeError: FakeCodexServiceError? = nil,
@@ -2061,6 +3225,8 @@ private actor FakeCodexService: CodexServing {
         self.provisionalTurnIDBeforeResponse = provisionalTurnIDBeforeResponse
         self.initialThreadStatus = initialThreadStatus
         self.approvalPolicy = approvalPolicy
+        self.liveVoiceAvailability = liveVoiceAvailability
+        self.actionLog = actionLog
         self.startRealtimeGate = startRealtimeGate
         self.stopRealtimeGate = stopRealtimeGate
         self.startRealtimeError = startRealtimeError
@@ -2070,15 +3236,14 @@ private actor FakeCodexService: CodexServing {
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo {
+        await actionLog?.record("service.connect")
         self.eventHandler = eventHandler
         return ConnectionInfo(
             codexVersion: "0.144.4",
             codexHome: "/Users/test/.codex",
             userAgent: "test",
             warning: nil,
-            liveVoiceAvailability: .unavailable(
-                .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
-            )
+            liveVoiceAvailability: liveVoiceAvailability
         )
     }
 
@@ -2106,6 +3271,7 @@ private actor FakeCodexService: CodexServing {
 
     func startThread(cwd: String) async throws -> ThreadInfo {
         startRequests.append(cwd)
+        await actionLog?.record("service.startThread.\(startRequests.count)")
         if startRequests.count == gatedStartRequestNumber, let startGate {
             await startGate.wait()
         }
@@ -2142,6 +3308,7 @@ private actor FakeCodexService: CodexServing {
 
     func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo {
         resumeRequests.append(ResumeRequest(cwd: cwd, threadID: threadId))
+        await actionLog?.record("service.resumeThread.\(resumeRequests.count)")
         switch resumeBehavior {
         case .succeed:
             if let summary = recentThreads.first(where: { $0.id == threadId }) {
@@ -2244,6 +3411,7 @@ private actor FakeCodexService: CodexServing {
     }
 
     func startRealtime(threadID: String, offerSDP: String) async throws {
+        await actionLog?.record("remote.start")
         realtimeStartRequests.append(
             RealtimeStartRequest(threadID: threadID, offerSDP: offerSDP)
         )
@@ -2256,6 +3424,7 @@ private actor FakeCodexService: CodexServing {
     }
 
     func stopRealtime(threadID: String) async throws {
+        await actionLog?.record("remote.stop")
         realtimeStopRequests.append(threadID)
         if let stopRealtimeGate {
             await stopRealtimeGate.wait()
@@ -2277,6 +3446,8 @@ private actor FakeCodexService: CodexServing {
     }
 
     func disconnect() async {
+        disconnectRequests += 1
+        await actionLog?.record("service.disconnect")
         eventHandler = nil
     }
 
@@ -2305,4 +3476,5 @@ private final class InMemoryPetPreferencesStore: PetPreferencesStoring, @uncheck
 
     func load() -> PetPreferences { preferences }
     func save(_ preferences: PetPreferences) { self.preferences = preferences }
+
 }

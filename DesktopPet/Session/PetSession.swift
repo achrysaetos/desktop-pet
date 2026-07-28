@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-protocol CodexServing: Sendable {
+protocol CodexServing: LiveVoiceRemoteServing, Sendable {
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo
@@ -17,8 +17,6 @@ protocol CodexServing: Sendable {
     ) async throws -> TurnInfo
     func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws
     func interrupt(threadId: String, turnId: String) async throws
-    func startRealtime(threadID: String, offerSDP: String) async throws
-    func stopRealtime(threadID: String) async throws
     func respond(requestId: RPCID, result: JSONValue) async throws
     func disconnect() async
 }
@@ -101,6 +99,8 @@ final class PetSession: ObservableObject {
     @Published private(set) var keepsLatestReplyVisible: Bool
     @Published private(set) var presentationState = PetPresentationState.offline
 
+    let liveVoice: LiveVoiceCoordinator
+
     private let serviceFactory: ServiceFactory
     private let preferencesStore: any PetPreferencesStoring
 
@@ -121,10 +121,12 @@ final class PetSession: ObservableObject {
     init(
         serviceFactory: @escaping ServiceFactory,
         preferencesStore: any PetPreferencesStoring,
-        cwd: String? = nil
+        cwd: String? = nil,
+        liveVoice: LiveVoiceCoordinator? = nil
     ) {
         self.serviceFactory = serviceFactory
         self.preferencesStore = preferencesStore
+        self.liveVoice = liveVoice ?? .live()
         preferences = preferencesStore.load()
         if preferences.selectedFolderPath == nil, let cwd, !cwd.isEmpty {
             preferences.selectedFolderPath = cwd
@@ -142,8 +144,45 @@ final class PetSession: ObservableObject {
         )
     }
 
+    @discardableResult
+    func startVoice() -> Bool {
+        guard let service else {
+            liveVoice.connectionDidReset(
+                availability: .unavailable(.notConnected)
+            )
+            return false
+        }
+        return liveVoice.start(
+            context: LiveVoiceStartContext(
+                connectionIsReady: connectionState == .connected,
+                availability: connectionInfo?.liveVoiceAvailability
+                    ?? .unavailable(.notConnected),
+                threadID: threadInfo?.id,
+                isSwitchingThread: isSwitchingThread,
+                isSubmittingInput: isSubmittingInput,
+                isTurnActive: isTurnActive
+            ),
+            remote: service
+        )
+    }
+
+    func endVoice() {
+        liveVoice.end(reason: .user)
+    }
+
+    func toggleVoiceMute() {
+        _ = liveVoice.toggleMute()
+    }
+
+    func stopVoiceForLifecycle(_ reason: LiveVoiceEndReason) {
+        liveVoice.end(reason: reason)
+    }
+
     func connect() async {
         guard connectionState != .connecting, !isSwitchingThread else { return }
+        stopVoiceForLifecycle(.reconnect)
+        await liveVoice.waitForLocalMediaStop()
+        await Task.yield()
         selectionGeneration &+= 1
         let connectionGeneration = selectionGeneration
         bufferedSelectionEvents = []
@@ -175,14 +214,21 @@ final class PetSession: ObservableObject {
         if let service {
             await service.disconnect()
         }
+        liveVoice.connectionDidReset(
+            availability: .unavailable(.notConnected)
+        )
 
         let newService = serviceFactory()
         service = newService
 
         do {
-            connectionInfo = try await newService.connect { [weak self] event in
+            let connectedInfo = try await newService.connect { [weak self] event in
                 await self?.receive(event)
             }
+            connectionInfo = connectedInfo
+            liveVoice.connectionDidReset(
+                availability: connectedInfo.liveVoiceAvailability
+            )
 
             guard let folder = Self.normalizedDirectory(preferences.selectedFolderPath) else {
                 if preferences.selectedFolderPath != nil || preferences.threadID != nil {
@@ -230,6 +276,9 @@ final class PetSession: ObservableObject {
             effectiveReviewer = nil
             pendingOverrides = .inherited
             await newService.disconnect()
+            liveVoice.connectionDidReset(
+                availability: .unavailable(.notConnected)
+            )
             service = nil
             publishPresentationState()
         }
@@ -252,6 +301,9 @@ final class PetSession: ObservableObject {
     }
 
     func shutdown() async {
+        stopVoiceForLifecycle(.applicationTermination)
+        await liveVoice.waitForLocalMediaStop()
+        await Task.yield()
         selectionGeneration &+= 1
         bufferedSelectionEvents = []
         clearPendingRequests()
@@ -259,6 +311,9 @@ final class PetSession: ObservableObject {
         if let service {
             await service.disconnect()
         }
+        liveVoice.connectionDidReset(
+            availability: .unavailable(.notConnected)
+        )
         service = nil
         connectionState = .disconnected
         connectionInfo = nil
@@ -284,6 +339,7 @@ final class PetSession: ObservableObject {
             !isTurnActive,
             !isSwitchingThread,
             !isSubmittingInput,
+            !liveVoice.presentation.blocksTyping,
             let service,
             let threadID = threadInfo?.id
         else { return false }
@@ -367,6 +423,7 @@ final class PetSession: ObservableObject {
             connectionState == .connected,
             isTurnActive,
             !isSubmittingInput,
+            !liveVoice.presentation.blocksTyping,
             let service,
             let threadID = threadInfo?.id,
             let turnID = petOwnedTurnID
@@ -573,6 +630,7 @@ final class PetSession: ObservableObject {
         guard let service else { return }
         bufferedSelectionEvents = []
         isSwitchingThread = true
+        liveVoice.end(reason: .selectionChange)
         lastError = nil
         publishPresentationState()
         defer {
@@ -581,6 +639,7 @@ final class PetSession: ObservableObject {
         }
 
         do {
+            await liveVoice.waitForRemoteTeardown()
             let candidate = try await operation()
             let previous = threadInfo
             operationalError = nil
@@ -712,6 +771,22 @@ final class PetSession: ObservableObject {
     }
 
     func receive(_ event: CodexEvent) {
+        switch event {
+        case let .realtime(realtime):
+            liveVoice.consume(
+                realtime,
+                selectedThreadID: threadInfo?.id
+            )
+            return
+        case let .realtimeProtocolError(threadID, message):
+            liveVoice.consumeProtocolError(
+                threadID: threadID,
+                message: message
+            )
+            return
+        default:
+            break
+        }
         if bufferSelectionEventIfNeeded(event) { return }
         if bufferProvisionalTurnEventIfNeeded(event) { return }
         defer { publishPresentationState() }
@@ -821,6 +896,10 @@ final class PetSession: ObservableObject {
             break
 
         case let .disconnected(message):
+            stopVoiceForLifecycle(.disconnect)
+            liveVoice.connectionDidReset(
+                availability: .unavailable(.notConnected)
+            )
             selectionGeneration &+= 1
             connectionState = .disconnected
             connectionInfo = nil
