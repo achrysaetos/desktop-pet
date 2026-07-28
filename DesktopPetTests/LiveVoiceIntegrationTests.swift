@@ -1,6 +1,165 @@
 import AppKit
+import Combine
 import XCTest
 @testable import DesktopPet
+
+@MainActor
+final class ScriptedRPCTransportContractTests: XCTestCase {
+    func testOutgoingDeliveryWaitsForConsumerDemand() async throws {
+        let transport = ScriptedRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .textOnly,
+                preflight: .unsupported(version: "contract-test")
+            )
+        )
+        let encoded = try RPCWireEncoder.notification(
+            method: "contract/demand",
+            params: .object(["private": .string("do-not-buffer")])
+        )
+        let probe = IntegrationCompletionProbe()
+        let sender = Task {
+            try await transport.send(encoded)
+            await probe.markCompleted()
+        }
+
+        let scheduler = IntegrationDeadlineScheduler()
+        let producerDeadline = scheduler.deadline(after: 0.2)
+        while
+            !(await transport.hasPendingOutgoingProducer()),
+            !scheduler.isExpired(producerDeadline)
+        {
+            await scheduler.advance()
+        }
+        let producerIsPending =
+            await transport.hasPendingOutgoingProducer()
+        XCTAssertTrue(producerIsPending)
+        let completedWithoutDemand = await probe.isCompleted
+        XCTAssertFalse(completedWithoutDemand)
+
+        var iterator = transport.outgoing.makeAsyncIterator()
+        let delivered = await iterator.next()
+        try await sender.value
+
+        XCTAssertEqual(
+            delivered,
+            RPCMessage.notification(
+                method: "contract/demand",
+                params: .object(["private": .string("do-not-buffer")])
+            )
+        )
+        await transport.stop()
+    }
+
+    func testStopFinishesAndWakesPendingOutgoingConsumer() async {
+        let transport = ScriptedRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .textOnly,
+                preflight: .unsupported(version: "contract-test")
+            )
+        )
+        let consumer = Task {
+            var iterator = transport.outgoing.makeAsyncIterator()
+            return await iterator.next()
+        }
+        let scheduler = IntegrationDeadlineScheduler()
+        let consumerDeadline = scheduler.deadline(after: 0.2)
+        while
+            !(await transport.hasPendingOutgoingConsumer()),
+            !scheduler.isExpired(consumerDeadline)
+        {
+            await scheduler.advance()
+        }
+        let streamConsumerIsPending =
+            await transport.hasPendingOutgoingConsumer()
+        XCTAssertTrue(streamConsumerIsPending)
+        let finished = expectation(description: "pending consumer woke")
+        let observer = Task {
+            let result = await consumer.value
+            XCTAssertNil(result)
+            finished.fulfill()
+        }
+
+        await transport.stop()
+        await fulfillment(of: [finished], timeout: 0.1)
+
+        consumer.cancel()
+        observer.cancel()
+    }
+
+    func testStopFinishesAndWakesPendingDirectConsumer() async {
+        let transport = ScriptedRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .textOnly,
+                preflight: .unsupported(version: "contract-test")
+            )
+        )
+        let consumer = Task {
+            try await transport.nextOutgoing(timeout: 1)
+        }
+        let scheduler = IntegrationDeadlineScheduler()
+        let consumerDeadline = scheduler.deadline(after: 0.2)
+        while
+            !(await transport.hasPendingOutgoingConsumer()),
+            !scheduler.isExpired(consumerDeadline)
+        {
+            await scheduler.advance()
+        }
+        let directConsumerIsPending =
+            await transport.hasPendingOutgoingConsumer()
+        XCTAssertTrue(directConsumerIsPending)
+
+        let finished = expectation(description: "direct consumer woke")
+        let observer = Task {
+            do {
+                _ = try await consumer.value
+                XCTFail("Expected stop to terminate the direct consumer")
+            } catch {
+                XCTAssertEqual(
+                    String(describing: error),
+                    "outgoingStreamTerminated"
+                )
+            }
+            finished.fulfill()
+        }
+
+        await transport.stop()
+        await fulfillment(of: [finished], timeout: 0.1)
+
+        consumer.cancel()
+        observer.cancel()
+    }
+}
+
+private actor IntegrationCompletionProbe {
+    private var completed = false
+
+    var isCompleted: Bool {
+        completed
+    }
+
+    func markCompleted() {
+        completed = true
+    }
+}
+
+private struct IntegrationDeadlineScheduler: Sendable {
+    func deadline(after timeout: TimeInterval) -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+            &+ UInt64(timeout * 1_000_000_000)
+    }
+
+    func isExpired(_ deadline: UInt64) -> Bool {
+        DispatchTime.now().uptimeNanoseconds >= deadline
+    }
+
+    func advance() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+    }
+}
 
 @MainActor
 final class LiveVoiceIntegrationTests: XCTestCase {
@@ -48,9 +207,14 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             ]
         )
         await fixture.eventually {
-            host.applyAnswerRequests == [LiveVoiceIntegrationFixture.answerSDP]
+            host.applyAnswerCount == 1
+                && host.inFlightAnswerSDP
+                    == LiveVoiceIntegrationFixture.answerSDP
         }
         host.resolveAnswer(.success(()))
+        await fixture.eventually {
+            host.inFlightAnswerSDP == nil
+        }
         await fixture.eventually {
             fixture.session.liveVoice.state == .connecting
         }
@@ -64,12 +228,16 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             fixture.session.liveVoice.state == .listening(muted: false)
         }
 
+        let overLimitCaption = String(
+            repeating: "🔐é",
+            count: RealtimeLimits.captionBytes
+        )
         try await fixture.notify(
             "thread/realtime/transcript/delta",
             [
                 "threadId": .string(fixture.threadID),
                 "role": .string("user"),
-                "delta": .string("ephemeral user"),
+                "delta": .string(overLimitCaption),
             ]
         )
         try await fixture.notify(
@@ -77,15 +245,31 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             [
                 "threadId": .string(fixture.threadID),
                 "role": .string("assistant"),
-                "text": .string("ephemeral assistant"),
+                "text": .string(overLimitCaption),
             ]
         )
         await fixture.eventually {
-            fixture.session.liveVoice.presentation.assistantCaption?.text
-                == "ephemeral assistant"
+            fixture.session.liveVoice.presentation.assistantCaption?
+                .wasTruncated == true
         }
+        let userCaption = try XCTUnwrap(
+            fixture.session.liveVoice.presentation.userCaption
+        )
+        let assistantCaption = try XCTUnwrap(
+            fixture.session.liveVoice.presentation.assistantCaption
+        )
+        XCTAssertTrue(userCaption.wasTruncated)
+        XCTAssertTrue(assistantCaption.wasTruncated)
+        XCTAssertTrue(userCaption.text.hasSuffix("…"))
+        XCTAssertTrue(assistantCaption.text.hasSuffix("…"))
+        XCTAssertNotNil(userCaption.text.data(using: .utf8))
+        XCTAssertNotNil(assistantCaption.text.data(using: .utf8))
         XCTAssertLessThanOrEqual(
-            fixture.session.liveVoice.presentation.assistantCaption?.text.utf8.count ?? 0,
+            userCaption.text.utf8.count,
+            RealtimeLimits.captionBytes
+        )
+        XCTAssertLessThanOrEqual(
+            assistantCaption.text.utf8.count,
             RealtimeLimits.captionBytes
         )
 
@@ -188,6 +372,8 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         await fixture.eventually {
             fixture.session.liveVoice.state == .idle
         }
+        XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
+        XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
         XCTAssertTrue(fixture.session.startVoice())
         let retryHost = try XCTUnwrap(fixture.voice.hosts.last)
         fixture.session.endVoice()
@@ -202,6 +388,54 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "thread/realtime/outputAudio/delta"
             )
         )
+        try await fixture.shutdown()
+    }
+
+    func testTeardownCancelsSuspendedAnswerAndClearsPrivateSDP() async throws {
+        let fixture = try await LiveVoiceIntegrationFixture.connected()
+        let (host, start) = try await fixture.beginRemoteVoice()
+        try await fixture.respond(id: start.id)
+        try await fixture.notify(
+            "thread/realtime/started",
+            [
+                "threadId": .string(fixture.threadID),
+                "realtimeSessionId": .string(fixture.threadID),
+                "version": .string("v3"),
+            ]
+        )
+        try await fixture.notify(
+            "thread/realtime/sdp",
+            [
+                "threadId": .string(fixture.threadID),
+                "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
+            ]
+        )
+        await fixture.eventually {
+            host.inFlightAnswerSDP
+                == LiveVoiceIntegrationFixture.answerSDP
+        }
+
+        fixture.session.endVoice()
+        let stop = try await fixture.nextRequest("thread/realtime/stop")
+        await fixture.eventually {
+            host.inFlightAnswerSDP == nil
+        }
+        XCTAssertNil(host.inFlightAnswerSDP)
+
+        try await fixture.respond(id: stop.id)
+        host.resolveLocalStop(.success(()))
+        try await fixture.notify(
+            "thread/realtime/closed",
+            [
+                "threadId": .string(fixture.threadID),
+                "reason": .string("requested"),
+            ]
+        )
+        await fixture.eventually {
+            fixture.session.liveVoice.state == .idle
+                && host.disposeCount == 1
+        }
+        XCTAssertNil(host.inFlightAnswerSDP)
         try await fixture.shutdown()
     }
 
@@ -230,9 +464,14 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         )
         host.emit(.peerState(generation: host.generation, state: .connected))
         await fixture.eventually {
-            host.applyAnswerRequests == [LiveVoiceIntegrationFixture.answerSDP]
+            host.applyAnswerCount == 1
+                && host.inFlightAnswerSDP
+                    == LiveVoiceIntegrationFixture.answerSDP
         }
         host.resolveAnswer(.success(()))
+        await fixture.eventually {
+            host.inFlightAnswerSDP == nil
+        }
         await fixture.eventually {
             fixture.session.liveVoice.state == .connecting
         }
@@ -245,6 +484,110 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         try await fixture.shutdown()
     }
 
+    func testEachStartupMilestoneIndependentlyBlocksActivation() async throws {
+        for omitted in IntegrationStartupMilestone.allCases {
+            let fixture = try await LiveVoiceIntegrationFixture.connected(
+                threadID: "milestone-\(omitted.rawValue)"
+            )
+            let (host, start) = try await fixture.beginRemoteVoice()
+
+            if omitted != .requestAccepted {
+                try await fixture.respond(id: start.id)
+            }
+            if omitted == .startedNotification {
+                XCTAssertEqual(
+                    fixture.session.liveVoice.state,
+                    .connecting,
+                    "request acceptance alone activated voice"
+                )
+            } else {
+                try await fixture.notify(
+                    "thread/realtime/started",
+                    [
+                        "threadId": .string(fixture.threadID),
+                        "realtimeSessionId": .null,
+                        "version": .string("v3"),
+                    ]
+                )
+            }
+            if omitted != .answerApplied {
+                try await fixture.notify(
+                    "thread/realtime/sdp",
+                    [
+                        "threadId": .string(fixture.threadID),
+                        "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
+                    ]
+                )
+                await fixture.eventually {
+                    host.applyAnswerCount == 1
+                }
+                host.resolveAnswer(.success(()))
+                await fixture.eventually {
+                    host.inFlightAnswerSDP == nil
+                }
+            }
+            if omitted != .peerConnected {
+                host.emit(
+                    .peerState(
+                        generation: host.generation,
+                        state: .connected
+                    )
+                )
+            }
+
+            await fixture.eventually {
+                fixture.session.liveVoice.state == .connecting
+            }
+            XCTAssertNotEqual(
+                fixture.session.liveVoice.state,
+                .listening(muted: false),
+                "activation ignored missing \(omitted.rawValue)"
+            )
+
+            switch omitted {
+            case .requestAccepted:
+                try await fixture.respond(id: start.id)
+            case .startedNotification:
+                try await fixture.notify(
+                    "thread/realtime/started",
+                    [
+                        "threadId": .string(fixture.threadID),
+                        "realtimeSessionId": .null,
+                        "version": .string("v3"),
+                    ]
+                )
+            case .answerApplied:
+                try await fixture.notify(
+                    "thread/realtime/sdp",
+                    [
+                        "threadId": .string(fixture.threadID),
+                        "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
+                    ]
+                )
+                await fixture.eventually {
+                    host.applyAnswerCount == 1
+                }
+                host.resolveAnswer(.success(()))
+                await fixture.eventually {
+                    host.inFlightAnswerSDP == nil
+                }
+            case .peerConnected:
+                host.emit(
+                    .peerState(
+                        generation: host.generation,
+                        state: .connected
+                    )
+                )
+            }
+
+            await fixture.eventually {
+                fixture.session.liveVoice.state == .listening(muted: false)
+            }
+            try await fixture.endVoiceNormally()
+            try await fixture.shutdown()
+        }
+    }
+
     func testMalformedRealtimeFaultIsNonBlockingAndTextBridgeSurvives() async throws {
         let fixture = try await LiveVoiceIntegrationFixture.connected()
         let (host, start) = try await fixture.beginRemoteVoice()
@@ -254,6 +597,8 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             repeating: "s",
             count: RealtimeLimits.sdpBytes + 1
         )
+        await fixture.transport.holdInboundCompletion()
+        let callbackProbe = IntegrationCompletionProbe()
         let callbackReturned = Task {
             try await fixture.notify(
                 "thread/realtime/sdp",
@@ -262,14 +607,28 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                     "sdp": .string(oversizedSDP),
                 ]
             )
+            await callbackProbe.markCompleted()
         }
-        try await callbackReturned.value
 
         let stop = try await fixture.nextRequest("thread/realtime/stop")
+        await fixture.eventually {
+            await fixture.transport.isInboundCompletionBlocked()
+        }
+        let completedBeforeStopResponse = await callbackProbe.isCompleted
+        XCTAssertFalse(completedBeforeStopResponse)
         XCTAssertEqual(host.localStopCount, 1)
         XCTAssertEqual(fixture.session.connectionState, .connected)
         XCTAssertEqual(fixture.session.liveVoice.state, .stopping)
         try await fixture.respond(id: stop.id)
+        let completedAfterStopResponse = await callbackProbe.isCompleted
+        XCTAssertFalse(completedAfterStopResponse)
+
+        await fixture.transport.releaseInboundCompletion()
+        try await callbackReturned.value
+        let completedBeforeSettlement = await callbackProbe.isCompleted
+        XCTAssertTrue(completedBeforeSettlement)
+        XCTAssertEqual(fixture.session.liveVoice.state, .stopping)
+        XCTAssertEqual(host.localStopCount, 1)
 
         let models = Task { try await fixture.server.listModels() }
         let modelList = try await fixture.nextRequest("model/list")
@@ -294,6 +653,16 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             else { return false }
             return failure.retryGate == .reconnectRequired
         }
+        XCTAssertEqual(fixture.voice.publishedFailureCount, 1)
+        XCTAssertTrue(
+            fixture.voice.lastPublishedFailure?.message.contains(
+                "thread/realtime/sdp"
+            ) == true
+        )
+        XCTAssertEqual(
+            fixture.voice.lastPublishedFailure?.retryGate,
+            .reconnectRequired
+        )
         try await fixture.exercisePetOwnedTextTurn(label: "protocol-survival")
         try await fixture.shutdown()
     }
@@ -333,6 +702,20 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "\(outcome.rawValue) disconnected the text bridge"
             )
             try await fixture.exercisePetOwnedTextTurn(label: outcome.rawValue)
+            try await fixture.exerciseNativeApproval(label: outcome.rawValue)
+            try await fixture.exerciseNewAndResumeSelection()
+            let hostCountBeforeReconnect = fixture.voice.hosts.count
+            try await fixture.reconnect()
+            XCTAssertEqual(
+                fixture.voice.hosts.count,
+                hostCountBeforeReconnect,
+                "\(outcome.rawValue) auto-started voice during reconnect"
+            )
+            XCTAssertEqual(
+                fixture.exercisedTextOperations,
+                Set(IntegrationTextOperation.allCases),
+                "\(outcome.rawValue) skipped an ordinary operation"
+            )
             try await fixture.shutdown()
         }
     }
@@ -375,14 +758,25 @@ final class LiveVoiceIntegrationTests: XCTestCase {
     func testVoiceSecretsNeverEnterDesktopPetOwnedProjections() async throws {
         let fixture = try await LiveVoiceIntegrationFixture.connected()
         let (host, start) = try await fixture.beginRemoteVoice()
-        let realtimeID = "realtime-private-session-id"
-        let longCaption = "ephemeral-" + String(repeating: "caption", count: 8_000)
+        let realtimeID = "valid-private-realtime-session"
+        let userCaptionSource =
+            "user-private-caption-" + String(
+                repeating: "🔐é",
+                count: RealtimeLimits.captionBytes
+            )
+        let assistantCaptionSource =
+            "assistant-private-caption-" + String(
+                repeating: "🛡️ø",
+                count: RealtimeLimits.captionBytes
+            )
+        let rawOAIEvent = "private-raw-oai-event"
+        let outputAudio = "private-output-audio"
         try await fixture.respond(id: start.id)
         try await fixture.notify(
             "thread/realtime/started",
             [
                 "threadId": .string(fixture.threadID),
-                "realtimeSessionId": .null,
+                "realtimeSessionId": .string(fixture.threadID),
                 "version": .string("v3"),
             ]
         )
@@ -393,28 +787,214 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
             ]
         )
-        await fixture.eventually { !host.applyAnswerRequests.isEmpty }
+        await fixture.eventually { host.applyAnswerCount == 1 }
         host.resolveAnswer(.success(()))
+        await fixture.eventually { host.inFlightAnswerSDP == nil }
         host.emit(.peerState(generation: host.generation, state: .connected))
         await fixture.eventually {
             fixture.session.liveVoice.state == .listening(muted: false)
         }
         try await fixture.notify(
+            "thread/realtime/transcript/delta",
+            [
+                "threadId": .string(fixture.threadID),
+                "role": .string("user"),
+                "delta": .string(userCaptionSource),
+            ]
+        )
+        try await fixture.notify(
             "thread/realtime/transcript/done",
             [
                 "threadId": .string(fixture.threadID),
                 "role": .string("assistant"),
-                "text": .string(longCaption),
+                "text": .string(assistantCaptionSource),
             ]
         )
+        await fixture.eventually {
+            fixture.session.liveVoice.presentation.userCaption?
+                .wasTruncated == true
+                && fixture.session.liveVoice.presentation.assistantCaption?
+                    .wasTruncated == true
+        }
+        let publishedUserCaption = try XCTUnwrap(
+            fixture.session.liveVoice.presentation.userCaption
+        )
+        let publishedAssistantCaption = try XCTUnwrap(
+            fixture.session.liveVoice.presentation.assistantCaption
+        )
+        let publishedUserPrefix = String(
+            publishedUserCaption.text.prefix(24)
+        )
+        let publishedAssistantPrefix = String(
+            publishedAssistantCaption.text.prefix(24)
+        )
+        XCTAssertLessThanOrEqual(
+            publishedUserCaption.text.utf8.count,
+            RealtimeLimits.captionBytes
+        )
+        XCTAssertLessThanOrEqual(
+            publishedAssistantCaption.text.utf8.count,
+            RealtimeLimits.captionBytes
+        )
+
+        // This is a protocol-valid started event for a different task. It
+        // supplies a real private session identifier without corrupting the
+        // active task's lifecycle.
         try await fixture.notify(
             "thread/realtime/started",
             [
-                "threadId": .string(fixture.threadID),
+                "threadId": .string(realtimeID),
                 "realtimeSessionId": .string(realtimeID),
                 "version": .string("v3"),
             ]
         )
+        try await fixture.notify(
+            "thread/realtime/oai-events",
+            [
+                "threadId": .string(fixture.threadID),
+                "event": .string(rawOAIEvent),
+            ]
+        )
+        try await fixture.notify(
+            "thread/realtime/outputAudio/delta",
+            [
+                "threadId": .string(fixture.threadID),
+                "delta": .string(outputAudio),
+            ]
+        )
+
+        let delegatedTurnID = "ordinary-delegated-turn"
+        let delegatedItemID = "ordinary-delegated-command"
+        let approvalID = RPCID.string("ordinary-delegated-approval")
+        try await fixture.notify(
+            "turn/started",
+            [
+                "threadId": .string(fixture.threadID),
+                "turn": .object(["id": .string(delegatedTurnID)]),
+            ]
+        )
+        try await fixture.notify(
+            "item/started",
+            [
+                "threadId": .string(fixture.threadID),
+                "turnId": .string(delegatedTurnID),
+                "startedAtMs": .number(1_700_000_000_010),
+                "item": .object([
+                    "id": .string(delegatedItemID),
+                    "type": .string("commandExecution"),
+                    "command": .string("git status"),
+                ]),
+            ]
+        )
+        try await fixture.receive(
+            .request(
+                id: approvalID,
+                method: "item/commandExecution/requestApproval",
+                params: .object([
+                    "threadId": .string(fixture.threadID),
+                    "turnId": .string(delegatedTurnID),
+                    "itemId": .string(delegatedItemID),
+                    "startedAtMs": .number(1_700_000_000_011),
+                    "command": .string("git status"),
+                ])
+            )
+        )
+        await fixture.eventually {
+            fixture.session.pendingRequests.map(\.id) == [approvalID]
+                && fixture.session.presentationState.activeToolCount == 1
+        }
+        XCTAssertEqual(fixture.session.activeTurnID, delegatedTurnID)
+        XCTAssertNil(fixture.session.petOwnedTurnID)
+        XCTAssertTrue(fixture.session.isExternallyActive)
+        XCTAssertEqual(
+            fixture.session.presentationState.turnID,
+            delegatedTurnID
+        )
+        XCTAssertEqual(
+            fixture.session.presentationState.pendingAttentionRequests,
+            [
+                PetPresentationRequest(
+                    id: approvalID,
+                    kind: .commandApproval
+                ),
+            ]
+        )
+        let delegatedApproval = try XCTUnwrap(
+            fixture.session.pendingRequests.first
+        )
+        XCTAssertTrue(
+            fixture.session.approvalDetails(for: delegatedApproval).contains {
+                $0.value == "git status"
+            }
+        )
+
+        fixture.session.composerText = "ordinary composer"
+        var ownedProjections = try desktopPetOwnedProjections(fixture)
+        let prohibited = [
+            LiveVoiceIntegrationFixture.offerSDP,
+            LiveVoiceIntegrationFixture.answerSDP,
+            userCaptionSource,
+            assistantCaptionSource,
+            publishedUserPrefix,
+            publishedAssistantPrefix,
+            realtimeID,
+            rawOAIEvent,
+            outputAudio,
+            "voice-private-error",
+        ]
+        assertSecretsAbsent(prohibited, from: ownedProjections)
+
+        let answer = Task { @MainActor in
+            await fixture.session.answer(
+                delegatedApproval,
+                with: .approval(.decline)
+            )
+        }
+        let approvalResponse = try await fixture.nextMessage()
+        XCTAssertEqual(
+            approvalResponse,
+            .response(
+                id: approvalID,
+                result: .object(["decision": .string("decline")])
+            )
+        )
+        await answer.value
+        try await fixture.notify(
+            "serverRequest/resolved",
+            [
+                "threadId": .string(fixture.threadID),
+                "requestId": .string("ordinary-delegated-approval"),
+            ]
+        )
+        try await fixture.notify(
+            "item/completed",
+            [
+                "threadId": .string(fixture.threadID),
+                "turnId": .string(delegatedTurnID),
+                "completedAtMs": .number(1_700_000_000_012),
+                "item": .object([
+                    "id": .string(delegatedItemID),
+                    "type": .string("commandExecution"),
+                    "command": .string("git status"),
+                ]),
+            ]
+        )
+        try await fixture.notify(
+            "turn/completed",
+            [
+                "threadId": .string(fixture.threadID),
+                "turn": .object([
+                    "id": .string(delegatedTurnID),
+                    "status": .string("completed"),
+                ]),
+            ]
+        )
+        await fixture.eventually {
+            !fixture.session.isTurnActive
+                && fixture.session.pendingRequests.isEmpty
+                && fixture.session.presentationState.activeToolCount == 0
+        }
+
         try await fixture.notify(
             "thread/realtime/error",
             [
@@ -436,8 +1016,16 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             if case .failed = fixture.session.liveVoice.state { return true }
             return false
         }
+        XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
+        XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
+        ownedProjections += try desktopPetOwnedProjections(fixture)
+        assertSecretsAbsent(prohibited, from: ownedProjections)
+        try await fixture.shutdown()
+    }
 
-        fixture.session.composerText = "ordinary composer"
+    private func desktopPetOwnedProjections(
+        _ fixture: LiveVoiceIntegrationFixture
+    ) throws -> [String] {
         let surface = ConversationSurfaceModel()
         surface.consume(
             fixture.session.presentationState,
@@ -456,33 +1044,54 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             try JSONEncoder().encode(fixture.preferences.load()),
             try JSONEncoder().encode(snapshots),
         ]
-        let ownedProjection = [
+        return [
             fixture.session.composerText,
             fixture.session.responseText,
+            String(describing: fixture.session.presentationState),
+            String(describing: fixture.session.pendingRequests),
+            String(describing: fixture.session.toolActivity),
             String(describing: fixture.session.recentThreads),
             String(describing: surface.messages),
             String(describing: fixture.session.lastError),
             String(describing: fixture.session.operationalError),
-        ] + projectionData.compactMap { String(data: $0, encoding: .utf8) }
-        let prohibited = [
-            LiveVoiceIntegrationFixture.offerSDP,
-            LiveVoiceIntegrationFixture.answerSDP,
-            longCaption,
-            realtimeID,
-            "voice-private-error",
-            "oai-events",
-            "outputAudio",
-        ]
-        for projection in ownedProjection {
-            for secret in prohibited {
+        ] + projectionData.compactMap {
+            String(data: $0, encoding: .utf8)
+        }
+    }
+
+    private func assertSecretsAbsent(
+        _ secrets: [String],
+        from projections: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        for projection in projections {
+            for secret in secrets {
                 XCTAssertFalse(
                     projection.contains(secret),
-                    "Desktop Pet projection leaked \(secret.prefix(32))"
+                    "Desktop Pet projection leaked \(secret.prefix(32))",
+                    file: file,
+                    line: line
                 )
             }
         }
-        try await fixture.shutdown()
     }
+}
+
+private enum IntegrationStartupMilestone: String, CaseIterable {
+    case requestAccepted
+    case startedNotification
+    case answerApplied
+    case peerConnected
+}
+
+private enum IntegrationTextOperation: CaseIterable {
+    case send
+    case steer
+    case interrupt
+    case nativeApproval
+    case newAndResume
+    case reconnect
 }
 
 private enum IntegrationVoiceOutcome: String, CaseIterable {
@@ -526,12 +1135,22 @@ private final class LiveVoiceIntegrationFixture {
     let folder = "/tmp"
     private(set) var threadID = "voice-thread"
     private(set) var observedWireMethods: [String] = []
+    private(set) var exercisedTextOperations:
+        Set<IntegrationTextOperation> = []
+    private let expectsRealtime: Bool
+    private let initializedVersion: String
+    private let scheduler: IntegrationDeadlineScheduler
 
     private init(
         startInfo: RPCTransportStartInfo,
-        initialThreadID: String
+        initialThreadID: String,
+        initializedVersion: String,
+        scheduler: IntegrationDeadlineScheduler
     ) {
         threadID = initialThreadID
+        expectsRealtime = startInfo == Self.exactRealtimeStartInfo
+        self.initializedVersion = initializedVersion
+        self.scheduler = scheduler
         transport = ScriptedRPCTransport(startInfo: startInfo)
         server = CodexAppServer(
             transport: transport,
@@ -560,15 +1179,20 @@ private final class LiveVoiceIntegrationFixture {
     ) async throws -> LiveVoiceIntegrationFixture {
         let fixture = LiveVoiceIntegrationFixture(
             startInfo: startInfo,
-            initialThreadID: threadID
+            initialThreadID: threadID,
+            initializedVersion: {
+                if case let .unsupported(version) = startInfo.preflight {
+                    return version ?? "0.144.0"
+                }
+                return CodexVersionPolicy.verifiedVersion
+            }(),
+            scheduler: IntegrationDeadlineScheduler()
         )
-        try await fixture.connect(
-            expectsRealtime: startInfo == exactRealtimeStartInfo
-        )
+        try await fixture.connect()
         return fixture
     }
 
-    func connect(expectsRealtime: Bool) async throws {
+    func connect() async throws {
         let connection = Task { @MainActor in
             await session.connect()
         }
@@ -612,7 +1236,9 @@ private final class LiveVoiceIntegrationFixture {
                     "codexHome": .string("/Users/test/.codex"),
                     "platformFamily": .string("unix"),
                     "platformOs": .string("macos"),
-                    "userAgent": .string("codex-app-server/0.145.0"),
+                    "userAgent": .string(
+                        "codex-app-server/\(initializedVersion)"
+                    ),
                 ])
             )
         )
@@ -642,14 +1268,24 @@ private final class LiveVoiceIntegrationFixture {
                 session.connectionInfo?.liveVoiceAvailability,
                 .available
             )
+        } else {
+            let reason = VoiceUnavailableReason.unsupportedCodexVersion(
+                expected: CodexVersionPolicy.verifiedVersion,
+                detected: initializedVersion
+            )
+            XCTAssertEqual(
+                session.connectionInfo?.liveVoiceAvailability,
+                .unavailable(reason)
+            )
+            XCTAssertEqual(
+                session.liveVoice.state,
+                .unavailable(reason)
+            )
         }
     }
 
     func nextMessage() async throws -> RPCMessage {
-        var iterator = transport.outgoing.makeAsyncIterator()
-        guard let message = await iterator.next() else {
-            throw LiveVoiceIntegrationTestError.outgoingEnded
-        }
+        let message = try await transport.nextOutgoing()
         observedWireMethods.append(message.methodName)
         return message
     }
@@ -757,6 +1393,7 @@ private final class LiveVoiceIntegrationFixture {
         )
         let didSend = await send.value
         XCTAssertTrue(didSend)
+        exercisedTextOperations.insert(.send)
 
         session.composerText = "steer-\(label)"
         let steer = Task { @MainActor in await self.session.steer() }
@@ -765,6 +1402,7 @@ private final class LiveVoiceIntegrationFixture {
         XCTAssertEqual(steerRequest.params["expectedTurnId"], .string(turnID))
         try await respond(id: steerRequest.id)
         await steer.value
+        exercisedTextOperations.insert(.steer)
 
         let interrupt = Task { @MainActor in await self.session.stop() }
         let interruptRequest = try await nextRequest("turn/interrupt")
@@ -773,6 +1411,7 @@ private final class LiveVoiceIntegrationFixture {
         try await respond(id: interruptRequest.id)
         let didInterrupt = await interrupt.value
         XCTAssertTrue(didInterrupt)
+        exercisedTextOperations.insert(.interrupt)
         try await notify(
             "turn/completed",
             [
@@ -825,6 +1464,7 @@ private final class LiveVoiceIntegrationFixture {
             ]
         )
         await eventually { self.session.pendingRequests.isEmpty }
+        exercisedTextOperations.insert(.nativeApproval)
     }
 
     func exerciseNewAndResumeSelection() async throws {
@@ -873,6 +1513,7 @@ private final class LiveVoiceIntegrationFixture {
         await resume.value
         XCTAssertEqual(session.threadInfo?.id, "recent-thread")
         XCTAssertEqual(session.resumedThreadInfo?.id, "recent-thread")
+        exercisedTextOperations.insert(.newAndResume)
     }
 
     func driveVoiceOutcome(_ outcome: IntegrationVoiceOutcome) async throws {
@@ -945,7 +1586,7 @@ private final class LiveVoiceIntegrationFixture {
                     "sdp": .string(Self.answerSDP),
                 ]
             )
-            await eventually { !host.applyAnswerRequests.isEmpty }
+            await eventually { host.applyAnswerCount == 1 }
             host.resolveAnswer(.failure(.invalidAnswer))
         case .peerFailure:
             host.emit(
@@ -1016,21 +1657,41 @@ private final class LiveVoiceIntegrationFixture {
     }
 
     func reconnect() async throws {
+        let previousStartGeneration =
+            await transport.currentStartGeneration()
         let reconnect = Task { @MainActor in
             await self.session.reconnect()
         }
-        let initialize = try await nextRequest("initialize")
-        XCTAssertEqual(
-            initialize.params["capabilities"]?["optOutNotificationMethods"],
-            .array([.string("thread/realtime/outputAudio/delta")])
+        try await transport.waitForStart(
+            after: previousStartGeneration
         )
+        let initialize = try await nextRequest("initialize")
+        if expectsRealtime {
+            XCTAssertEqual(
+                initialize.params["capabilities"]?[
+                    "optOutNotificationMethods"
+                ],
+                .array([.string("thread/realtime/outputAudio/delta")])
+            )
+        } else {
+            XCTAssertNil(
+                initialize.params["capabilities"]?[
+                    "optOutNotificationMethods"
+                ]
+            )
+            XCTAssertNil(
+                initialize.params["capabilities"]?["experimentalApi"]
+            )
+        }
         try await respond(
             id: initialize.id,
             result: .object([
                 "codexHome": .string("/Users/test/.codex"),
                 "platformFamily": .string("unix"),
                 "platformOs": .string("macos"),
-                "userAgent": .string("codex-app-server/0.145.0"),
+                "userAgent": .string(
+                    "codex-app-server/\(initializedVersion)"
+                ),
             ])
         )
         let initialized = try await nextMessage()
@@ -1047,6 +1708,25 @@ private final class LiveVoiceIntegrationFixture {
         try await answerDiscovery()
         await reconnect.value
         XCTAssertEqual(session.connectionState, .connected)
+        if expectsRealtime {
+            XCTAssertEqual(
+                session.connectionInfo?.liveVoiceAvailability,
+                .available
+            )
+            XCTAssertEqual(session.liveVoice.state, .idle)
+        } else {
+            let reason = VoiceUnavailableReason.unsupportedCodexVersion(
+                expected: CodexVersionPolicy.verifiedVersion,
+                detected: initializedVersion
+            )
+            XCTAssertEqual(
+                session.connectionInfo?.liveVoiceAvailability,
+                .unavailable(reason)
+            )
+            XCTAssertEqual(session.liveVoice.state, .unavailable(reason))
+            XCTAssertFalse(session.startVoice())
+        }
+        exercisedTextOperations.insert(.reconnect)
     }
 
     func endVoiceNormally() async throws {
@@ -1075,12 +1755,13 @@ private final class LiveVoiceIntegrationFixture {
     }
 
     func eventually(
-        attempts: Int = 2_000,
+        timeout: TimeInterval = 1,
         _ condition: @escaping @MainActor () async -> Bool
     ) async {
-        for _ in 0..<attempts {
+        let deadline = scheduler.deadline(after: timeout)
+        while !scheduler.isExpired(deadline) {
             if await condition() { return }
-            await Task.yield()
+            await scheduler.advance()
         }
         XCTFail("Condition did not become true")
     }
@@ -1122,6 +1803,9 @@ private final class IntegrationVoiceHarness {
     let mount = IntegrationVoiceMount()
     let sleeper = IntegrationVoiceSleeper()
     private(set) var hosts: [IntegrationVoiceHost] = []
+    private(set) var publishedFailureCount = 0
+    private(set) var lastPublishedFailure: VoiceFailure?
+    private var presentationObserver: AnyCancellable?
 
     lazy var coordinator: LiveVoiceCoordinator = {
         let coordinator = LiveVoiceCoordinator(
@@ -1136,6 +1820,14 @@ private final class IntegrationVoiceHarness {
             sleeper: sleeper
         )
         coordinator.installMediaMount(mount)
+        presentationObserver = coordinator.$presentation.sink {
+            [weak self] presentation in
+            guard case let .failed(failure) = presentation.state else {
+                return
+            }
+            self?.publishedFailureCount += 1
+            self?.lastPublishedFailure = failure
+        }
         return coordinator
     }()
 }
@@ -1166,7 +1858,8 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         Task<Result<Void, VoiceMediaHostError>, Never>?
     private var closeTask: Task<Void, Never>?
 
-    private(set) var applyAnswerRequests: [String] = []
+    private(set) var applyAnswerCount = 0
+    private(set) var inFlightAnswerSDP: String?
     private(set) var muteRequests: [Bool] = []
     private(set) var localStopCount = 0
     private(set) var closeCount = 0
@@ -1197,13 +1890,31 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
     }
 
     func applyAnswer(_ sdp: String) async throws {
-        applyAnswerRequests.append(sdp)
+        applyAnswerCount += 1
+        inFlightAnswerSDP = sdp
+        defer {
+            inFlightAnswerSDP = nil
+        }
         if let pendingAnswerResult {
             self.pendingAnswerResult = nil
             return try pendingAnswerResult.get()
         }
-        try await withCheckedThrowingContinuation {
-            answerContinuation = $0
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (
+                    continuation:
+                        CheckedContinuation<Void, any Error>
+                ) in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                answerContinuation = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelAnswer()
+            }
         }
     }
 
@@ -1239,6 +1950,9 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
 
     func dispose() {
         disposeCount += 1
+        pendingAnswerResult = nil
+        cancelAnswer()
+        inFlightAnswerSDP = nil
     }
 
     func emit(_ event: VoiceMediaEvent) {
@@ -1278,6 +1992,13 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         guard let offerContinuation else { return }
         self.offerContinuation = nil
         offerContinuation.resume(throwing: CancellationError())
+    }
+
+    private func cancelAnswer() {
+        inFlightAnswerSDP = nil
+        guard let answerContinuation else { return }
+        self.answerContinuation = nil
+        answerContinuation.resume(throwing: CancellationError())
     }
 }
 
