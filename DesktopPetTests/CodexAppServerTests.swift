@@ -1083,6 +1083,32 @@ final class CodexAppServerTests: XCTestCase {
         )
         let receivedModels = try await models.value
         XCTAssertEqual(receivedModels, [])
+
+        let turn = Task {
+            try await server.startTurn(
+                threadId: "thread-1",
+                text: "Text still works",
+                overrides: .inherited
+            )
+        }
+        let turnValue = await outgoing.next()
+        let turnData = try XCTUnwrap(turnValue)
+        guard case let .request(turnID, turnMethod, _) =
+            try RPCMessageCodec.decode(turnData)
+        else {
+            return XCTFail("Expected turn/start request")
+        }
+        XCTAssertEqual(turnMethod, "turn/start")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: turnID,
+                result: .object([
+                    "turn": .object(["id": .string("ordinary-turn")]),
+                ])
+            )
+        )
+        let receivedTurn = try await turn.value
+        XCTAssertEqual(receivedTurn.id, "ordinary-turn")
         await server.disconnect()
     }
 

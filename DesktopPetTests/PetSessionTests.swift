@@ -1255,6 +1255,7 @@ final class PetSessionTests: XCTestCase {
         let interruptsAfterStop = await service.interruptRequests
         XCTAssertTrue(interruptsAfterStop.isEmpty)
 
+        session.composerText = "ordinary draft"
         session.receive(
             .realtime(
                 .transcriptDelta(
@@ -1271,7 +1272,12 @@ final class PetSessionTests: XCTestCase {
 
         XCTAssertTrue(session.isTurnActive)
         XCTAssertEqual(session.activeTurnID, "delegated-turn")
+        XCTAssertEqual(session.composerText, "ordinary draft")
         XCTAssertTrue(session.responseText.isEmpty)
+        XCTAssertFalse(
+            String(describing: session.presentationState)
+                .contains("unfinished utterance")
+        )
         let turnRequests = await service.turnRequests
         let interruptsAfterEnd = await service.interruptRequests
         XCTAssertTrue(turnRequests.isEmpty)
