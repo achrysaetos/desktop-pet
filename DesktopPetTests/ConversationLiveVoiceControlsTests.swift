@@ -1,6 +1,7 @@
 import XCTest
 @testable import DesktopPet
 
+@MainActor
 final class ConversationLiveVoiceControlsTests: XCTestCase {
     func testMicrophoneControlsCoverEveryLiveVoiceState() {
         let eligible = inputs(.idle)
@@ -107,6 +108,40 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         )
     }
 
+    func testDisabledRetryUsesTheSameContextualGateHelpAsStartVoice() {
+        let retry = LiveVoiceState.failed(
+            VoiceFailure(message: "Closed", retryGate: .allowed)
+        )
+        let cases: [(ConversationLiveVoiceInputs, String)] = [
+            (inputs(retry, connectionIsReady: false), "Connect to Codex to use Live Voice."),
+            (inputs(retry, hasTask: false), "Choose a task before starting Live Voice."),
+            (inputs(retry, isSwitchingThread: true), "Wait for the task switch to finish before starting Live Voice."),
+            (inputs(retry, isSubmittingInput: true), "Wait for Desktop Pet to finish preparing before starting Live Voice."),
+            (inputs(retry, isTurnActive: true), "Wait for the active task to finish before starting Live Voice."),
+        ]
+
+        for (value, help) in cases {
+            let microphone = ConversationLiveVoiceControlPolicy.microphone(for: value)
+            XCTAssertEqual(microphone.action, .retry)
+            XCTAssertFalse(microphone.isEnabled)
+            XCTAssertEqual(microphone.help, help)
+
+            let retryButton = try! XCTUnwrap(
+                ConversationLiveVoiceControlPolicy.activeControls(for: value).first
+            )
+            XCTAssertEqual(retryButton, microphone)
+        }
+    }
+
+    func testCaptionViewportIsBoundedAndLeavesVoiceControlsOutsideIt() {
+        XCTAssertLessThan(
+            ConversationLiveVoiceCaptionLayout.maximumViewportHeight,
+            ConversationPanelController.maximumHeight
+        )
+        XCTAssertGreaterThan(ConversationLiveVoiceCaptionLayout.maximumViewportHeight, 0)
+        XCTAssertTrue(ConversationLiveVoiceCaptionLayout.controlsRemainOutsideViewport)
+    }
+
     private func inputs(
         _ state: LiveVoiceState,
         connectionIsReady: Bool = true,
@@ -145,7 +180,7 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             isEnabled: enabled,
             help: enabled
                 ? "Retry the live voice connection."
-                : "Live Voice can retry when a task is ready and no task is active."
+                : "Choose a task before starting Live Voice."
         )
     }
 }

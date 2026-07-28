@@ -25,6 +25,11 @@ struct ConversationLiveVoiceControl: Equatable, Sendable {
     let help: String
 }
 
+enum ConversationLiveVoiceCaptionLayout {
+    static let maximumViewportHeight: CGFloat = 160
+    static let controlsRemainOutsideViewport = true
+}
+
 enum ConversationLiveVoiceControlPolicy {
     static func microphone(
         for inputs: ConversationLiveVoiceInputs
@@ -53,7 +58,7 @@ enum ConversationLiveVoiceControlPolicy {
                     help: "Reconnect to Codex before starting Live Voice again."
                 )
             }
-            return retryControl(enabled: isEligible(inputs))
+            return retryControl(for: inputs)
         }
     }
 
@@ -69,7 +74,7 @@ enum ConversationLiveVoiceControlPolicy {
             return [endControl(enabled: false)]
         case let .failed(failure):
             guard failure.retryGate == .allowed else { return [] }
-            return [retryControl(enabled: isEligible(inputs))]
+            return [retryControl(for: inputs)]
         case .unavailable, .idle:
             return []
         }
@@ -108,18 +113,19 @@ enum ConversationLiveVoiceControlPolicy {
         )
     }
 
-    private static func retryControl(enabled: Bool) -> ConversationLiveVoiceControl {
-        ConversationLiveVoiceControl(
+    private static func retryControl(
+        for inputs: ConversationLiveVoiceInputs
+    ) -> ConversationLiveVoiceControl {
+        let isEnabled = isEligible(inputs)
+        return ConversationLiveVoiceControl(
             action: .retry,
             label: "Retry Voice",
             systemImage: "arrow.clockwise",
-            isEnabled: enabled,
-            help: enabled ? "Retry the live voice connection." : eligibilityHelpForRetry()
+            isEnabled: isEnabled,
+            help: isEnabled
+                ? "Retry the live voice connection."
+                : eligibilityHelp(for: inputs)
         )
-    }
-
-    private static func eligibilityHelpForRetry() -> String {
-        "Live Voice can retry when a task is ready and no task is active."
     }
 
     private static func muteControl() -> ConversationLiveVoiceControl {

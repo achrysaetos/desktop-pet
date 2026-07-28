@@ -5,6 +5,17 @@ import XCTest
 
 @MainActor
 final class PetPanelLayoutTests: XCTestCase {
+    func testLiveVoiceCaptionViewportLeavesRoomForKeyboardReachableControls() {
+        let chromeHeight = 2 * ConversationBubbleMetrics.verticalInset
+            + ConversationBubbleMetrics.appKitLineHeight
+            + ConversationBubbleMetrics.controlSpacing
+
+        XCTAssertLessThanOrEqual(
+            ConversationLiveVoiceCaptionLayout.maximumViewportHeight + chromeHeight,
+            ConversationPanelController.maximumHeight
+        )
+        XCTAssertTrue(ConversationLiveVoiceCaptionLayout.controlsRemainOutsideViewport)
+    }
     func testLatestReplyPersistenceBindingReflectsAndUpdatesSession() {
         let session = makePanelSession()
         let view = PetRootView(

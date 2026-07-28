@@ -196,19 +196,25 @@ struct ConversationSurfaceView: View {
 
     private var liveVoiceSurface: some View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            if let caption = liveVoice.presentation.userCaption {
-                captionRow(caption, name: "You")
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
+                    if let caption = liveVoice.presentation.userCaption {
+                        captionRow(caption, name: "You")
+                    }
+                    if let caption = liveVoice.presentation.assistantCaption {
+                        captionRow(caption, name: "Desktop Pet")
+                    }
+                    if liveVoice.presentation.userCaption == nil,
+                        liveVoice.presentation.assistantCaption == nil
+                    {
+                        Text(liveVoiceStatus)
+                            .font(ConversationBubbleMetrics.swiftUIFont)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let caption = liveVoice.presentation.assistantCaption {
-                captionRow(caption, name: "Desktop Pet")
-            }
-            if liveVoice.presentation.userCaption == nil,
-                liveVoice.presentation.assistantCaption == nil
-            {
-                Text(liveVoiceStatus)
-                    .font(ConversationBubbleMetrics.swiftUIFont)
-                    .foregroundStyle(.secondary)
-            }
+            .frame(maxHeight: ConversationLiveVoiceCaptionLayout.maximumViewportHeight)
             HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
                 ForEach(activeVoiceControls, id: \.label) { control in
                     voiceControlButton(control)
