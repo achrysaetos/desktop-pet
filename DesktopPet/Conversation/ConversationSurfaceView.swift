@@ -44,6 +44,7 @@ struct ConversationSurfaceView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var composerHeight = ConversationBubbleMetrics.appKitLineHeight
+    @State private var showsVoiceDisclosure = false
 
     var body: some View {
         VStack(spacing: 7) {
@@ -91,6 +92,20 @@ struct ConversationSurfaceView: View {
         .onChange(of: model.liveStatus) { _, _ in onContentSizeChange() }
         .onChange(of: model.state) { _, _ in onContentSizeChange() }
         .onChange(of: liveVoice.presentation) { _, _ in onContentSizeChange() }
+        .alert(
+            "Before Live Voice Starts",
+            isPresented: $showsVoiceDisclosure
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue") {
+                session.acceptVoiceDisclosure()
+                _ = session.startVoice()
+            }
+        } message: {
+            Text(
+                "Desktop Pet keeps live media and captions in memory. Stock Codex 0.145.0 may save SDP, transcripts, and realtime/output payloads in its diagnostic SQLite database. Delegated turns keep their normal Codex persistence. Cancel does not request microphone access."
+            )
+        }
         .onPreferenceChange(ConversationReplyHeightPreferenceKey.self) { heights in
             let responseIDs = Set(model.messages.map(\.id))
             let hasOverflow = heights.contains { id, height in
@@ -373,7 +388,11 @@ struct ConversationSurfaceView: View {
     private func perform(_ action: ConversationLiveVoiceAction) {
         switch action {
         case .start, .retry:
-            _ = session.startVoice()
+            if session.needsVoiceDisclosure {
+                showsVoiceDisclosure = true
+            } else {
+                _ = session.startVoice()
+            }
         case .mute, .unmute:
             session.toggleVoiceMute()
         case .end:

@@ -4,6 +4,32 @@ import XCTest
 
 @MainActor
 final class PetSessionTests: XCTestCase {
+    func testVoiceStartRequiresVersionedDisclosure() async {
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let harness = SessionVoiceHarness()
+        let session = PetSession(
+            serviceFactory: { service },
+            preferencesStore: InMemoryPetPreferencesStore(
+                preferences: PetPreferences()
+            ),
+            cwd: "/tmp",
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+
+        XCTAssertTrue(session.needsVoiceDisclosure)
+        XCTAssertFalse(session.startVoice())
+        XCTAssertTrue(harness.hosts.isEmpty)
+
+        session.acceptVoiceDisclosure()
+
+        XCTAssertFalse(session.needsVoiceDisclosure)
+        XCTAssertTrue(session.startVoice())
+        XCTAssertEqual(harness.hosts.count, 1)
+    }
+
     func testVoiceStartUsesExactConnectionSelectionAndOrdinaryTurnAuthority() async {
         let availableService = FakeCodexService(
             liveVoiceAvailability: .available
@@ -586,7 +612,8 @@ final class PetSessionTests: XCTestCase {
                 selectedFolderPath: "/tmp",
                 threadID: nil,
                 isCollapsed: false,
-                keepsLatestReplyVisible: false
+                keepsLatestReplyVisible: false,
+                voiceDisclosureID: LiveVoiceDisclosure.currentID
             )
         )
         let service = FakeCodexService(
@@ -866,7 +893,8 @@ final class PetSessionTests: XCTestCase {
             serviceFactory: { folderService },
             preferencesStore: InMemoryPetPreferencesStore(
                 preferences: PetPreferences(
-                    selectedFolderPath: firstFolder.path
+                    selectedFolderPath: firstFolder.path,
+                    voiceDisclosureID: LiveVoiceDisclosure.currentID
                 )
             ),
             cwd: "",
@@ -3908,7 +3936,11 @@ private actor FakeCodexService: CodexServing {
 private final class InMemoryPetPreferencesStore: PetPreferencesStoring, @unchecked Sendable {
     private var preferences: PetPreferences
 
-    init(preferences: PetPreferences = PetPreferences()) {
+    init(
+        preferences: PetPreferences = PetPreferences(
+            voiceDisclosureID: LiveVoiceDisclosure.currentID
+        )
+    ) {
         self.preferences = preferences
     }
 

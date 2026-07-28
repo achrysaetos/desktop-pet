@@ -5,17 +5,20 @@ struct PetPreferences: Codable, Equatable, Sendable {
     var threadID: String?
     var isCollapsed: Bool
     var keepsLatestReplyVisible: Bool
+    var voiceDisclosureID: String?
 
     init(
         selectedFolderPath: String? = nil,
         threadID: String? = nil,
         isCollapsed: Bool = true,
-        keepsLatestReplyVisible: Bool = true
+        keepsLatestReplyVisible: Bool = true,
+        voiceDisclosureID: String? = nil
     ) {
         self.selectedFolderPath = selectedFolderPath
         self.threadID = threadID
         self.isCollapsed = isCollapsed
         self.keepsLatestReplyVisible = keepsLatestReplyVisible
+        self.voiceDisclosureID = voiceDisclosureID
     }
 }
 
@@ -30,6 +33,7 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
         static let threadID = "pet.threadID"
         static let collapsed = "pet.isCollapsed"
         static let keepsLatestReplyVisible = "pet.keepsLatestReplyVisible"
+        static let voiceDisclosureID = "pet.voiceDisclosureID"
     }
 
     private let defaults: UserDefaults
@@ -45,7 +49,8 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
             isCollapsed: (defaults.object(forKey: Key.collapsed) as? Bool) ?? true,
             keepsLatestReplyVisible: (
                 defaults.object(forKey: Key.keepsLatestReplyVisible) as? Bool
-            ) ?? true
+            ) ?? true,
+            voiceDisclosureID: defaults.string(forKey: Key.voiceDisclosureID)
         )
     }
 
@@ -57,6 +62,7 @@ final class UserDefaultsPetPreferencesStore: PetPreferencesStoring, @unchecked S
             preferences.keepsLatestReplyVisible,
             forKey: Key.keepsLatestReplyVisible
         )
+        set(preferences.voiceDisclosureID, forKey: Key.voiceDisclosureID)
     }
 
     private func set(_ value: Any?, forKey key: String) {

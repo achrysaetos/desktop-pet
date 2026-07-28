@@ -146,8 +146,18 @@ final class PetSession: ObservableObject {
         )
     }
 
+    var needsVoiceDisclosure: Bool {
+        preferences.voiceDisclosureID != LiveVoiceDisclosure.currentID
+    }
+
+    func acceptVoiceDisclosure() {
+        preferences.voiceDisclosureID = LiveVoiceDisclosure.currentID
+        preferencesStore.save(preferences)
+    }
+
     @discardableResult
     func startVoice() -> Bool {
+        guard !needsVoiceDisclosure else { return false }
         guard let service else {
             liveVoice.connectionDidReset(
                 availability: .unavailable(.notConnected)

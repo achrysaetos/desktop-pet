@@ -1,5 +1,9 @@
 import Foundation
 
+enum LiveVoiceDisclosure {
+    static let currentID = "codex-0.145.0-sqlite-v1"
+}
+
 enum LiveVoiceAvailability: Equatable, Sendable {
     case available
     case unavailable(VoiceUnavailableReason)

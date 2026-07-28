@@ -31,4 +31,21 @@ final class PetPreferencesTests: XCTestCase {
         store.save(preferences)
         XCTAssertFalse(store.load().keepsLatestReplyVisible)
     }
+
+    func testVoiceDisclosureIdentifierDefaultsNilAndRoundTrips() throws {
+        let suiteName = "DesktopPetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsPetPreferencesStore(defaults: defaults)
+        XCTAssertNil(store.load().voiceDisclosureID)
+
+        var preferences = store.load()
+        preferences.voiceDisclosureID = LiveVoiceDisclosure.currentID
+        store.save(preferences)
+
+        XCTAssertEqual(
+            store.load().voiceDisclosureID,
+            "codex-0.145.0-sqlite-v1"
+        )
+    }
 }
