@@ -239,6 +239,14 @@ final class CodexRealtimeMapperTests: XCTestCase {
         )
         XCTAssertEqual(sanitized.value, "ab\ncdefg👩‍💻️")
         XCTAssertFalse(sanitized.wasTruncated)
+
+        let delSanitized = RealtimeLimits.sanitizedDisplayText(
+            "left\u{007F}right",
+            byteLimit: RealtimeLimits.captionBytes,
+            truncationMarker: "…"
+        )
+        XCTAssertEqual(delSanitized.value, "leftright")
+        XCTAssertFalse(delSanitized.wasTruncated)
     }
 
     func testTruncatesDisplayFieldsButRejectsOversizedSDP() throws {
