@@ -14,7 +14,6 @@ final class PetPanelLayoutTests: XCTestCase {
             ConversationLiveVoiceCaptionLayout.maximumViewportHeight + chromeHeight,
             ConversationPanelController.maximumHeight
         )
-        XCTAssertTrue(ConversationLiveVoiceCaptionLayout.controlsRemainOutsideViewport)
     }
     func testLatestReplyPersistenceBindingReflectsAndUpdatesSession() {
         let session = makePanelSession()

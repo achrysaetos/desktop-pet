@@ -142,16 +142,66 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         XCTAssertTrue(ConversationLiveVoiceCaptionLayout.controlsRemainOutsideViewport)
     }
 
+    func testFailedVoiceProjectionShowsSanitizedErrorAndSafeRetry() {
+        let presentation = LiveVoicePresentation(
+            state: .failed(
+                VoiceFailure(message: "Connection closed safely.", retryGate: .allowed)
+            ),
+            userCaption: nil,
+            assistantCaption: nil
+        )
+        let content = ConversationLiveVoiceSurfaceProjection.content(
+            for: ConversationLiveVoiceInputs(
+                presentation: presentation,
+                connectionIsReady: true,
+                hasTask: true,
+                isSwitchingThread: false,
+                isSubmittingInput: false,
+                isTurnActive: false
+            )
+        )
+
+        XCTAssertEqual(content.failureMessage, "Connection closed safely.")
+        XCTAssertEqual(content.controls.map(\.action), [.retry])
+        XCTAssertTrue(content.controls[0].isEnabled)
+    }
+
+    func testCaptionProjectionKeepsRoleAndVisibleTruncation() {
+        let content = ConversationLiveVoiceSurfaceProjection.content(
+            for: inputs(
+                .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user, text: "A very long sentence…", isFinal: false,
+                    wasTruncated: true, revision: 1
+                ),
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant, text: "Latest answer", isFinal: true,
+                    wasTruncated: false, revision: 2
+                )
+            )
+        )
+
+        XCTAssertEqual(content.captions.map(\.label), ["You", "Desktop Pet"])
+        XCTAssertTrue(content.captions[0].isTruncated)
+        XCTAssertEqual(content.controls.map(\.action), [.mute, .end])
+    }
+
     private func inputs(
         _ state: LiveVoiceState,
         connectionIsReady: Bool = true,
         hasTask: Bool = true,
         isSwitchingThread: Bool = false,
         isSubmittingInput: Bool = false,
-        isTurnActive: Bool = false
+        isTurnActive: Bool = false,
+        userCaption: LiveVoiceCaption? = nil,
+        assistantCaption: LiveVoiceCaption? = nil
     ) -> ConversationLiveVoiceInputs {
         ConversationLiveVoiceInputs(
-            presentation: LiveVoicePresentation(state: state, userCaption: nil, assistantCaption: nil),
+            presentation: LiveVoicePresentation(
+                state: state,
+                userCaption: userCaption,
+                assistantCaption: assistantCaption
+            ),
             connectionIsReady: connectionIsReady,
             hasTask: hasTask,
             isSwitchingThread: isSwitchingThread,

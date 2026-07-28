@@ -27,7 +27,46 @@ struct ConversationLiveVoiceControl: Equatable, Sendable {
 
 enum ConversationLiveVoiceCaptionLayout {
     static let maximumViewportHeight: CGFloat = 160
-    static let controlsRemainOutsideViewport = true
+}
+
+struct ConversationLiveVoiceCaptionRow: Equatable, Sendable {
+    let label: String
+    let text: String
+    let isTruncated: Bool
+}
+
+struct ConversationLiveVoiceSurfaceContent: Equatable, Sendable {
+    let captions: [ConversationLiveVoiceCaptionRow]
+    let failureMessage: String?
+    let controls: [ConversationLiveVoiceControl]
+}
+
+enum ConversationLiveVoiceSurfaceProjection {
+    static func content(
+        for inputs: ConversationLiveVoiceInputs
+    ) -> ConversationLiveVoiceSurfaceContent {
+        let presentation = inputs.presentation
+        let captions = [presentation.userCaption, presentation.assistantCaption]
+            .compactMap { caption in
+                guard let caption else { return nil }
+                return ConversationLiveVoiceCaptionRow(
+                    label: caption.role == .user ? "You" : "Desktop Pet",
+                    text: caption.text,
+                    isTruncated: caption.wasTruncated
+                )
+            }
+        let failureMessage: String?
+        if case let .failed(failure) = presentation.state {
+            failureMessage = failure.message
+        } else {
+            failureMessage = nil
+        }
+        return ConversationLiveVoiceSurfaceContent(
+            captions: captions,
+            failureMessage: failureMessage,
+            controls: ConversationLiveVoiceControlPolicy.activeControls(for: inputs)
+        )
+    }
 }
 
 enum ConversationLiveVoiceControlPolicy {

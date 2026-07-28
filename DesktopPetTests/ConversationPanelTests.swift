@@ -23,11 +23,11 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(session.startVoice())
         XCTAssertTrue(voice.presentation.blocksTyping)
 
-        controller.collapse()
         NotificationCenter.default.post(
             name: NSWindow.didResignKeyNotification,
             object: NSApp.windows.compactMap { $0 as? ConversationPanel }.last
         )
+        XCTAssertEqual(controller.surfaceSnapshot.state, .passive)
         NotificationCenter.default.post(
             name: NSApplication.didResignActiveNotification,
             object: NSApp

@@ -61,10 +61,15 @@ struct ConversationSurfaceView: View {
 
             if liveVoice.presentation.blocksTyping {
                 liveVoiceSurface
-            } else if model.state == .composing {
-                composer
-            } else if model.state == .waiting {
-                waiting
+            } else {
+                if voiceContent.failureMessage != nil {
+                    liveVoiceFailureSurface
+                }
+                if model.state == .composing {
+                    composer
+                } else if model.state == .waiting {
+                    waiting
+                }
             }
 
             if panelState.side == .above, hasBubbleContent {
@@ -198,14 +203,10 @@ struct ConversationSurfaceView: View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-                    if let caption = liveVoice.presentation.userCaption {
-                        captionRow(caption, name: "You")
+                    for caption in voiceContent.captions {
+                        captionRow(caption)
                     }
-                    if let caption = liveVoice.presentation.assistantCaption {
-                        captionRow(caption, name: "Desktop Pet")
-                    }
-                    if liveVoice.presentation.userCaption == nil,
-                        liveVoice.presentation.assistantCaption == nil
+                    if voiceContent.captions.isEmpty
                     {
                         Text(liveVoiceStatus)
                             .font(ConversationBubbleMetrics.swiftUIFont)
@@ -216,7 +217,7 @@ struct ConversationSurfaceView: View {
             }
             .frame(maxHeight: ConversationLiveVoiceCaptionLayout.maximumViewportHeight)
             HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(activeVoiceControls, id: \.label) { control in
+                ForEach(voiceContent.controls, id: \.label) { control in
                     voiceControlButton(control)
                 }
             }
@@ -228,19 +229,40 @@ struct ConversationSurfaceView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func captionRow(_ caption: LiveVoiceCaption, name: String) -> some View {
+    private var liveVoiceFailureSurface: some View {
+        VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
+            if let failureMessage = voiceContent.failureMessage {
+                Label(failureMessage, systemImage: "exclamationmark.triangle")
+                    .font(ConversationBubbleMetrics.swiftUIFont)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Live Voice error")
+                    .accessibilityValue(failureMessage)
+            }
+            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                ForEach(voiceContent.controls, id: \.label) { control in
+                    voiceControlButton(control)
+                }
+            }
+        }
+        .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+        .padding(.vertical, ConversationBubbleMetrics.verticalInset)
+        .conversationBubble()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func captionRow(_ caption: ConversationLiveVoiceCaptionRow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(name)
+            Text(caption.label)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(caption.wasTruncated ? "\(caption.text) (truncated)" : caption.text)
+            Text(caption.isTruncated ? "\(caption.text) (truncated)" : caption.text)
                 .font(ConversationBubbleMetrics.swiftUIFont)
                 .lineSpacing(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(name)
-        .accessibilityValue(caption.wasTruncated ? "\(caption.text), truncated" : caption.text)
+        .accessibilityLabel(caption.label)
+        .accessibilityValue(caption.isTruncated ? "\(caption.text), truncated" : caption.text)
     }
 
     private func voiceControlButton(_ control: ConversationLiveVoiceControl) -> some View {
@@ -319,8 +341,8 @@ struct ConversationSurfaceView: View {
         ConversationLiveVoiceControlPolicy.microphone(for: voiceInputs)
     }
 
-    private var activeVoiceControls: [ConversationLiveVoiceControl] {
-        ConversationLiveVoiceControlPolicy.activeControls(for: voiceInputs)
+    private var voiceContent: ConversationLiveVoiceSurfaceContent {
+        ConversationLiveVoiceSurfaceProjection.content(for: voiceInputs)
     }
 
     private var liveVoiceStatus: String {
