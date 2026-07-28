@@ -454,22 +454,33 @@ final class CodexAppServerTests: XCTestCase {
     func testWriterStartsFreshWorkerAfterTheQueueDrainsCompletely() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
-        let server = CodexAppServer(transport: transport)
+        let writerLifecycle = WriterLifecycleRecorder()
+        let server = CodexAppServer(
+            transport: transport,
+            writerLifecycleObserver: writerLifecycle.record
+        )
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        _ = await writerLifecycle.nextRetiredWriter()
+        _ = await writerLifecycle.nextRetiredWriter()
 
         try await assertModelListStillWorks(
             server: server,
             transport: transport,
             outgoing: &outgoing
         )
-        for _ in 0..<10 {
-            await Task.yield()
-        }
+        let firstWriterID = await writerLifecycle.nextStartedWriter()
+        let firstRetiredWriterID = await writerLifecycle.nextRetiredWriter()
+        XCTAssertEqual(firstRetiredWriterID, firstWriterID)
+
         try await assertModelListStillWorks(
             server: server,
             transport: transport,
             outgoing: &outgoing
         )
+        let secondWriterID = await writerLifecycle.nextStartedWriter()
+        let secondRetiredWriterID = await writerLifecycle.nextRetiredWriter()
+        XCTAssertEqual(secondRetiredWriterID, secondWriterID)
+        XCTAssertNotEqual(secondWriterID, firstWriterID)
         await server.disconnect()
     }
 
@@ -565,6 +576,341 @@ final class CodexAppServerTests: XCTestCase {
                 "model/list",
             ]
         )
+        await server.disconnect()
+    }
+
+    func testStartReturningAfterShutdownCannotInitializeOrPoisonTheReplacementConnection() async throws {
+        let startController = TestStartController()
+        await startController.suspendNextStart()
+        let transport = TestRPCTransport(startController: startController)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let retiredConnectFinished = expectation(description: "retired connect finished")
+        let retiredConnectState = CompletionState()
+        let retiredConnect = Task {
+            do {
+                let info = try await server.connect { _ in }
+                await retiredConnectState.markComplete()
+                retiredConnectFinished.fulfill()
+                return info
+            } catch {
+                await retiredConnectState.markComplete()
+                retiredConnectFinished.fulfill()
+                throw error
+            }
+        }
+        await startController.waitUntilStartIsSuspended()
+
+        await server.disconnect()
+
+        let replacementConnect = Task { try await server.connect { _ in } }
+        let initializeValue = await outgoing.next()
+        let initializeData = try XCTUnwrap(initializeValue)
+        guard case let .request(initializeID, initializeMethod, _) =
+            try RPCMessageCodec.decode(initializeData)
+        else {
+            return XCTFail("Expected replacement initialize request")
+        }
+        XCTAssertEqual(initializeMethod, "initialize")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: initializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        _ = await outgoing.next()
+        _ = try await replacementConnect.value
+
+        await startController.releaseSuspendedStart()
+        await fulfillment(of: [retiredConnectFinished], timeout: 0.2)
+        let retiredConnectCompleted = await retiredConnectState.isComplete
+        if !retiredConnectCompleted {
+            retiredConnect.cancel()
+        }
+        do {
+            _ = try await retiredConnect.value
+            XCTFail("Expected the retired startup to fail")
+        } catch let error as CodexBridgeError {
+            guard case .transportClosed = error else {
+                return XCTFail("Expected transport-closed startup failure, got \(error)")
+            }
+        }
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        await server.disconnect()
+    }
+
+    func testPaginatedRequestCannotResumeIntoAReplacementConnectionAfterShutdown() async throws {
+        let completionGate = RequestCompletionGate(method: "model/list")
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestCompletionObserver: { method in
+                await completionGate.waitIfTarget(method)
+            }
+        )
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let retiredListFinished = expectation(description: "retired paginated request finished")
+        let retiredListState = CompletionState()
+        let retiredList = Task {
+            do {
+                let models = try await server.listModels()
+                await retiredListState.markComplete()
+                retiredListFinished.fulfill()
+                return models
+            } catch {
+                await retiredListState.markComplete()
+                retiredListFinished.fulfill()
+                throw error
+            }
+        }
+        let pageValue = await outgoing.next()
+        let pageData = try XCTUnwrap(pageValue)
+        guard case let .request(pageID, pageMethod, _) =
+            try RPCMessageCodec.decode(pageData)
+        else {
+            return XCTFail("Expected first model page request")
+        }
+        XCTAssertEqual(pageMethod, "model/list")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: pageID,
+                result: .object([
+                    "data": .array([
+                        modelObject(id: "model-a", model: "gpt-a", isDefault: true),
+                    ]),
+                    "nextCursor": .string("page-2"),
+                ])
+            )
+        )
+        await completionGate.waitUntilTargetIsBlocked()
+
+        await server.disconnect()
+        let replacementConnect = Task { try await server.connect { _ in } }
+        let initializeValue = await outgoing.next()
+        let initializeData = try XCTUnwrap(initializeValue)
+        guard case let .request(initializeID, initializeMethod, _) =
+            try RPCMessageCodec.decode(initializeData)
+        else {
+            return XCTFail("Expected replacement initialize request")
+        }
+        XCTAssertEqual(initializeMethod, "initialize")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: initializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        _ = await outgoing.next()
+        _ = try await replacementConnect.value
+
+        await completionGate.open()
+        await fulfillment(of: [retiredListFinished], timeout: 0.2)
+        let retiredListCompleted = await retiredListState.isComplete
+        if !retiredListCompleted {
+            retiredList.cancel()
+        }
+        do {
+            _ = try await retiredList.value
+            XCTFail("Expected the retired pagination to fail")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(error, .notConnected)
+        }
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        await server.disconnect()
+    }
+
+    func testStaleTransportDataCallbackCannotPublishIntoAReplacementConnection() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
+        await server.disconnect()
+
+        let reconnect = Task {
+            try await server.connect { await events.record($0) }
+        }
+        let initializeValue = await outgoing.next()
+        let initializeData = try XCTUnwrap(initializeValue)
+        guard case let .request(initializeID, initializeMethod, _) =
+            try RPCMessageCodec.decode(initializeData)
+        else {
+            return XCTFail("Expected replacement initialize request")
+        }
+        XCTAssertEqual(initializeMethod, "initialize")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: initializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        _ = await outgoing.next()
+        _ = try await reconnect.value
+        _ = await events.next()
+
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "item/agentMessage/delta",
+                params: .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("item"),
+                    "delta": .string("stale"),
+                ])
+            ),
+            handlerAt: 0
+        )
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "item/agentMessage/delta",
+                params: .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("item"),
+                    "delta": .string("current"),
+                ])
+            ),
+            handlerAt: 1
+        )
+
+        let delivered = await events.next()
+        XCTAssertEqual(delivered.deltaText, "current")
+        await server.disconnect()
+    }
+
+    func testStaleTransportTerminationCallbackCannotShutDownAReplacementConnection() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+        await server.disconnect()
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        await transport.terminate(
+            exitCode: 9,
+            stderr: "retired process",
+            handlerAt: 0
+        )
+
+        do {
+            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
+            XCTFail("Expected text-only realtime unavailability")
+        } catch let error as RealtimeRequestError {
+            XCTAssertEqual(error, .unavailable)
+        }
+        await server.disconnect()
+    }
+
+    func testReconnectRetiresBlockedOldDispatcherBeforePublishingReplacementEvents() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let oldHandlerGate = AsyncEventGate()
+        let oldConnected = expectation(description: "old connected")
+        let oldDeltaReturned = expectation(description: "blocked old delta returned")
+        let staleDisconnect = expectation(description: "stale disconnect")
+        staleDisconnect.isInverted = true
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                switch event {
+                case .connected:
+                    oldConnected.fulfill()
+                case .agentDelta:
+                    await oldHandlerGate.wait()
+                    oldDeltaReturned.fulfill()
+                case .disconnected:
+                    staleDisconnect.fulfill()
+                default:
+                    break
+                }
+            }
+        )
+        await fulfillment(of: [oldConnected], timeout: 0.2)
+
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "item/agentMessage/delta",
+                params: .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("item"),
+                    "delta": .string("blocked"),
+                ])
+            )
+        )
+        await oldHandlerGate.waitUntilEntered()
+        await transport.terminate(exitCode: 7, stderr: "old generation")
+
+        let replacementConnected = expectation(description: "replacement connected")
+        let reconnect = Task {
+            try await server.connect { event in
+                if case .connected = event {
+                    replacementConnected.fulfill()
+                }
+            }
+        }
+        let initializeValue = await outgoing.next()
+        let initializeData = try XCTUnwrap(initializeValue)
+        guard case let .request(initializeID, _, _) =
+            try RPCMessageCodec.decode(initializeData)
+        else {
+            return XCTFail("Expected replacement initialize request")
+        }
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: initializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        _ = await outgoing.next()
+        _ = try await reconnect.value
+        await fulfillment(of: [replacementConnected], timeout: 0.2)
+
+        await oldHandlerGate.open()
+        await fulfillment(of: [oldDeltaReturned], timeout: 0.2)
+        await fulfillment(of: [staleDisconnect], timeout: 0.1)
         await server.disconnect()
     }
 
@@ -1799,8 +2145,10 @@ private actor TestRPCTransport: RPCTransport {
     private let outgoingContinuation: AsyncStream<Data>.Continuation
     private let stopGate: AsyncStopGate?
     private let startInfo: RPCTransportStartInfo
+    private let startController: TestStartController?
     private let sendController: TestSendController?
     private var eventHandler: (@Sendable (RPCTransportEvent) async -> Void)?
+    private var eventHandlers: [(@Sendable (RPCTransportEvent) async -> Void)] = []
     private(set) var attemptedMessages: [RPCMessage] = []
     private(set) var stopCallCount = 0
 
@@ -1810,10 +2158,12 @@ private actor TestRPCTransport: RPCTransport {
             launchMode: .textOnly,
             preflight: .unsupported(version: "test")
         ),
+        startController: TestStartController? = nil,
         sendController: TestSendController? = nil
     ) {
         self.stopGate = stopGate
         self.startInfo = startInfo
+        self.startController = startController
         self.sendController = sendController
         var outgoingContinuation: AsyncStream<Data>.Continuation!
         outgoing = AsyncStream { outgoingContinuation = $0 }
@@ -1824,6 +2174,8 @@ private actor TestRPCTransport: RPCTransport {
         eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
     ) async throws -> RPCTransportStartInfo {
         self.eventHandler = eventHandler
+        eventHandlers.append(eventHandler)
+        await startController?.waitBeforeReturning()
         return startInfo
     }
 
@@ -1846,13 +2198,91 @@ private actor TestRPCTransport: RPCTransport {
         await eventHandler?(.line(data))
     }
 
+    func receive(_ data: Data, handlerAt index: Int) async {
+        await eventHandlers[index](.line(data))
+    }
+
     func terminate(exitCode: Int32, stderr: String) async {
         await eventHandler?(.terminated(exitCode: exitCode, stderrTail: stderr))
+    }
+
+    func terminate(exitCode: Int32, stderr: String, handlerAt index: Int) async {
+        await eventHandlers[index](
+            .terminated(exitCode: exitCode, stderrTail: stderr)
+        )
     }
 }
 
 private enum TestRPCTransportError: Error {
     case stopped
+}
+
+private actor TestStartController {
+    private var shouldSuspendNextStart = false
+    private var isStartSuspended = false
+    private var suspensionContinuation: CheckedContinuation<Void, Never>?
+    private var startSuspendedWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func suspendNextStart() {
+        shouldSuspendNextStart = true
+    }
+
+    func waitBeforeReturning() async {
+        guard shouldSuspendNextStart else { return }
+        shouldSuspendNextStart = false
+        isStartSuspended = true
+        let waiters = startSuspendedWaiters
+        startSuspendedWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        await withCheckedContinuation { suspensionContinuation = $0 }
+    }
+
+    func waitUntilStartIsSuspended() async {
+        guard !isStartSuspended else { return }
+        await withCheckedContinuation { startSuspendedWaiters.append($0) }
+    }
+
+    func releaseSuspendedStart() {
+        isStartSuspended = false
+        suspensionContinuation?.resume()
+        suspensionContinuation = nil
+    }
+}
+
+private actor RequestCompletionGate {
+    private let targetMethod: String
+    private var isBlocked = false
+    private var isOpen = false
+    private var blockedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var openContinuation: CheckedContinuation<Void, Never>?
+
+    init(method: String) {
+        targetMethod = method
+    }
+
+    func waitIfTarget(_ method: String) async {
+        guard method == targetMethod, !isOpen else { return }
+        isBlocked = true
+        let waiters = blockedWaiters
+        blockedWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        await withCheckedContinuation { openContinuation = $0 }
+    }
+
+    func waitUntilTargetIsBlocked() async {
+        guard !isBlocked else { return }
+        await withCheckedContinuation { blockedWaiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        openContinuation?.resume()
+        openContinuation = nil
+    }
 }
 
 private actor TestSendController {
@@ -1947,6 +2377,60 @@ private actor CompletionState {
 
     func markComplete() {
         isComplete = true
+    }
+}
+
+private final class WriterLifecycleRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffered: [CodexWriterLifecycleEvent] = []
+    private var waiters: [CheckedContinuation<CodexWriterLifecycleEvent, Never>] = []
+
+    func record(_ event: CodexWriterLifecycleEvent) {
+        lock.lock()
+        if waiters.isEmpty {
+            buffered.append(event)
+            lock.unlock()
+        } else {
+            let waiter = waiters.removeFirst()
+            lock.unlock()
+            waiter.resume(returning: event)
+        }
+    }
+
+    func nextStartedWriter() async -> UInt64 {
+        while true {
+            if case let .started(writerID) = await next() {
+                return writerID
+            }
+        }
+    }
+
+    func nextRetiredWriter() async -> UInt64 {
+        while true {
+            if case let .retired(writerID) = await next() {
+                return writerID
+            }
+        }
+    }
+
+    private func next() async -> CodexWriterLifecycleEvent {
+        await withCheckedContinuation { continuation in
+            enqueue(continuation)
+        }
+    }
+
+    private func enqueue(
+        _ continuation: CheckedContinuation<CodexWriterLifecycleEvent, Never>
+    ) {
+        lock.lock()
+        if buffered.isEmpty {
+            waiters.append(continuation)
+            lock.unlock()
+        } else {
+            let event = buffered.removeFirst()
+            lock.unlock()
+            continuation.resume(returning: event)
+        }
     }
 }
 

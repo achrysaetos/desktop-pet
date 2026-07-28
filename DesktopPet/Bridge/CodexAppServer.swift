@@ -26,14 +26,22 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+enum CodexWriterLifecycleEvent: Equatable, Sendable {
+    case started(UInt64)
+    case retired(UInt64)
+}
+
 actor CodexAppServer {
     private let transport: any RPCTransport
     private let requestTimeout: Duration
+    private let requestCompletionObserver: (@Sendable (String) async -> Void)?
+    private let writerLifecycleObserver: (@Sendable (CodexWriterLifecycleEvent) -> Void)?
 
     private var eventDispatcher: OrderedEventDispatcher?
     private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
-    private var connected = false
+    private var connectionPhase: ConnectionPhase = .idle
+    private var nextConnectionEpoch: UInt64 = 1
     private var realtimeAvailable = false
     private var detectedVersion = "unknown"
     private var shutdownTask: Task<Void, Never>?
@@ -46,34 +54,54 @@ actor CodexAppServer {
 
     init(
         transport: any RPCTransport,
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        requestCompletionObserver: (@Sendable (String) async -> Void)? = nil,
+        writerLifecycleObserver: (
+            @Sendable (CodexWriterLifecycleEvent) -> Void
+        )? = nil
     ) {
         self.transport = transport
         self.requestTimeout = requestTimeout
+        self.requestCompletionObserver = requestCompletionObserver
+        self.writerLifecycleObserver = writerLifecycleObserver
     }
 
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo {
-        guard !connected, shutdownTask == nil else {
+        guard connectionPhase == .idle, shutdownTask == nil else {
             throw CodexBridgeError.alreadyConnected
         }
 
+        let connectionEpoch = nextConnectionEpoch
+        nextConnectionEpoch &+= 1
+        connectionPhase = .starting(connectionEpoch)
         realtimeAvailable = false
-        eventDispatcher = OrderedEventDispatcher(handler: eventHandler)
+        eventDispatcher?.retire()
+        eventDispatcher = OrderedEventDispatcher(
+            connectionEpoch: connectionEpoch,
+            handler: eventHandler
+        )
         do {
             let startInfo = try await transport.start { [weak self] event in
-                await self?.handle(event)
+                await self?.handle(event, connectionEpoch: connectionEpoch)
+            }
+            guard connectionPhase == .starting(connectionEpoch), shutdownTask == nil else {
+                throw CodexBridgeError.transportClosed(
+                    "Codex connection startup was superseded."
+                )
             }
             writerGeneration &+= 1
             let result = try await request(
                 method: "initialize",
                 params: CodexRequestFactory.initializeParams(
                     realtimeEnabled: startInfo.launchMode == .realtimeV3
-                )
+                ),
+                connectionEpoch: connectionEpoch
             )
             try await sendQueued(
-                RPCWireEncoder.notification(method: "initialized")
+                RPCWireEncoder.notification(method: "initialized"),
+                connectionEpoch: connectionEpoch
             )
 
             let userAgent = result["userAgent"]?.stringValue
@@ -94,20 +122,32 @@ actor CodexAppServer {
                 warning: warning,
                 liveVoiceAvailability: liveVoiceAvailability
             )
-            connected = true
-            await publish(.connected(info))
+            guard connectionPhase == .starting(connectionEpoch), shutdownTask == nil else {
+                throw CodexBridgeError.transportClosed(
+                    "Codex connection startup was superseded."
+                )
+            }
+            connectionPhase = .connected(connectionEpoch)
+            publish(.connected(info), connectionEpoch: connectionEpoch)
             return info
         } catch {
-            await shutDown(message: error.localizedDescription, publish: false)
+            if connectionPhase.epoch == connectionEpoch {
+                await shutDown(
+                    message: error.localizedDescription,
+                    publish: false,
+                    connectionEpoch: connectionEpoch
+                )
+            }
             throw error
         }
     }
 
     func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         let result = try await request(
             method: "thread/list",
-            params: CodexRequestFactory.listThreadsParams(cwd: cwd, limit: limit)
+            params: CodexRequestFactory.listThreadsParams(cwd: cwd, limit: limit),
+            connectionEpoch: connectionEpoch
         )
         guard let values = result["data"]?.arrayValue else {
             throw CodexBridgeError.malformedResponse("thread/list omitted data")
@@ -117,7 +157,7 @@ actor CodexAppServer {
     }
 
     func listModels() async throws -> [ModelOption] {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         var cursor: String?
         var requestedCursors: Set<String> = []
         var models: [ModelOption] = []
@@ -128,7 +168,8 @@ actor CodexAppServer {
             }
             let result = try await request(
                 method: "model/list",
-                params: CodexRequestFactory.listModelsParams(cursor: cursor)
+                params: CodexRequestFactory.listModelsParams(cursor: cursor),
+                connectionEpoch: connectionEpoch
             )
             guard let values = result["data"]?.arrayValue else {
                 throw CodexBridgeError.malformedResponse("model/list omitted data")
@@ -140,32 +181,35 @@ actor CodexAppServer {
     }
 
     func startThread(cwd: String) async throws -> ThreadInfo {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         let result = try await request(
             method: "thread/start",
-            params: CodexRequestFactory.startThreadParams(cwd: cwd)
+            params: CodexRequestFactory.startThreadParams(cwd: cwd),
+            connectionEpoch: connectionEpoch
         )
         let info = try Self.parseThread(result, fallbackCWD: cwd)
-        await publish(.threadReady(info))
+        publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }
 
     func resumeThread(threadId: String, cwd: String) async throws -> ThreadInfo {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         let result = try await request(
             method: "thread/resume",
-            params: CodexRequestFactory.resumeThreadParams(threadID: threadId, cwd: cwd)
+            params: CodexRequestFactory.resumeThreadParams(threadID: threadId, cwd: cwd),
+            connectionEpoch: connectionEpoch
         )
         let info = try Self.parseThread(result, fallbackCWD: cwd)
-        await publish(.threadReady(info))
+        publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }
 
     func unsubscribeThread(threadId: String) async throws {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         _ = try await request(
             method: "thread/unsubscribe",
-            params: CodexRequestFactory.unsubscribeThreadParams(threadID: threadId)
+            params: CodexRequestFactory.unsubscribeThreadParams(threadID: threadId),
+            connectionEpoch: connectionEpoch
         )
     }
 
@@ -174,14 +218,15 @@ actor CodexAppServer {
         text: String,
         overrides: TurnOverrides
     ) async throws -> TurnInfo {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         let result = try await request(
             method: "turn/start",
             params: CodexRequestFactory.startTurnParams(
                 threadID: threadId,
                 text: text,
                 overrides: overrides
-            )
+            ),
+            connectionEpoch: connectionEpoch
         )
         guard let id = result["turn"]?["id"]?.stringValue else {
             throw CodexBridgeError.malformedResponse("turn/start omitted turn.id")
@@ -190,14 +235,15 @@ actor CodexAppServer {
     }
 
     func steerTurn(threadId: String, expectedTurnId: String, text: String) async throws {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         let result = try await request(
             method: "turn/steer",
             params: CodexRequestFactory.steerTurnParams(
                 threadID: threadId,
                 expectedTurnID: expectedTurnId,
                 text: text
-            )
+            ),
+            connectionEpoch: connectionEpoch
         )
         guard let turnID = result["turnId"]?.stringValue else {
             throw CodexBridgeError.malformedResponse("turn/steer omitted turnId")
@@ -210,18 +256,19 @@ actor CodexAppServer {
     }
 
     func interrupt(threadId: String, turnId: String) async throws {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         _ = try await request(
             method: "turn/interrupt",
             params: CodexRequestFactory.interruptParams(
                 threadID: threadId,
                 turnID: turnId
-            )
+            ),
+            connectionEpoch: connectionEpoch
         )
     }
 
     func startRealtime(threadID: String, offerSDP: String) async throws {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         guard realtimeAvailable else {
             throw RealtimeRequestError.unavailable
         }
@@ -232,6 +279,7 @@ actor CodexAppServer {
         let result = try await request(
             method: "thread/realtime/start",
             params: params,
+            connectionEpoch: connectionEpoch,
             timeoutPolicy: .requestOnly
         )
         guard result == .object([:]) else {
@@ -240,17 +288,21 @@ actor CodexAppServer {
     }
 
     func stopRealtime(threadID: String) async throws {
-        try requireConnection()
+        let connectionEpoch = try requireConnection()
         _ = try await request(
             method: "thread/realtime/stop",
             params: CodexRequestFactory.stopRealtimeParams(threadID: threadID),
+            connectionEpoch: connectionEpoch,
             timeoutPolicy: .requestOnly
         )
     }
 
     func respond(requestId: RPCID, result: JSONValue) async throws {
-        try requireConnection()
-        try await sendQueued(RPCWireEncoder.response(id: requestId, result: result))
+        let connectionEpoch = try requireConnection()
+        try await sendQueued(
+            RPCWireEncoder.response(id: requestId, result: result),
+            connectionEpoch: connectionEpoch
+        )
     }
 
     func disconnect() async {
@@ -260,8 +312,10 @@ actor CodexAppServer {
     private func request(
         method: String,
         params: JSONValue,
+        connectionEpoch: UInt64,
         timeoutPolicy: RequestTimeoutPolicy = .disconnect
     ) async throws -> JSONValue {
+        try requireRequestAdmission(connectionEpoch: connectionEpoch)
         let id = RPCID.integer(nextRequestID)
         nextRequestID += 1
         let result = RequestResult()
@@ -274,12 +328,17 @@ actor CodexAppServer {
                 return
             }
             guard !Task.isCancelled else { return }
-            await self?.timeOutRequest(id: id, method: method)
+            await self?.timeOutRequest(
+                id: id,
+                method: method,
+                connectionEpoch: connectionEpoch
+            )
         }
         pending[id] = PendingRequest(
             result: result,
             timeoutTask: timeoutTask,
-            timeoutPolicy: timeoutPolicy
+            timeoutPolicy: timeoutPolicy,
+            connectionEpoch: connectionEpoch
         )
         enqueueWrite(
             QueuedWrite(
@@ -290,19 +349,27 @@ actor CodexAppServer {
             )
         )
 
-        return try await withTaskCancellationHandler {
+        let value = try await withTaskCancellationHandler {
             try await result.wait()
         } onCancel: {
             Task { [weak self] in
                 await self?.finishRequest(
                     id: id,
+                    connectionEpoch: connectionEpoch,
                     with: .failure(CancellationError())
                 )
             }
         }
+        await requestCompletionObserver?(method)
+        try requireRequestAdmission(connectionEpoch: connectionEpoch)
+        return value
     }
 
-    private func sendQueued(_ data: Data) async throws {
+    private func sendQueued(
+        _ data: Data,
+        connectionEpoch: UInt64
+    ) async throws {
+        try requireRequestAdmission(connectionEpoch: connectionEpoch)
         let completion = WriteResult()
         enqueueWrite(
             QueuedWrite(
@@ -326,6 +393,7 @@ actor CodexAppServer {
         nextWriterID &+= 1
         let generation = writerGeneration
         activeWriterID = writerID
+        writerLifecycleObserver?(.started(writerID))
         writeDrainTask = Task { [weak self] in
             await self?.drainWrites(generation: generation, writerID: writerID)
         }
@@ -342,6 +410,7 @@ actor CodexAppServer {
                 }
                 activeWriterID = nil
                 writeDrainTask = nil
+                writerLifecycleObserver?(.retired(writerID))
                 if !queuedWrites.isEmpty {
                     ensureWriteDrain()
                 }
@@ -379,52 +448,80 @@ actor CodexAppServer {
         }
     }
 
-    private func handle(_ event: RPCTransportEvent) async {
-        guard shutdownTask == nil else { return }
+    private func handle(
+        _ event: RPCTransportEvent,
+        connectionEpoch: UInt64
+    ) async {
+        guard isCallbackEpochActive(connectionEpoch) else { return }
         switch event {
         case let .line(data):
             do {
-                try await handle(RPCMessageCodec.decode(data))
+                let message = try RPCMessageCodec.decode(data)
+                guard isCallbackEpochActive(connectionEpoch) else { return }
+                try await handle(message, connectionEpoch: connectionEpoch)
             } catch {
+                guard isCallbackEpochActive(connectionEpoch) else { return }
                 scheduleShutdown(
                     message: "Malformed app-server message from Codex \(detectedVersion): \(error.localizedDescription)",
-                    publish: true
+                    publish: true,
+                    connectionEpoch: connectionEpoch
                 )
             }
 
         case let .failed(message):
-            scheduleShutdown(message: message, publish: true)
+            scheduleShutdown(
+                message: message,
+                publish: true,
+                connectionEpoch: connectionEpoch
+            )
 
         case let .terminated(exitCode, stderrTail):
             let suffix = stderrTail.isEmpty ? "" : "\n\(stderrTail)"
             await shutDown(
                 message: "codex app-server exited with status \(exitCode).\(suffix)",
-                publish: true
+                publish: true,
+                connectionEpoch: connectionEpoch
             )
         }
     }
 
-    private func handle(_ message: RPCMessage) async throws {
+    private func handle(
+        _ message: RPCMessage,
+        connectionEpoch: UInt64
+    ) async throws {
+        guard isCallbackEpochActive(connectionEpoch) else { return }
         switch message {
         case let .response(id, result):
-            await finishRequest(id: id, with: .success(result))
+            await finishRequest(
+                id: id,
+                connectionEpoch: connectionEpoch,
+                with: .success(result)
+            )
 
         case let .failure(id, error):
-            await finishRequest(id: id, with: .failure(error))
+            await finishRequest(
+                id: id,
+                connectionEpoch: connectionEpoch,
+                with: .failure(error)
+            )
 
         case let .notification(method, params):
             switch try CodexEventMapper.map(method: method, params: params) {
             case let .event(event):
-                await publish(event)
+                publish(event, connectionEpoch: connectionEpoch)
             case .ignored:
                 break
             case let .realtimeInvalid(threadID, message):
-                await publish(.realtimeProtocolError(threadID: threadID, message: message))
+                publish(
+                    .realtimeProtocolError(threadID: threadID, message: message),
+                    connectionEpoch: connectionEpoch
+                )
             }
 
         case let .request(id, method, params):
             let request = PendingServerRequest(id: id, method: method, params: params)
             if request.kind == .unsupported {
+                try requireCallbackAdmission(connectionEpoch: connectionEpoch)
                 try await sendQueued(
                     RPCWireEncoder.failure(
                         id: id,
@@ -433,16 +530,20 @@ actor CodexAppServer {
                             message: "Method not supported by DesktopPet: \(method)",
                             data: nil
                         )
-                    )
+                    ),
+                    connectionEpoch: connectionEpoch
                 )
-                await publish(
+                guard isCallbackEpochActive(connectionEpoch) else { return }
+                publish(
                     .compatibilityError(
                         threadId: request.threadID,
                         turnId: request.turnID,
                         message: "Unsupported app-server request '\(method)' from Codex \(detectedVersion)."
-                    )
+                    ),
+                    connectionEpoch: connectionEpoch
                 )
             } else if let validationError = request.validationError {
+                try requireCallbackAdmission(connectionEpoch: connectionEpoch)
                 try await sendQueued(
                     RPCWireEncoder.failure(
                         id: id,
@@ -451,51 +552,119 @@ actor CodexAppServer {
                             message: "Invalid params for DesktopPet: \(validationError)",
                             data: nil
                         )
-                    )
+                    ),
+                    connectionEpoch: connectionEpoch
                 )
-                await publish(
+                guard isCallbackEpochActive(connectionEpoch) else { return }
+                publish(
                     .compatibilityError(
                         threadId: request.threadID,
                         turnId: request.turnID,
                         message: "Invalid parameters for app-server request '\(method)' from Codex \(detectedVersion): \(validationError)."
-                    )
+                    ),
+                    connectionEpoch: connectionEpoch
                 )
             } else {
-                await publish(.pendingRequest(request))
+                publish(
+                    .pendingRequest(request),
+                    connectionEpoch: connectionEpoch
+                )
             }
         }
     }
 
-    private func finishRequest(id: RPCID, with completion: RequestCompletion) async {
-        guard let request = pending.removeValue(forKey: id) else { return }
+    private func finishRequest(
+        id: RPCID,
+        connectionEpoch: UInt64? = nil,
+        with completion: RequestCompletion
+    ) async {
+        guard
+            let request = pending[id],
+            connectionEpoch == nil || request.connectionEpoch == connectionEpoch
+        else {
+            return
+        }
+        pending.removeValue(forKey: id)
         request.timeoutTask.cancel()
         await request.result.resolve(completion.result)
     }
 
-    private func timeOutRequest(id: RPCID, method: String) async {
-        guard let request = pending[id] else { return }
+    private func timeOutRequest(
+        id: RPCID,
+        method: String,
+        connectionEpoch: UInt64
+    ) async {
+        guard
+            let request = pending[id],
+            request.connectionEpoch == connectionEpoch
+        else {
+            return
+        }
         let error = CodexBridgeError.requestTimedOut(method)
-        await finishRequest(id: id, with: .failure(error))
+        await finishRequest(
+            id: id,
+            connectionEpoch: connectionEpoch,
+            with: .failure(error)
+        )
         switch request.timeoutPolicy {
         case .disconnect:
-            await shutDown(message: error.localizedDescription, publish: true)
+            await shutDown(
+                message: error.localizedDescription,
+                publish: true,
+                connectionEpoch: connectionEpoch
+            )
         case .requestOnly:
             break
         }
     }
 
-    private func shutDown(message: String, publish: Bool) async {
-        let task = beginShutdown(message: message, publish: publish)
+    private func shutDown(
+        message: String,
+        publish: Bool,
+        connectionEpoch: UInt64? = nil
+    ) async {
+        guard
+            let activeEpoch = self.connectionPhase.epoch,
+            connectionEpoch == nil || connectionEpoch == activeEpoch
+        else {
+            return
+        }
+        let task = beginShutdown(
+            message: message,
+            publish: publish,
+            connectionEpoch: activeEpoch
+        )
         await task.value
     }
 
-    private func scheduleShutdown(message: String, publish: Bool) {
-        _ = beginShutdown(message: message, publish: publish)
+    private func scheduleShutdown(
+        message: String,
+        publish: Bool,
+        connectionEpoch: UInt64? = nil
+    ) {
+        guard
+            let activeEpoch = self.connectionPhase.epoch,
+            connectionEpoch == nil || connectionEpoch == activeEpoch
+        else {
+            return
+        }
+        _ = beginShutdown(
+            message: message,
+            publish: publish,
+            connectionEpoch: activeEpoch
+        )
     }
 
-    private func beginShutdown(message: String, publish: Bool) -> Task<Void, Never> {
+    private func beginShutdown(
+        message: String,
+        publish: Bool,
+        connectionEpoch: UInt64
+    ) -> Task<Void, Never> {
         if let shutdownTask { return shutdownTask }
-        connected = false
+        guard self.connectionPhase.epoch == connectionEpoch else {
+            return Task {}
+        }
+        self.connectionPhase = .shuttingDown(connectionEpoch)
         realtimeAvailable = false
         let oldGeneration = writerGeneration
         writerGeneration &+= 1
@@ -514,9 +683,16 @@ actor CodexAppServer {
         let inFlightReceipt = oldWriterID.flatMap {
             inFlightWrites.removeValue(forKey: $0)
         }
-        let requests = Array(pending.values)
-        pending.removeAll()
+        let requests = Array(
+            pending.values.filter {
+                $0.connectionEpoch == connectionEpoch
+            }
+        )
+        pending = pending.filter {
+            $0.value.connectionEpoch != connectionEpoch
+        }
         let shutdownState = WriterShutdownState(
+            connectionEpoch: connectionEpoch,
             worker: oldWriter,
             queuedReceipts: queuedReceipts,
             inFlightReceipt: inFlightReceipt,
@@ -551,18 +727,56 @@ actor CodexAppServer {
         await transport.stop()
         await state.worker?.value
         if publish {
-            await self.publish(.disconnected(message))
+            self.publish(
+                .disconnected(message),
+                connectionEpoch: state.connectionEpoch
+            )
         }
-        eventDispatcher = nil
+        if connectionPhase == .shuttingDown(state.connectionEpoch) {
+            connectionPhase = .idle
+        }
         shutdownTask = nil
     }
 
-    private func publish(_ event: CodexEvent) async {
-        await eventDispatcher?.enqueue(event)
+    private func publish(
+        _ event: CodexEvent,
+        connectionEpoch: UInt64
+    ) {
+        guard self.connectionPhase.epoch == connectionEpoch else { return }
+        eventDispatcher?.enqueue(event, connectionEpoch: connectionEpoch)
     }
 
-    private func requireConnection() throws {
-        guard connected else { throw CodexBridgeError.notConnected }
+    private func requireConnection() throws -> UInt64 {
+        guard case let .connected(connectionEpoch) = connectionPhase else {
+            throw CodexBridgeError.notConnected
+        }
+        return connectionEpoch
+    }
+
+    private func requireRequestAdmission(connectionEpoch: UInt64) throws {
+        switch connectionPhase {
+        case let .starting(activeEpoch) where activeEpoch == connectionEpoch:
+            break
+        case let .connected(activeEpoch) where activeEpoch == connectionEpoch:
+            break
+        case .idle, .starting, .connected, .shuttingDown:
+            throw CodexBridgeError.notConnected
+        }
+    }
+
+    private func requireCallbackAdmission(connectionEpoch: UInt64) throws {
+        guard isCallbackEpochActive(connectionEpoch) else {
+            throw CodexBridgeError.notConnected
+        }
+    }
+
+    private func isCallbackEpochActive(_ connectionEpoch: UInt64) -> Bool {
+        switch connectionPhase {
+        case let .starting(activeEpoch), let .connected(activeEpoch):
+            activeEpoch == connectionEpoch
+        case .idle, .shuttingDown:
+            false
+        }
     }
 
     private static func parseThread(_ value: JSONValue, fallbackCWD: String) throws -> ThreadInfo {
@@ -689,6 +903,22 @@ actor CodexAppServer {
     }
 }
 
+private enum ConnectionPhase: Equatable, Sendable {
+    case idle
+    case starting(UInt64)
+    case connected(UInt64)
+    case shuttingDown(UInt64)
+
+    var epoch: UInt64? {
+        switch self {
+        case .idle:
+            nil
+        case let .starting(epoch), let .connected(epoch), let .shuttingDown(epoch):
+            epoch
+        }
+    }
+}
+
 private enum RequestTimeoutPolicy: Sendable {
     case disconnect
     case requestOnly
@@ -698,6 +928,7 @@ private struct PendingRequest: Sendable {
     let result: RequestResult
     let timeoutTask: Task<Void, Never>
     let timeoutPolicy: RequestTimeoutPolicy
+    let connectionEpoch: UInt64
 }
 
 private actor RequestResult {
@@ -760,6 +991,7 @@ private struct QueuedWrite: Sendable {
 }
 
 private struct WriterShutdownState: Sendable {
+    let connectionEpoch: UInt64
     let worker: Task<Void, Never>?
     let queuedReceipts: [QueuedWrite]
     let inFlightReceipt: QueuedWrite?
@@ -780,36 +1012,61 @@ private enum RequestCompletion {
     }
 }
 
-private actor OrderedEventDispatcher {
+private final class OrderedEventDispatcher: @unchecked Sendable {
+    private let connectionEpoch: UInt64
     private let handler: @Sendable (CodexEvent) async -> Void
+    private let lock = NSLock()
     private var queuedEvents: [CodexEvent] = []
     private var isDraining = false
+    private var isRetired = false
 
-    init(handler: @escaping @Sendable (CodexEvent) async -> Void) {
+    init(
+        connectionEpoch: UInt64,
+        handler: @escaping @Sendable (CodexEvent) async -> Void
+    ) {
+        self.connectionEpoch = connectionEpoch
         self.handler = handler
     }
 
-    func enqueue(_ event: CodexEvent) {
+    func enqueue(_ event: CodexEvent, connectionEpoch: UInt64) {
+        lock.lock()
+        guard !isRetired, self.connectionEpoch == connectionEpoch else {
+            lock.unlock()
+            return
+        }
         queuedEvents.append(event)
-        guard !isDraining else { return }
+        guard !isDraining else {
+            lock.unlock()
+            return
+        }
         isDraining = true
+        lock.unlock()
         Task {
             await drain()
         }
     }
 
+    func retire() {
+        lock.lock()
+        isRetired = true
+        queuedEvents.removeAll()
+        lock.unlock()
+    }
+
     private func drain() async {
-        while !queuedEvents.isEmpty {
-            let event = queuedEvents.removeFirst()
+        while let event = takeNextEvent() {
             await handler(event)
         }
-        isDraining = false
-        if !queuedEvents.isEmpty {
-            isDraining = true
-            Task {
-                await drain()
-            }
+    }
+
+    private func takeNextEvent() -> CodexEvent? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isRetired, !queuedEvents.isEmpty else {
+            isDraining = false
+            return nil
         }
+        return queuedEvents.removeFirst()
     }
 }
 
