@@ -145,4 +145,28 @@ final class ConversationComposerTests: XCTestCase {
             .unavailable("This task is active elsewhere. Open Activity for details.")
         )
     }
+
+    func testLiveVoiceAlwaysBlocksTypingWhilePresentationRequiresIt() {
+        for state in [
+            LiveVoiceState.requestingPermission,
+            .connecting,
+            .listening(muted: false),
+            .speaking(muted: true),
+            .stopping,
+        ] {
+            let inputs = ConversationComposerInputs(
+                isConnected: true,
+                hasTask: true,
+                isSwitchingTask: false,
+                isSubmitting: false,
+                isTurnActive: false,
+                voiceBlocksTyping: LiveVoicePresentation(
+                    state: state,
+                    userCaption: nil,
+                    assistantCaption: nil
+                ).blocksTyping
+            )
+            XCTAssertEqual(inputs.availability, .unavailable("End Live Voice to type."))
+        }
+    }
 }

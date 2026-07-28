@@ -121,8 +121,12 @@ struct ConversationComposerInputs: Equatable, Sendable {
     var isSwitchingTask: Bool
     var isSubmitting: Bool
     var isTurnActive: Bool
+    var voiceBlocksTyping: Bool = false
 
     var availability: ConversationComposerAvailability {
+        if voiceBlocksTyping {
+            return .unavailable("End Live Voice to type.")
+        }
         guard isConnected else {
             return .unavailable("Connect in Settings to chat.")
         }

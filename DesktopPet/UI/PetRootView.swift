@@ -282,6 +282,19 @@ struct PetRootView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(liveVoiceAvailabilityText)
+                    .font(.caption.weight(.medium))
+                Text("Experimental — requires exact Codex 0.145.0")
+                Text("Desktop Pet keeps live captions and media in memory only")
+                Text("Stock Codex 0.145.0 may write SDP, transcripts, and realtime payloads to its Codex-managed SQLite diagnostic log")
+                Text("Delegated Codex turns keep the selected thread's normal persistence and approval behavior.")
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
             if let resumed = session.resumedThreadInfo {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "clock.arrow.circlepath")
@@ -302,6 +315,15 @@ struct PetRootView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .help("Keep the completed reply visible after leaving the conversation.")
+        }
+    }
+
+    private var liveVoiceAvailabilityText: String {
+        switch session.connectionInfo?.liveVoiceAvailability ?? .unavailable(.notConnected) {
+        case .available:
+            "Live Voice is available."
+        case let .unavailable(reason):
+            "Live Voice is unavailable: \(reason.message)"
         }
     }
 

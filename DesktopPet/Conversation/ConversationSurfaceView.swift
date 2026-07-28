@@ -32,6 +32,7 @@ final class ConversationPanelViewState: ObservableObject {
 
 struct ConversationSurfaceView: View {
     @ObservedObject var session: PetSession
+    @ObservedObject var liveVoice: LiveVoiceCoordinator
     @ObservedObject var model: ConversationSurfaceModel
     @ObservedObject var panelState: ConversationPanelViewState
 
@@ -58,7 +59,9 @@ struct ConversationSurfaceView: View {
                 thought(liveStatus)
             }
 
-            if model.state == .composing {
+            if liveVoice.presentation.blocksTyping {
+                liveVoiceSurface
+            } else if model.state == .composing {
                 composer
             } else if model.state == .waiting {
                 waiting
@@ -82,6 +85,7 @@ struct ConversationSurfaceView: View {
         .onChange(of: model.messages) { _, _ in onContentSizeChange() }
         .onChange(of: model.liveStatus) { _, _ in onContentSizeChange() }
         .onChange(of: model.state) { _, _ in onContentSizeChange() }
+        .onChange(of: liveVoice.presentation) { _, _ in onContentSizeChange() }
         .onPreferenceChange(ConversationReplyHeightPreferenceKey.self) { heights in
             let responseIDs = Set(model.messages.map(\.id))
             let hasOverflow = heights.contains { id, height in
@@ -167,6 +171,8 @@ struct ConversationSurfaceView: View {
                     .buttonStyle(.plain)
                     .disabled(trimmedDraft.isEmpty)
                     .accessibilityLabel("Send message")
+
+                    voiceControlButton(microphoneControl)
                 }
                 .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
                 .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -178,6 +184,7 @@ struct ConversationSurfaceView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    voiceControlButton(microphoneControl)
                 }
                 .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
                 .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -185,6 +192,65 @@ struct ConversationSurfaceView: View {
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private var liveVoiceSurface: some View {
+        VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
+            if let caption = liveVoice.presentation.userCaption {
+                captionRow(caption, name: "You")
+            }
+            if let caption = liveVoice.presentation.assistantCaption {
+                captionRow(caption, name: "Desktop Pet")
+            }
+            if liveVoice.presentation.userCaption == nil,
+                liveVoice.presentation.assistantCaption == nil
+            {
+                Text(liveVoiceStatus)
+                    .font(ConversationBubbleMetrics.swiftUIFont)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                ForEach(activeVoiceControls, id: \.label) { control in
+                    voiceControlButton(control)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+        .padding(.vertical, ConversationBubbleMetrics.verticalInset)
+        .conversationBubble()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func captionRow(_ caption: LiveVoiceCaption, name: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(caption.wasTruncated ? "\(caption.text) (truncated)" : caption.text)
+                .font(ConversationBubbleMetrics.swiftUIFont)
+                .lineSpacing(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(name)
+        .accessibilityValue(caption.wasTruncated ? "\(caption.text), truncated" : caption.text)
+    }
+
+    private func voiceControlButton(_ control: ConversationLiveVoiceControl) -> some View {
+        Button { perform(control.action) } label: {
+            Label(control.label, systemImage: control.systemImage)
+                .labelStyle(.iconOnly)
+                .frame(
+                    width: ConversationBubbleMetrics.iconSize,
+                    height: ConversationBubbleMetrics.iconSize
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!control.isEnabled)
+        .help(control.help)
+        .accessibilityLabel(control.label)
+        .accessibilityHint(control.help)
     }
 
     private var waiting: some View {
@@ -218,6 +284,7 @@ struct ConversationSurfaceView: View {
             || (model.liveStatus != nil && model.state != .waiting)
             || model.state == .composing
             || model.state == .waiting
+            || liveVoice.presentation.blocksTyping
     }
 
     private var composerAvailability: ConversationComposerAvailability {
@@ -226,8 +293,37 @@ struct ConversationSurfaceView: View {
             hasTask: session.threadInfo != nil,
             isSwitchingTask: session.isSwitchingThread,
             isSubmitting: session.isSubmittingInput,
-            isTurnActive: session.isTurnActive
+            isTurnActive: session.isTurnActive,
+            voiceBlocksTyping: liveVoice.presentation.blocksTyping
         ).availability
+    }
+
+    private var voiceInputs: ConversationLiveVoiceInputs {
+        ConversationLiveVoiceInputs(
+            presentation: liveVoice.presentation,
+            connectionIsReady: session.connectionState == .connected,
+            hasTask: session.threadInfo != nil,
+            isSwitchingThread: session.isSwitchingThread,
+            isSubmittingInput: session.isSubmittingInput,
+            isTurnActive: session.isTurnActive
+        )
+    }
+
+    private var microphoneControl: ConversationLiveVoiceControl {
+        ConversationLiveVoiceControlPolicy.microphone(for: voiceInputs)
+    }
+
+    private var activeVoiceControls: [ConversationLiveVoiceControl] {
+        ConversationLiveVoiceControlPolicy.activeControls(for: voiceInputs)
+    }
+
+    private var liveVoiceStatus: String {
+        switch liveVoice.presentation.state {
+        case .requestingPermission: "Requesting microphone permission…"
+        case .connecting: "Connecting Live Voice…"
+        case .stopping: "Stopping Live Voice…"
+        case .listening, .speaking, .unavailable, .idle, .failed: "Live Voice"
+        }
     }
 
     private var trimmedDraft: String {
@@ -237,6 +333,17 @@ struct ConversationSurfaceView: View {
     private func submit(_ action: ConversationSurfaceAction) {
         guard !trimmedDraft.isEmpty else { return }
         onSubmit(action)
+    }
+
+    private func perform(_ action: ConversationLiveVoiceAction) {
+        switch action {
+        case .start, .retry:
+            _ = session.startVoice()
+        case .mute, .unmute:
+            session.toggleVoiceMute()
+        case .end:
+            session.endVoice()
+        }
     }
 }
 
