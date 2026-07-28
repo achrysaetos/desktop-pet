@@ -133,7 +133,6 @@ final class DesktopPetMenuController: NSObject, NSMenuDelegate {
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self
-        rebuild()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

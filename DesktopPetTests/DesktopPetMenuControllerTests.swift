@@ -449,7 +449,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
         XCTAssertFalse(controller.menu.autoenablesItems)
     }
 
-    func testMenuRebuildUsesLatestSnapshotWithoutMutatingEitherSnapshot() {
+    func testInitializationDefersSnapshotAndItemsUntilMenuNeedsUpdate() {
         let current = SnapshotBox(Self.snapshot(pendingRequestCount: 1))
         let original = current.value
         var providerCallCount = 0
@@ -460,14 +460,16 @@ final class DesktopPetMenuControllerTests: XCTestCase {
             },
             commandHandler: { _ in }
         )
-        let callsAfterInitialization = providerCallCount
+
+        XCTAssertEqual(providerCallCount, 0)
+        XCTAssertTrue(controller.menu.items.isEmpty)
         XCTAssertEqual(current.value, original)
 
         current.value = Self.snapshot(pendingRequestCount: 3)
-        XCTAssertEqual(providerCallCount, callsAfterInitialization)
+        XCTAssertEqual(providerCallCount, 0)
         controller.menuNeedsUpdate(controller.menu)
 
-        XCTAssertEqual(providerCallCount, callsAfterInitialization + 1)
+        XCTAssertEqual(providerCallCount, 1)
         XCTAssertNotNil(controller.menu.items.first {
             $0.title == "Attention Required (3)…"
         })
