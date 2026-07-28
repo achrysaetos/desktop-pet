@@ -109,7 +109,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.selectedFolderPath, directory.path)
         XCTAssertEqual(session.recentThreads, [exact])
         XCTAssertEqual(session.modelOptions.map(\.model), ["gpt-5-codex"])
-        XCTAssertEqual(session.resumedThreadInfo?.preview, "Continue the saved work")
+        XCTAssertEqual(session.threadInfo?.preview, "Continue the saved work")
         XCTAssertEqual(store.load().selectedFolderPath, directory.path)
         XCTAssertEqual(store.load().threadID, "saved-thread")
         let resume = await service.resumeRequests.last
@@ -267,7 +267,7 @@ final class PetSessionTests: XCTestCase {
         await session.resumeRecentThread(recent)
         XCTAssertEqual(session.threadInfo?.id, "recent-thread")
         XCTAssertEqual(store.load().threadID, "recent-thread")
-        XCTAssertEqual(session.resumedThreadInfo?.name, "Recent task")
+        XCTAssertEqual(session.threadInfo?.name, "Recent task")
 
         await service.emit(
             .agentDelta(
