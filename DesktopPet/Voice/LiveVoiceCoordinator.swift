@@ -1,6 +1,17 @@
 import Combine
 import Foundation
 
+enum LiveVoiceStartPolicy {
+    static func mayEvaluateContext(in state: LiveVoiceState) -> Bool {
+        switch state {
+        case .unavailable, .idle, .failed:
+            true
+        case .requestingPermission, .connecting, .listening, .speaking, .stopping:
+            false
+        }
+    }
+}
+
 @MainActor
 final class LiveVoiceCoordinator: ObservableObject {
     typealias HostFactory = @MainActor (
@@ -37,7 +48,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         var answerEnqueued = false
     }
 
-    private struct RemoteTeardownContext {
+    private struct RemoteTeardownContext: Sendable {
         let threadID: String
         let generation: UInt64
         let remote: any LiveVoiceRemoteServing
@@ -66,16 +77,43 @@ final class LiveVoiceCoordinator: ObservableObject {
         let remote: any LiveVoiceRemoteServing
     }
 
-    private final class DeinitHostTeardown: @unchecked Sendable {
+    private final class HostTeardown: @unchecked Sendable {
         private let host: any VoiceMediaHosting
+        @MainActor
+        private var localMediaStopTask:
+            Task<Result<Void, VoiceMediaHostError>, Never>?
+        @MainActor
+        private var disposalTask: Task<Void, Never>?
 
         init(host: any VoiceMediaHosting) {
             self.host = host
         }
 
         @MainActor
+        func stopLocalMedia()
+            -> Task<Result<Void, VoiceMediaHostError>, Never>
+        {
+            if let localMediaStopTask {
+                return localMediaStopTask
+            }
+            let task = host.stopLocalMedia()
+            localMediaStopTask = task
+            return task
+        }
+
+        @MainActor
         func dispose() {
             host.dispose()
+        }
+
+        @MainActor
+        func beginOutlivingTeardown() {
+            let stopTask = stopLocalMedia()
+            guard disposalTask == nil else { return }
+            disposalTask = Task { @MainActor [host] in
+                _ = await stopTask.value
+                host.dispose()
+            }
         }
     }
 
@@ -89,7 +127,7 @@ final class LiveVoiceCoordinator: ObservableObject {
     private var generation: UInt64 = 0
     private var nextTaskSequence: UInt64 = 0
     private var host: (any VoiceMediaHosting)?
-    private var deinitHostTeardown: DeinitHostTeardown?
+    private var hostTeardown: HostTeardown?
     private weak var mediaMount: (any VoiceMediaViewMounting)?
     private var startup: StartupContext?
     private var remoteTeardown: RemoteTeardownContext?
@@ -129,10 +167,20 @@ final class LiveVoiceCoordinator: ObservableObject {
         answerApplicationTask?.cancel()
         negotiationDeadlineTask?.cancel()
         localMediaStopTask?.cancel()
-        remoteStopTask?.cancel()
-        let disposingHost = deinitHostTeardown
+        let disposingHost = hostTeardown
+        let remoteSnapshot = remoteTeardown
         Task { @MainActor in
-            disposingHost?.dispose()
+            disposingHost?.beginOutlivingTeardown()
+            guard
+                let remoteSnapshot,
+                remoteSnapshot.startMayHaveBeenSent,
+                !remoteSnapshot.stopEnqueued
+            else { return }
+            Task {
+                _ = try? await remoteSnapshot.remote.stopRealtime(
+                    threadID: remoteSnapshot.threadID
+                )
+            }
         }
     }
 
@@ -217,7 +265,8 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
 
         host = createdHost
-        deinitHostTeardown = DeinitHostTeardown(host: createdHost)
+        let createdHostTeardown = HostTeardown(host: createdHost)
+        hostTeardown = createdHostTeardown
         startup = StartupContext(
             threadID: threadID,
             generation: acceptedGeneration,
@@ -238,13 +287,15 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         let owner = makeTaskOwner(generation: acceptedGeneration)
         startupTaskOwner = owner
-        startupTask = Task { @MainActor [weak self, weak createdHost] in
+        startupTask = Task {
+            @MainActor [weak self, weak createdHost, createdHostTeardown] in
             let offerResult = await Self.requestOffer(from: createdHost)
             guard let remoteStart = self?.reduceOfferResult(
                 offerResult,
                 generation: acceptedGeneration,
                 threadID: threadID,
                 host: createdHost,
+                teardown: createdHostTeardown,
                 owner: owner,
                 remote: remote
             ) else { return }
@@ -261,12 +312,7 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     private var mayEvaluateStartContext: Bool {
-        switch state {
-        case .unavailable, .idle, .failed:
-            true
-        case .requestingPermission, .connecting, .listening, .speaking, .stopping:
-            false
-        }
+        LiveVoiceStartPolicy.mayEvaluateContext(in: state)
     }
 
     func consume(
@@ -444,6 +490,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         generation: UInt64,
         threadID: String,
         host startupHost: (any VoiceMediaHosting)?,
+        teardown: HostTeardown,
         owner: TaskOwner,
         remote: any LiveVoiceRemoteServing
     ) -> RemoteStartEffect? {
@@ -458,7 +505,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 threadID: threadID,
                 host: startupHost
             ), !Task.isCancelled else {
-                _ = startupHost.stopLocalMedia()
+                _ = teardown.stopLocalMedia()
                 clearStartupTask(ifOwnedBy: owner)
                 return nil
             }
@@ -477,7 +524,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 threadID: threadID,
                 host: startupHost
             ), !Task.isCancelled else {
-                _ = startupHost.stopLocalMedia()
+                _ = teardown.stopLocalMedia()
                 clearStartupTask(ifOwnedBy: owner)
                 return nil
             }
@@ -704,23 +751,32 @@ final class LiveVoiceCoordinator: ObservableObject {
         if !sentStart {
             remoteTeardown = nil
             cancelStartupTask()
-        } else {
-            enqueueRemoteStopIfNeeded()
         }
 
-        guard let failedHost = host else {
+        guard
+            let failedHost = host,
+            let failedHostTeardown = hostTeardown
+        else {
+            if sentStart {
+                enqueueRemoteStopIfNeeded()
+            }
             if !sentStart {
                 publish(state: .failed(failure))
             }
             return
         }
-        let hostStopTask = failedHost.stopLocalMedia()
-        localMediaStopTask = Task { @MainActor [weak self, weak failedHost] in
+        let hostStopTask = failedHostTeardown.stopLocalMedia()
+        if sentStart {
+            enqueueRemoteStopIfNeeded()
+        }
+        localMediaStopTask = Task {
+            @MainActor [weak self, weak failedHost, failedHostTeardown] in
             let result = await hostStopTask.value
             guard let self, let failedHost else { return result }
             self.finishLocalMediaStop(
                 result,
                 host: failedHost,
+                teardown: failedHostTeardown,
                 generation: failedStartup.generation,
                 failure: failure,
                 awaitingRemoteTeardown: sentStart
@@ -732,14 +788,18 @@ final class LiveVoiceCoordinator: ObservableObject {
     private func finishLocalMediaStop(
         _ result: Result<Void, VoiceMediaHostError>,
         host stoppedHost: any VoiceMediaHosting,
+        teardown stoppedHostTeardown: HostTeardown,
         generation failedGeneration: UInt64,
         failure: VoiceFailure,
         awaitingRemoteTeardown: Bool
     ) {
-        guard host === stoppedHost else { return }
-        stoppedHost.dispose()
+        guard
+            host === stoppedHost,
+            hostTeardown === stoppedHostTeardown
+        else { return }
+        stoppedHostTeardown.dispose()
         host = nil
-        deinitHostTeardown = nil
+        hostTeardown = nil
         localMediaStopTask = nil
         guard !awaitingRemoteTeardown else { return }
 

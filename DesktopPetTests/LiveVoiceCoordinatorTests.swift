@@ -82,6 +82,25 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testStartPolicyRejectsEveryActiveStateAndMutedVariant() {
+        let cases: [(String, LiveVoiceState)] = [
+            ("requesting permission", .requestingPermission),
+            ("connecting", .connecting),
+            ("listening unmuted", .listening(muted: false)),
+            ("listening muted", .listening(muted: true)),
+            ("speaking unmuted", .speaking(muted: false)),
+            ("speaking muted", .speaking(muted: true)),
+            ("stopping", .stopping),
+        ]
+
+        for (name, state) in cases {
+            XCTAssertFalse(
+                LiveVoiceStartPolicy.mayEvaluateContext(in: state),
+                name
+            )
+        }
+    }
+
     func testEligibleStartSynchronouslyOwnsOneGenerationHostAndOfferEffect() async {
         let harness = VoiceCoordinatorHarness()
 
@@ -852,6 +871,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         let remote = FakeLiveVoiceRemote()
         weak var weakCoordinator: LiveVoiceCoordinator?
         weak var weakHost: FakeVoiceMediaHost?
+        var retainedHost: FakeVoiceMediaHost?
         var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
             hostFactory: { generation, mount, eventHandler in
                 let host = FakeVoiceMediaHost(
@@ -874,15 +894,176 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             ) == true
         )
         await eventually { weakHost?.requestOfferCount == 1 }
+        retainedHost = weakHost
 
         coordinator = nil
 
         await eventually {
-            weakCoordinator == nil && weakHost == nil
+            weakCoordinator == nil
+                && retainedHost?.stopLocalMediaInvocationCount == 1
         }
+        XCTAssertEqual(retainedHost?.stopLocalMediaEffectiveCount, 1)
+        XCTAssertEqual(retainedHost?.disposeInvocationCount, 0)
+        XCTAssertEqual(retainedHost?.disposeEffectiveCount, 0)
+        XCTAssertEqual(retainedHost?.closeTransportInvocationCount, 0)
+        XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 0)
+        XCTAssertEqual(mount.unmountedViews.count, 0)
+        XCTAssertEqual(remote.startRequests.count, 0)
+        XCTAssertEqual(remote.stopRequests, [])
+
+        retainedHost?.resolveLocalStop(.success(()))
+        await eventually {
+            retainedHost?.disposeInvocationCount == 1
+                && mount.unmountedViews.count == 1
+        }
+        XCTAssertEqual(retainedHost?.disposeEffectiveCount, 1)
+        XCTAssertEqual(retainedHost?.closeTransportInvocationCount, 1)
+        XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 1)
+
+        retainedHost = nil
+        await eventually { weakHost == nil }
         XCTAssertEqual(mount.unmountedViews.count, 1)
         XCTAssertEqual(remote.startRequests.count, 0)
         XCTAssertEqual(remote.stopRequests, [])
+    }
+
+    func testDeinitAfterRemoteStartWasObservedStopsLocalBeforeExactlyOneRemoteStop() async {
+        var effects: [VoiceCleanupEffect] = []
+        let mount = FakeVoiceMediaMount()
+        let remote = FakeLiveVoiceRemote {
+            effects.append($0)
+        }
+        weak var weakCoordinator: LiveVoiceCoordinator?
+        weak var weakHost: FakeVoiceMediaHost?
+        var retainedHost: FakeVoiceMediaHost?
+        var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
+            hostFactory: { generation, mount, eventHandler in
+                let host = FakeVoiceMediaHost(
+                    generation: generation,
+                    mount: mount,
+                    eventHandler: eventHandler,
+                    recordEffect: {
+                        effects.append($0)
+                    }
+                )
+                weakHost = host
+                return host
+            }
+        )
+        coordinator?.installMediaMount(mount)
+        weakCoordinator = coordinator
+
+        XCTAssertTrue(
+            coordinator?.start(
+                context: startContext(),
+                remote: remote
+            ) == true
+        )
+        await eventually { weakHost?.requestOfferCount == 1 }
+        retainedHost = weakHost
+        retainedHost?.resolveOffer(.success("offer-secret"))
+        await eventually { remote.startRequests.count == 1 }
+        XCTAssertEqual(effects, [.remoteStart])
+
+        coordinator = nil
+
+        await eventually {
+            weakCoordinator == nil
+                && retainedHost?.stopLocalMediaInvocationCount == 1
+                && remote.stopRequests.count == 1
+        }
+        XCTAssertEqual(
+            effects,
+            [.remoteStart, .localStop, .remoteStop]
+        )
+        XCTAssertEqual(retainedHost?.stopLocalMediaEffectiveCount, 1)
+        XCTAssertEqual(remote.stopRequests, ["thread-1"])
+
+        retainedHost?.resolveLocalStop(.success(()))
+        remote.resolveStop(.success(()))
+        remote.resolveStart(.success(()))
+        await eventually {
+            retainedHost?.disposeInvocationCount == 1
+                && mount.unmountedViews.count == 1
+        }
+        XCTAssertEqual(retainedHost?.disposeEffectiveCount, 1)
+        XCTAssertEqual(retainedHost?.closeTransportInvocationCount, 1)
+        XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 1)
+
+        retainedHost = nil
+        await eventually { weakHost == nil }
+    }
+
+    func testDeinitPreservesAnAlreadyEnqueuedRemoteStopWithoutDuplicatingIt() async {
+        var effects: [VoiceCleanupEffect] = []
+        let mount = FakeVoiceMediaMount()
+        let remote = FakeLiveVoiceRemote {
+            effects.append($0)
+        }
+        weak var weakCoordinator: LiveVoiceCoordinator?
+        var retainedHost: FakeVoiceMediaHost?
+        var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
+            hostFactory: { generation, mount, eventHandler in
+                let host = FakeVoiceMediaHost(
+                    generation: generation,
+                    mount: mount,
+                    eventHandler: eventHandler,
+                    recordEffect: {
+                        effects.append($0)
+                    }
+                )
+                retainedHost = host
+                return host
+            }
+        )
+        coordinator?.installMediaMount(mount)
+        weakCoordinator = coordinator
+
+        XCTAssertTrue(
+            coordinator?.start(
+                context: startContext(),
+                remote: remote
+            ) == true
+        )
+        await eventually { retainedHost?.requestOfferCount == 1 }
+        retainedHost?.resolveOffer(.success("offer-secret"))
+        await eventually { remote.startRequests.count == 1 }
+        coordinator?.consumeMediaEvent(
+            .peerState(
+                generation: retainedHost?.generation ?? 0,
+                state: .failed
+            )
+        )
+        await eventually {
+            retainedHost?.stopLocalMediaInvocationCount == 1
+                && remote.stopRequests.count == 1
+        }
+
+        coordinator = nil
+        await eventually { weakCoordinator == nil }
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(retainedHost?.stopLocalMediaInvocationCount, 1)
+        XCTAssertEqual(retainedHost?.stopLocalMediaEffectiveCount, 1)
+        XCTAssertEqual(remote.stopRequests, ["thread-1"])
+        XCTAssertEqual(
+            effects,
+            [.remoteStart, .localStop, .remoteStop]
+        )
+
+        retainedHost?.resolveLocalStop(.success(()))
+        remote.resolveStop(.success(()))
+        remote.resolveStart(.success(()))
+        await eventually {
+            retainedHost?.disposeInvocationCount == 1
+                && mount.unmountedViews.count == 1
+        }
+        XCTAssertEqual(retainedHost?.disposeEffectiveCount, 1)
+        XCTAssertEqual(retainedHost?.closeTransportInvocationCount, 1)
+        XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 1)
+        retainedHost = nil
     }
 
     func testStaleOfferCompletionStopsTheOldHostWithoutSendingRPCOrRestarting() async {
@@ -959,6 +1140,12 @@ private enum StartupAction {
     case peerConnected
 }
 
+private enum VoiceCleanupEffect: Equatable {
+    case remoteStart
+    case localStop
+    case remoteStop
+}
+
 @MainActor
 private final class VoiceCoordinatorHarness {
     let mount = FakeVoiceMediaMount()
@@ -1012,14 +1199,30 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
     private weak var mount: (any VoiceMediaViewMounting)?
     private let mediaView = NSView()
     private let cancelsPendingOfferOnTaskCancellation: Bool
+    private let recordEffect: ((VoiceCleanupEffect) -> Void)?
 
     private(set) var requestOfferCount = 0
     private(set) var applyAnswerRequests: [String] = []
     private(set) var answerCompletionCancellationStates: [Bool] = []
     private(set) var muteRequests: [Bool] = []
-    private(set) var stopLocalMediaCount = 0
-    private(set) var closeTransportCount = 0
-    private(set) var disposeCount = 0
+    private(set) var stopLocalMediaInvocationCount = 0
+    private(set) var stopLocalMediaEffectiveCount = 0
+    private(set) var closeTransportInvocationCount = 0
+    private(set) var closeTransportEffectiveCount = 0
+    private(set) var disposeInvocationCount = 0
+    private(set) var disposeEffectiveCount = 0
+
+    var stopLocalMediaCount: Int {
+        stopLocalMediaInvocationCount
+    }
+
+    var closeTransportCount: Int {
+        closeTransportInvocationCount
+    }
+
+    var disposeCount: Int {
+        disposeInvocationCount
+    }
 
     private var offerContinuation:
         CheckedContinuation<String, any Error>?
@@ -1037,13 +1240,15 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
         generation: UInt64,
         mount: any VoiceMediaViewMounting,
         eventHandler: @escaping VoiceWebViewHost.EventHandler,
-        cancelsPendingOfferOnTaskCancellation: Bool = false
+        cancelsPendingOfferOnTaskCancellation: Bool = false,
+        recordEffect: ((VoiceCleanupEffect) -> Void)? = nil
     ) {
         self.generation = generation
         self.mount = mount
         self.eventHandler = eventHandler
         self.cancelsPendingOfferOnTaskCancellation =
             cancelsPendingOfferOnTaskCancellation
+        self.recordEffect = recordEffect
         mount.mountVoiceMediaView(mediaView)
     }
 
@@ -1075,8 +1280,10 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
     }
 
     func stopLocalMedia() -> Task<Result<Void, VoiceMediaHostError>, Never> {
+        stopLocalMediaInvocationCount += 1
+        recordEffect?(.localStop)
         if let localStopTask { return localStopTask }
-        stopLocalMediaCount += 1
+        stopLocalMediaEffectiveCount += 1
         let task = Task { @MainActor in
             await withCheckedContinuation { continuation in
                 if let pendingLocalStopResult {
@@ -1092,16 +1299,18 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
     }
 
     func closeTransport() -> Task<Void, Never> {
+        closeTransportInvocationCount += 1
         if let closeTransportTask { return closeTransportTask }
-        closeTransportCount += 1
+        closeTransportEffectiveCount += 1
         let task = Task {}
         closeTransportTask = task
         return task
     }
 
     func dispose() {
-        guard disposeCount == 0 else { return }
-        disposeCount += 1
+        disposeInvocationCount += 1
+        guard disposeEffectiveCount == 0 else { return }
+        disposeEffectiveCount += 1
         _ = closeTransport()
         mount?.unmountVoiceMediaView(mediaView)
     }
@@ -1146,6 +1355,7 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
 
 @MainActor
 private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
+    private let recordEffect: ((VoiceCleanupEffect) -> Void)?
     private(set) var startRequests: [(threadID: String, offerSDP: String)] = []
     private(set) var stopRequests: [String] = []
     private var startContinuations:
@@ -1153,7 +1363,12 @@ private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
     private var stopContinuations:
         [CheckedContinuation<Void, any Error>] = []
 
+    init(recordEffect: ((VoiceCleanupEffect) -> Void)? = nil) {
+        self.recordEffect = recordEffect
+    }
+
     func startRealtime(threadID: String, offerSDP: String) async throws {
+        recordEffect?(.remoteStart)
         startRequests.append((threadID, offerSDP))
         try await withCheckedThrowingContinuation { continuation in
             startContinuations.append(continuation)
@@ -1161,6 +1376,7 @@ private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
     }
 
     func stopRealtime(threadID: String) async throws {
+        recordEffect?(.remoteStop)
         stopRequests.append(threadID)
         try await withCheckedThrowingContinuation { continuation in
             stopContinuations.append(continuation)
