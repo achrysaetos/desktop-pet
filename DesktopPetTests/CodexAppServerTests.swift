@@ -484,6 +484,83 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
+    func testEarlyServerRequestWriterSurvivesTransportStartReturning() async throws {
+        let startController = TestStartController()
+        await startController.suspendNextStart()
+        let sendController = TestSendController()
+        await sendController.suspendNextSend()
+        let initializeAttempted = expectation(description: "initialize attempted")
+        let transport = TestRPCTransport(
+            startController: startController,
+            sendController: sendController,
+            attemptedMessageObserver: { message in
+                if message.methodName == "initialize" {
+                    initializeAttempted.fulfill()
+                }
+            }
+        )
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let writerLifecycle = WriterLifecycleRecorder()
+        let server = CodexAppServer(
+            transport: transport,
+            writerLifecycleObserver: writerLifecycle.record
+        )
+        let connect = Task { try await server.connect { _ in } }
+        await startController.waitUntilStartIsSuspended()
+
+        let earlyCallback = Task {
+            await transport.receive(
+                try! RPCWireEncoder.request(
+                    id: .string("early-server-request"),
+                    method: "future/request",
+                    params: .object([:])
+                )
+            )
+        }
+        let earlyReplyData = await sendController.waitForSuspendedData()
+        guard case let .failure(earlyReplyID, earlyReplyError) =
+            try RPCMessageCodec.decode(earlyReplyData)
+        else {
+            return XCTFail("Expected the early method-not-supported reply")
+        }
+        XCTAssertEqual(earlyReplyID, .string("early-server-request"))
+        XCTAssertEqual(earlyReplyError.code, -32601)
+
+        await startController.releaseSuspendedStart()
+        _ = await writerLifecycle.nextAdvancedGeneration()
+        await sendController.resumeSuspendedSends()
+        _ = await outgoing.next()
+
+        await fulfillment(of: [initializeAttempted], timeout: 0.2)
+        let attempts = await transport.attemptedMessages
+        guard
+            case let .request(initializeID, initializeMethod, _)? =
+                attempts.last(where: { $0.methodName == "initialize" })
+        else {
+            await server.disconnect()
+            _ = try? await connect.value
+            await earlyCallback.value
+            return
+        }
+        XCTAssertEqual(initializeMethod, "initialize")
+        _ = await outgoing.next()
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: initializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        _ = await outgoing.next()
+        _ = try await connect.value
+        await earlyCallback.value
+        await server.disconnect()
+    }
+
     func testReconnectWaitsForOldWriterAndFencesItsQueuedBytesFromTheNewGeneration() async throws {
         let sendController = TestSendController()
         let transport = TestRPCTransport(
@@ -912,6 +989,69 @@ final class CodexAppServerTests: XCTestCase {
         await fulfillment(of: [oldDeltaReturned], timeout: 0.2)
         await fulfillment(of: [staleDisconnect], timeout: 0.1)
         await server.disconnect()
+    }
+
+    func testReconnectIsRejectedWhileDisconnectedHandlerIsInFlight() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let disconnectedGate = AsyncEventGate()
+        let disconnectedReturned = expectation(description: "disconnected returned")
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                if case .disconnected = event {
+                    await disconnectedGate.wait()
+                    disconnectedReturned.fulfill()
+                }
+            }
+        )
+
+        let terminationReturned = expectation(description: "termination callback returned")
+        let termination = Task {
+            await transport.terminate(exitCode: 7, stderr: "old generation")
+            terminationReturned.fulfill()
+        }
+        await disconnectedGate.waitUntilEntered()
+        await fulfillment(of: [terminationReturned], timeout: 0.2)
+
+        let reconnectFinished = expectation(description: "reconnect rejected")
+        let reconnectState = CompletionState()
+        let reconnect = Task { () -> Result<ConnectionInfo, any Error> in
+            do {
+                let info = try await server.connect { _ in }
+                await reconnectState.markComplete()
+                reconnectFinished.fulfill()
+                return .success(info)
+            } catch {
+                await reconnectState.markComplete()
+                reconnectFinished.fulfill()
+                return .failure(error)
+            }
+        }
+        await fulfillment(of: [reconnectFinished], timeout: 0.2)
+        let reconnectCompleted = await reconnectState.isComplete
+        let startCallCount = await transport.startCallCount
+        XCTAssertEqual(startCallCount, 1)
+        if !reconnectCompleted {
+            await server.disconnect()
+        }
+        await disconnectedGate.open()
+        await fulfillment(of: [disconnectedReturned], timeout: 0.2)
+        await termination.value
+
+        switch await reconnect.value {
+        case .success:
+            XCTFail("Expected reconnect rejection during terminal delivery")
+        case let .failure(error as CodexBridgeError):
+            guard case .transportClosed = error else {
+                return XCTFail("Expected transport-closed rejection, got \(error)")
+            }
+        case let .failure(error):
+            XCTFail("Expected CodexBridgeError, got \(error)")
+        }
     }
 
     func testRealtimeStartUnavailableDoesNotAllocateAnIDOrEnqueueAWrite() async throws {
@@ -2147,9 +2287,11 @@ private actor TestRPCTransport: RPCTransport {
     private let startInfo: RPCTransportStartInfo
     private let startController: TestStartController?
     private let sendController: TestSendController?
+    private let attemptedMessageObserver: (@Sendable (RPCMessage) -> Void)?
     private var eventHandler: (@Sendable (RPCTransportEvent) async -> Void)?
     private var eventHandlers: [(@Sendable (RPCTransportEvent) async -> Void)] = []
     private(set) var attemptedMessages: [RPCMessage] = []
+    private(set) var startCallCount = 0
     private(set) var stopCallCount = 0
 
     init(
@@ -2159,12 +2301,14 @@ private actor TestRPCTransport: RPCTransport {
             preflight: .unsupported(version: "test")
         ),
         startController: TestStartController? = nil,
-        sendController: TestSendController? = nil
+        sendController: TestSendController? = nil,
+        attemptedMessageObserver: (@Sendable (RPCMessage) -> Void)? = nil
     ) {
         self.stopGate = stopGate
         self.startInfo = startInfo
         self.startController = startController
         self.sendController = sendController
+        self.attemptedMessageObserver = attemptedMessageObserver
         var outgoingContinuation: AsyncStream<Data>.Continuation!
         outgoing = AsyncStream { outgoingContinuation = $0 }
         self.outgoingContinuation = outgoingContinuation
@@ -2173,6 +2317,7 @@ private actor TestRPCTransport: RPCTransport {
     func start(
         eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
     ) async throws -> RPCTransportStartInfo {
+        startCallCount += 1
         self.eventHandler = eventHandler
         eventHandlers.append(eventHandler)
         await startController?.waitBeforeReturning()
@@ -2182,6 +2327,7 @@ private actor TestRPCTransport: RPCTransport {
     func send(_ data: Data) async throws {
         if let message = try? RPCMessageCodec.decode(data) {
             attemptedMessages.append(message)
+            attemptedMessageObserver?(message)
         }
         try await sendController?.waitBeforeSending(data)
         outgoingContinuation.yield(data)
@@ -2355,6 +2501,14 @@ private actor TestSendController {
         }
     }
 
+    func resumeSuspendedSends() {
+        let continuations = suspended
+        suspended.removeAll()
+        for continuation in continuations {
+            continuation.resume(returning: ())
+        }
+    }
+
     func waitUntilFailureIsHeld() async {
         guard !failureIsHeld else { return }
         await withCheckedContinuation { continuation in
@@ -2409,6 +2563,14 @@ private final class WriterLifecycleRecorder: @unchecked Sendable {
         while true {
             if case let .retired(writerID) = await next() {
                 return writerID
+            }
+        }
+    }
+
+    func nextAdvancedGeneration() async -> UInt64 {
+        while true {
+            if case let .generationAdvanced(generation) = await next() {
+                return generation
             }
         }
     }

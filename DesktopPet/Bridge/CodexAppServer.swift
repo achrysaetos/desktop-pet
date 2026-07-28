@@ -27,6 +27,7 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
 }
 
 enum CodexWriterLifecycleEvent: Equatable, Sendable {
+    case generationAdvanced(UInt64)
     case started(UInt64)
     case retired(UInt64)
 }
@@ -72,12 +73,18 @@ actor CodexAppServer {
         guard connectionPhase == .idle, shutdownTask == nil else {
             throw CodexBridgeError.alreadyConnected
         }
+        guard eventDispatcher?.retire() != false else {
+            throw CodexBridgeError.transportClosed(
+                "The previous disconnect event is still being delivered."
+            )
+        }
 
         let connectionEpoch = nextConnectionEpoch
         nextConnectionEpoch &+= 1
         connectionPhase = .starting(connectionEpoch)
+        writerGeneration &+= 1
+        writerLifecycleObserver?(.generationAdvanced(writerGeneration))
         realtimeAvailable = false
-        eventDispatcher?.retire()
         eventDispatcher = OrderedEventDispatcher(
             connectionEpoch: connectionEpoch,
             handler: eventHandler
@@ -91,7 +98,6 @@ actor CodexAppServer {
                     "Codex connection startup was superseded."
                 )
             }
-            writerGeneration &+= 1
             let result = try await request(
                 method: "initialize",
                 params: CodexRequestFactory.initializeParams(
@@ -1019,6 +1025,7 @@ private final class OrderedEventDispatcher: @unchecked Sendable {
     private var queuedEvents: [CodexEvent] = []
     private var isDraining = false
     private var isRetired = false
+    private var isDeliveringTerminalEvent = false
 
     init(
         connectionEpoch: UInt64,
@@ -1046,16 +1053,19 @@ private final class OrderedEventDispatcher: @unchecked Sendable {
         }
     }
 
-    func retire() {
+    func retire() -> Bool {
         lock.lock()
         isRetired = true
         queuedEvents.removeAll()
+        let canReplace = !isDeliveringTerminalEvent
         lock.unlock()
+        return canReplace
     }
 
     private func drain() async {
         while let event = takeNextEvent() {
             await handler(event)
+            finishDelivery(of: event)
         }
     }
 
@@ -1066,7 +1076,18 @@ private final class OrderedEventDispatcher: @unchecked Sendable {
             isDraining = false
             return nil
         }
-        return queuedEvents.removeFirst()
+        let event = queuedEvents.removeFirst()
+        if case .disconnected = event {
+            isDeliveringTerminalEvent = true
+        }
+        return event
+    }
+
+    private func finishDelivery(of event: CodexEvent) {
+        guard case .disconnected = event else { return }
+        lock.lock()
+        isDeliveringTerminalEvent = false
+        lock.unlock()
     }
 }
 
