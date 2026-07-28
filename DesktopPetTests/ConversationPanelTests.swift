@@ -21,7 +21,8 @@ final class ConversationPanelTests: XCTestCase {
             name: NSWindow.didResignKeyNotification,
             object: fixture.panel
         )
-        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
+        XCTAssertFalse(fixture.controller.isVisible)
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
@@ -34,7 +35,8 @@ final class ConversationPanelTests: XCTestCase {
             name: NSApplication.didResignActiveNotification,
             object: NSApp
         )
-        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
+        XCTAssertFalse(fixture.controller.isVisible)
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
