@@ -3,6 +3,15 @@ import AppKit
 enum CharacterInteractionGeometry {
     static let widthRatio: CGFloat = 1.0 / 3.0
 
+    static func normalizedPointer(
+        _ screenPoint: NSPoint?,
+        in rendererFrame: NSRect
+    ) -> NSPoint? {
+        screenPoint.flatMap {
+            CharacterPointerNormalization.normalized($0, in: rendererFrame)
+        }
+    }
+
     static func interactionFrame(for rendererFrame: NSRect) -> NSRect {
         let width = rendererFrame.width * widthRatio
         return NSRect(

@@ -88,7 +88,7 @@ protocol CharacterInteractionOverlayDelegate: AnyObject {
     )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAtScreenPoint point: NSPoint?
     )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
@@ -138,8 +138,9 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        interaction.begin(at: screenPoint(for: event))
-        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        let point = screenPoint(for: event)
+        interaction.begin(at: point)
+        delegate?.characterInteractionOverlay(self, didHoverAtScreenPoint: point)
         delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: true)
     }
 
@@ -162,12 +163,15 @@ final class CharacterInteractionOverlay: NSView {
     override func mouseMoved(with event: NSEvent) {
         let time = ProcessInfo.processInfo.systemUptime
         guard interaction.shouldForwardHover(at: time) else { return }
-        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        delegate?.characterInteractionOverlay(
+            self,
+            didHoverAtScreenPoint: screenPoint(for: event)
+        )
     }
 
     override func mouseExited(with event: NSEvent) {
         interaction.resetHoverThrottle()
-        delegate?.characterInteractionOverlay(self, didHoverAt: nil)
+        delegate?.characterInteractionOverlay(self, didHoverAtScreenPoint: nil)
     }
 
     override func accessibilityPerformPress() -> Bool {
@@ -180,8 +184,4 @@ final class CharacterInteractionOverlay: NSView {
         return window.convertPoint(toScreen: event.locationInWindow)
     }
 
-    private func normalizedPoint(for event: NSEvent) -> NSPoint? {
-        let point = convert(event.locationInWindow, from: nil)
-        return CharacterPointerNormalization.normalized(point, in: bounds)
-    }
 }

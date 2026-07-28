@@ -141,7 +141,7 @@ final class CharacterInteractionTests: XCTestCase {
         XCTAssertTrue(delegate.menuEvent === event)
     }
 
-    func testDirectPressAlsoForwardsPointerActivityToRendererBridge() throws {
+    func testDirectPressForwardsScreenPointAndPointerActivity() throws {
         let overlay = CharacterInteractionOverlay(
             frame: NSRect(x: 0, y: 0, width: 100, height: 100)
         )
@@ -164,7 +164,22 @@ final class CharacterInteractionTests: XCTestCase {
         overlay.mouseDown(with: press)
 
         XCTAssertEqual(delegate.directInteractionChanges, [true])
-        XCTAssertEqual(delegate.hoverPoints, [NSPoint(x: 0.25, y: 0.25)])
+        XCTAssertEqual(delegate.hoverScreenPoints, [NSPoint(x: 25, y: 75)])
+    }
+
+    func testInteractionGeometryNormalizesHoverAgainstFullRendererFrame() {
+        let rendererFrame = NSRect(x: 100, y: 200, width: 220, height: 352)
+
+        XCTAssertEqual(
+            CharacterInteractionGeometry.normalizedPointer(
+                NSPoint(x: 155, y: 464),
+                in: rendererFrame
+            ),
+            NSPoint(x: 0.25, y: 0.25)
+        )
+        XCTAssertNil(
+            CharacterInteractionGeometry.normalizedPointer(nil, in: rendererFrame)
+        )
     }
 
     func testPointerNormalizationUsesRendererTopOriginAndClamps() {
@@ -322,7 +337,7 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
     private(set) var conversationRequestCount = 0
     private(set) weak var menuOverlay: CharacterInteractionOverlay?
     private(set) var menuEvent: NSEvent?
-    private(set) var hoverPoints: [NSPoint?] = []
+    private(set) var hoverScreenPoints: [NSPoint?] = []
     private(set) var directInteractionChanges: [Bool] = []
 
     func characterInteractionOverlayDidRequestConversation(
@@ -346,9 +361,9 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAtScreenPoint point: NSPoint?
     ) {
-        hoverPoints.append(point)
+        hoverScreenPoints.append(point)
     }
 
     func characterInteractionOverlay(

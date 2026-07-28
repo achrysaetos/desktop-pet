@@ -724,11 +724,15 @@ extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
 
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAtScreenPoint point: NSPoint?
     ) {
-        applyRenderLifecycle(.pointerPresenceChanged(point != nil))
+        let normalized = CharacterInteractionGeometry.normalizedPointer(
+            point,
+            in: characterPanel.frame
+        )
+        applyRenderLifecycle(.pointerPresenceChanged(normalized != nil))
         webViewHost?.replacePointer(
-            point.flatMap { CharacterPointer(x: $0.x, y: $0.y) }
+            normalized.flatMap { CharacterPointer(x: $0.x, y: $0.y) }
         )
     }
 
