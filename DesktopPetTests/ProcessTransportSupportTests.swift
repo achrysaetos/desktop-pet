@@ -388,6 +388,9 @@ final class ProcessTransportSupportTests: XCTestCase {
                 return .verified
             }
         )
+        addTeardownBlock {
+            await transport.stop()
+        }
         let firstStart = Task { try await transport.start { _ in } }
         await fulfillment(of: [probeStarted], timeout: 1)
 
@@ -402,7 +405,6 @@ final class ProcessTransportSupportTests: XCTestCase {
         await gate.open()
         _ = try await firstStart.value
         try await waitForTransportLineCount(1, in: launchFileURL, for: .seconds(1))
-        await transport.stop()
         let launches = try String(contentsOf: launchFileURL, encoding: .utf8)
         XCTAssertEqual(launches.split(whereSeparator: { $0.isNewline }).count, 1)
     }
