@@ -460,6 +460,126 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
+    func testConnectClaimsTransitionBeforeLocalStopAndRejectsSecondConnect() async {
+        let localStopGate = ResponseGate()
+        let initialService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let acceptedService = FakeCodexService(
+            resumeBehavior: .unavailable,
+            startedThreadIDs: ["accepted-thread"],
+            liveVoiceAvailability: .available
+        )
+        let rejectedService = FakeCodexService(
+            resumeBehavior: .unavailable,
+            startedThreadIDs: ["rejected-thread"],
+            liveVoiceAvailability: .available
+        )
+        let serviceFactory = SequentialCodexServiceFactory(
+            services: [initialService, acceptedService, rejectedService]
+        )
+        let harness = SessionVoiceHarness(localStopGate: localStopGate)
+        let session = PetSession(
+            serviceFactory: { serviceFactory.makeService() },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp",
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        await startListening(
+            session: session,
+            service: initialService,
+            harness: harness
+        )
+
+        let firstConnect = Task { await session.connect() }
+        await localStopGate.waitUntilEntered()
+        XCTAssertEqual(session.connectionState, .connecting)
+
+        let secondConnect = Task { await session.connect() }
+        await Task.yield()
+        await localStopGate.open()
+        await firstConnect.value
+        await secondConnect.value
+
+        let acceptedConnects = await acceptedService.connectRequests
+        let rejectedConnects = await rejectedService.connectRequests
+        XCTAssertEqual(acceptedConnects, 1)
+        XCTAssertEqual(rejectedConnects, 0)
+        XCTAssertEqual(session.threadInfo?.id, "accepted-thread")
+    }
+
+    func testShutdownSealsGatedConnectAgainstStaleSuccess() async {
+        let connectGate = ResponseGate()
+        let service = FakeCodexService(
+            startedThreadIDs: ["stale-success-thread"],
+            liveVoiceAvailability: .available,
+            connectGate: connectGate
+        )
+        let session = makeConnectedSession(service: service)
+
+        let connection = Task { await session.connect() }
+        await connectGate.waitUntilEntered()
+        await session.shutdown()
+        await connectGate.open()
+        await connection.value
+
+        XCTAssertEqual(session.connectionState, .disconnected)
+        XCTAssertNil(session.connectionInfo)
+        XCTAssertNil(session.threadInfo)
+        XCTAssertNil(session.lastError)
+        XCTAssertEqual(
+            session.liveVoice.state,
+            .unavailable(.notConnected)
+        )
+    }
+
+    func testShutdownSealsGatedConnectAgainstStaleFailure() async {
+        let connectGate = ResponseGate()
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available,
+            connectGate: connectGate,
+            connectError: .connectFailed
+        )
+        let session = makeConnectedSession(service: service)
+
+        let connection = Task { await session.connect() }
+        await connectGate.waitUntilEntered()
+        await session.shutdown()
+        await connectGate.open()
+        await connection.value
+
+        XCTAssertEqual(session.connectionState, .disconnected)
+        XCTAssertNil(session.connectionInfo)
+        XCTAssertNil(session.threadInfo)
+        XCTAssertNil(session.lastError)
+        XCTAssertEqual(
+            session.liveVoice.state,
+            .unavailable(.notConnected)
+        )
+    }
+
+    func testCurrentGatedConnectStillCommits() async {
+        let connectGate = ResponseGate()
+        let service = FakeCodexService(
+            startedThreadIDs: ["current-thread"],
+            liveVoiceAvailability: .available,
+            connectGate: connectGate
+        )
+        let session = makeConnectedSession(service: service)
+
+        let connection = Task { await session.connect() }
+        await connectGate.waitUntilEntered()
+        XCTAssertEqual(session.connectionState, .connecting)
+        await connectGate.open()
+        await connection.value
+
+        XCTAssertEqual(session.connectionState, .connected)
+        XCTAssertEqual(session.threadInfo?.id, "current-thread")
+        XCTAssertNotNil(session.connectionInfo)
+        XCTAssertNil(session.lastError)
+    }
+
     func testRealtimeCaptionsAndVoiceFailureStayOutOfSessionAndPreferences() async {
         let store = InMemoryPetPreferencesStore(
             preferences: PetPreferences(
@@ -3247,6 +3367,7 @@ private final class SessionVoiceMediaHost: VoiceMediaHosting {
 }
 
 private enum FakeCodexServiceError: Error, LocalizedError, Sendable {
+    case connectFailed
     case responseFailed
     case resumeFailed
     case startFailed
@@ -3259,6 +3380,7 @@ private enum FakeCodexServiceError: Error, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
+        case .connectFailed: "Connect failed."
         case .responseFailed: "Response failed."
         case .resumeFailed: "Resume failed."
         case .startFailed: "Start failed."
@@ -3366,7 +3488,10 @@ private actor FakeCodexService: CodexServing {
     private(set) var realtimeStartRequests: [RealtimeStartRequest] = []
     private(set) var realtimeStopRequests: [String] = []
     private(set) var responses: [Response] = []
+    private(set) var connectRequests = 0
     private(set) var disconnectRequests = 0
+    private let connectGate: ResponseGate?
+    private let connectError: FakeCodexServiceError?
     private let firstResponseGate: ResponseGate?
     private let failFirstResponse: Bool
     private let resumeBehavior: ResumeBehavior
@@ -3428,7 +3553,9 @@ private actor FakeCodexService: CodexServing {
         startRealtimeGate: ResponseGate? = nil,
         stopRealtimeGate: ResponseGate? = nil,
         startRealtimeError: FakeCodexServiceError? = nil,
-        stopRealtimeError: FakeCodexServiceError? = nil
+        stopRealtimeError: FakeCodexServiceError? = nil,
+        connectGate: ResponseGate? = nil,
+        connectError: FakeCodexServiceError? = nil
     ) {
         self.firstResponseGate = firstResponseGate
         self.failFirstResponse = failFirstResponse
@@ -3460,13 +3587,22 @@ private actor FakeCodexService: CodexServing {
         self.stopRealtimeGate = stopRealtimeGate
         self.startRealtimeError = startRealtimeError
         self.stopRealtimeError = stopRealtimeError
+        self.connectGate = connectGate
+        self.connectError = connectError
     }
 
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo {
+        connectRequests += 1
         await actionLog?.record("service.connect")
         self.eventHandler = eventHandler
+        if let connectGate {
+            await connectGate.wait()
+        }
+        if let connectError {
+            throw connectError
+        }
         return ConnectionInfo(
             codexVersion: "0.144.4",
             codexHome: "/Users/test/.codex",

@@ -115,6 +115,7 @@ final class PetSession: ObservableObject {
     private var bufferedSelectionEvents: [CodexEvent] = []
     private var selectionGeneration = 0
     private var serviceCallbackGeneration: UInt64 = 0
+    private var connectionTransitionGeneration: UInt64?
     private var preferences: PetPreferences
     private var responseRevision: UInt64 = 0
     private var activeToolItemIDs: Set<String> = []
@@ -180,15 +181,23 @@ final class PetSession: ObservableObject {
     }
 
     func connect() async {
-        guard connectionState != .connecting, !isSwitchingThread else { return }
-        let callbackGeneration = advanceServiceCallbackGeneration()
+        guard
+            connectionTransitionGeneration == nil,
+            connectionState != .connecting,
+            !isSwitchingThread
+        else { return }
+        let transactionGeneration = advanceServiceCallbackGeneration()
+        connectionTransitionGeneration = transactionGeneration
+        connectionState = .connecting
+        publishPresentationState()
         stopVoiceForLifecycle(.reconnect)
         await liveVoice.waitForLocalMediaStop()
+        guard isCurrentConnectionTransition(transactionGeneration) else { return }
         await Task.yield()
+        guard isCurrentConnectionTransition(transactionGeneration) else { return }
         selectionGeneration &+= 1
-        let connectionGeneration = selectionGeneration
+        let selectionSnapshot = selectionGeneration
         bufferedSelectionEvents = []
-        connectionState = .connecting
         connectionInfo = nil
         lastError = nil
         operationalError = nil
@@ -215,11 +224,13 @@ final class PetSession: ObservableObject {
         publishPresentationState()
         if let service {
             await service.disconnect()
+            guard isCurrentConnectionTransition(transactionGeneration) else { return }
         }
         liveVoice.connectionDidReset(
             availability: .unavailable(.notConnected)
         )
 
+        guard isCurrentConnectionTransition(transactionGeneration) else { return }
         let newService = serviceFactory()
         service = newService
 
@@ -227,8 +238,12 @@ final class PetSession: ObservableObject {
             let connectedInfo = try await newService.connect { [weak self] event in
                 await self?.receive(
                     event,
-                    serviceCallbackGeneration: callbackGeneration
+                    serviceCallbackGeneration: transactionGeneration
                 )
+            }
+            guard isCurrentConnectionTransition(transactionGeneration) else {
+                await newService.disconnect()
+                return
             }
             connectionInfo = connectedInfo
             liveVoice.connectionDidReset(
@@ -241,10 +256,15 @@ final class PetSession: ObservableObject {
                     preferences.threadID = nil
                     preferencesStore.save(preferences)
                 }
+                guard isCurrentConnectionTransition(transactionGeneration) else {
+                    await newService.disconnect()
+                    return
+                }
                 connectionState = .connected
+                connectionTransitionGeneration = nil
                 bufferedSelectionEvents = []
                 publishPresentationState()
-                await refreshModels(using: newService, generation: connectionGeneration)
+                await refreshModels(using: newService, generation: selectionSnapshot)
                 return
             }
 
@@ -252,16 +272,39 @@ final class PetSession: ObservableObject {
             let loaded: (thread: ThreadInfo, resumed: Bool)
             if let savedThreadID = preferences.threadID, !savedThreadID.isEmpty {
                 do {
-                    loaded = (
-                        try await newService.resumeThread(threadId: savedThreadID, cwd: folder),
-                        true
+                    let thread = try await newService.resumeThread(
+                        threadId: savedThreadID,
+                        cwd: folder
                     )
+                    guard isCurrentConnectionTransition(transactionGeneration) else {
+                        await newService.disconnect()
+                        return
+                    }
+                    loaded = (thread, true)
                 } catch {
+                    guard isCurrentConnectionTransition(transactionGeneration) else {
+                        await newService.disconnect()
+                        return
+                    }
                     guard Self.isUnavailableResume(error) else { throw error }
-                    loaded = (try await newService.startThread(cwd: folder), false)
+                    let thread = try await newService.startThread(cwd: folder)
+                    guard isCurrentConnectionTransition(transactionGeneration) else {
+                        await newService.disconnect()
+                        return
+                    }
+                    loaded = (thread, false)
                 }
             } else {
-                loaded = (try await newService.startThread(cwd: folder), false)
+                let thread = try await newService.startThread(cwd: folder)
+                guard isCurrentConnectionTransition(transactionGeneration) else {
+                    await newService.disconnect()
+                    return
+                }
+                loaded = (thread, false)
+            }
+            guard isCurrentConnectionTransition(transactionGeneration) else {
+                await newService.disconnect()
+                return
             }
             let generation = commitSelection(
                 folder: folder,
@@ -269,10 +312,18 @@ final class PetSession: ObservableObject {
                 resumed: loaded.resumed
             )
             connectionState = .connected
+            connectionTransitionGeneration = nil
             publishPresentationState()
             await refreshDiscovery(using: newService, cwd: folder, generation: generation)
         } catch {
-            advanceServiceCallbackGeneration()
+            guard isCurrentConnectionTransition(transactionGeneration) else {
+                await newService.disconnect()
+                return
+            }
+            let failureGeneration = advanceServiceCallbackGeneration()
+            connectionTransitionGeneration = failureGeneration
+            await newService.disconnect()
+            guard isCurrentConnectionTransition(failureGeneration) else { return }
             bufferedSelectionEvents = []
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
@@ -281,11 +332,11 @@ final class PetSession: ObservableObject {
             effectiveModel = nil
             effectiveReviewer = nil
             pendingOverrides = .inherited
-            await newService.disconnect()
             liveVoice.connectionDidReset(
                 availability: .unavailable(.notConnected)
             )
             service = nil
+            connectionTransitionGeneration = nil
             publishPresentationState()
         }
     }
@@ -307,16 +358,20 @@ final class PetSession: ObservableObject {
     }
 
     func shutdown() async {
-        advanceServiceCallbackGeneration()
+        let shutdownGeneration = advanceServiceCallbackGeneration()
+        connectionTransitionGeneration = shutdownGeneration
+        selectionGeneration &+= 1
         stopVoiceForLifecycle(.applicationTermination)
         await liveVoice.waitForLocalMediaStop()
+        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         await Task.yield()
-        selectionGeneration &+= 1
+        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         bufferedSelectionEvents = []
         clearPendingRequests()
         clearFileChangeContexts()
         if let service {
             await service.disconnect()
+            guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         }
         liveVoice.connectionDidReset(
             availability: .unavailable(.notConnected)
@@ -336,6 +391,7 @@ final class PetSession: ObservableObject {
         isSubmittingInput = false
         turnStatus = nil
         activeToolItemIDs.removeAll()
+        connectionTransitionGeneration = nil
         publishPresentationState()
     }
 
@@ -783,6 +839,11 @@ final class PetSession: ObservableObject {
         return serviceCallbackGeneration
     }
 
+    private func isCurrentConnectionTransition(_ generation: UInt64) -> Bool {
+        serviceCallbackGeneration == generation
+            && connectionTransitionGeneration == generation
+    }
+
     private func receive(
         _ event: CodexEvent,
         serviceCallbackGeneration: UInt64
@@ -920,6 +981,7 @@ final class PetSession: ObservableObject {
 
         case let .disconnected(message):
             advanceServiceCallbackGeneration()
+            connectionTransitionGeneration = nil
             stopVoiceForLifecycle(.disconnect)
             liveVoice.connectionDidReset(
                 availability: .unavailable(.notConnected)
