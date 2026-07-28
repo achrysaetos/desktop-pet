@@ -29,6 +29,10 @@ enum ConversationLiveVoiceCaptionLayout {
     static let maximumViewportHeight: CGFloat = 160
 }
 
+enum ConversationLiveVoiceFailureLayout {
+    static let maximumViewportHeight: CGFloat = 96
+}
+
 struct ConversationLiveVoiceCaptionRow: Equatable, Sendable {
     let label: String
     let text: String
@@ -39,6 +43,7 @@ struct ConversationLiveVoiceSurfaceContent: Equatable, Sendable {
     let captions: [ConversationLiveVoiceCaptionRow]
     let failureMessage: String?
     let controls: [ConversationLiveVoiceControl]
+    let showsComposerMicrophone: Bool
 }
 
 enum ConversationLiveVoiceSurfaceProjection {
@@ -66,7 +71,8 @@ enum ConversationLiveVoiceSurfaceProjection {
         return ConversationLiveVoiceSurfaceContent(
             captions: captions,
             failureMessage: failureMessage,
-            controls: ConversationLiveVoiceControlPolicy.activeControls(for: inputs)
+            controls: ConversationLiveVoiceControlPolicy.activeControls(for: inputs),
+            showsComposerMicrophone: failureMessage == nil
         )
     }
 }

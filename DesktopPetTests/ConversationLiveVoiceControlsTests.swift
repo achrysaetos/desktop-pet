@@ -185,6 +185,27 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         XCTAssertEqual(content.controls.map(\.action), [.mute, .end])
     }
 
+    func testFailureProjectionKeepsOnlyOneRetryOwnerAndBoundsFailureViewport() {
+        let allowed = inputs(
+            .failed(VoiceFailure(message: String(repeating: "line\n", count: 2_000), retryGate: .allowed))
+        )
+        let reconnect = inputs(
+            .failed(VoiceFailure(message: String(repeating: "line\n", count: 2_000), retryGate: .reconnectRequired))
+        )
+
+        let allowedContent = ConversationLiveVoiceSurfaceProjection.content(for: allowed)
+        XCTAssertEqual(allowedContent.controls.map(\.action), [.retry])
+        XCTAssertFalse(allowedContent.showsComposerMicrophone)
+        XCTAssertLessThan(
+            ConversationLiveVoiceFailureLayout.maximumViewportHeight,
+            ConversationPanelController.maximumHeight
+        )
+
+        let reconnectContent = ConversationLiveVoiceSurfaceProjection.content(for: reconnect)
+        XCTAssertTrue(reconnectContent.controls.isEmpty)
+        XCTAssertFalse(reconnectContent.showsComposerMicrophone)
+    }
+
     private func inputs(
         _ state: LiveVoiceState,
         connectionIsReady: Bool = true,

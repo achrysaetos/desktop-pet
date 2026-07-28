@@ -177,7 +177,9 @@ struct ConversationSurfaceView: View {
                     .disabled(trimmedDraft.isEmpty)
                     .accessibilityLabel("Send message")
 
-                    voiceControlButton(microphoneControl)
+                    if voiceContent.showsComposerMicrophone {
+                        voiceControlButton(microphoneControl)
+                    }
                 }
                 .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
                 .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -189,7 +191,9 @@ struct ConversationSurfaceView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    voiceControlButton(microphoneControl)
+                    if voiceContent.showsComposerMicrophone {
+                        voiceControlButton(microphoneControl)
+                    }
                 }
                 .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
                 .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -232,11 +236,14 @@ struct ConversationSurfaceView: View {
     private var liveVoiceFailureSurface: some View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
             if let failureMessage = voiceContent.failureMessage {
-                Label(failureMessage, systemImage: "exclamationmark.triangle")
-                    .font(ConversationBubbleMetrics.swiftUIFont)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel("Live Voice error")
-                    .accessibilityValue(failureMessage)
+                ScrollView(.vertical, showsIndicators: true) {
+                    Label(failureMessage, systemImage: "exclamationmark.triangle")
+                        .font(ConversationBubbleMetrics.swiftUIFont)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("Live Voice error")
+                        .accessibilityValue(failureMessage)
+                }
+                .frame(maxHeight: ConversationLiveVoiceFailureLayout.maximumViewportHeight)
             }
             HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
                 ForEach(voiceContent.controls, id: \.label) { control in
