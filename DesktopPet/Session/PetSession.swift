@@ -114,6 +114,7 @@ final class PetSession: ObservableObject {
     private var provisionalTurnEvents: [CodexEvent] = []
     private var bufferedSelectionEvents: [CodexEvent] = []
     private var selectionGeneration = 0
+    private var serviceCallbackGeneration: UInt64 = 0
     private var preferences: PetPreferences
     private var responseRevision: UInt64 = 0
     private var activeToolItemIDs: Set<String> = []
@@ -180,6 +181,7 @@ final class PetSession: ObservableObject {
 
     func connect() async {
         guard connectionState != .connecting, !isSwitchingThread else { return }
+        let callbackGeneration = advanceServiceCallbackGeneration()
         stopVoiceForLifecycle(.reconnect)
         await liveVoice.waitForLocalMediaStop()
         await Task.yield()
@@ -223,7 +225,10 @@ final class PetSession: ObservableObject {
 
         do {
             let connectedInfo = try await newService.connect { [weak self] event in
-                await self?.receive(event)
+                await self?.receive(
+                    event,
+                    serviceCallbackGeneration: callbackGeneration
+                )
             }
             connectionInfo = connectedInfo
             liveVoice.connectionDidReset(
@@ -267,6 +272,7 @@ final class PetSession: ObservableObject {
             publishPresentationState()
             await refreshDiscovery(using: newService, cwd: folder, generation: generation)
         } catch {
+            advanceServiceCallbackGeneration()
             bufferedSelectionEvents = []
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
@@ -301,6 +307,7 @@ final class PetSession: ObservableObject {
     }
 
     func shutdown() async {
+        advanceServiceCallbackGeneration()
         stopVoiceForLifecycle(.applicationTermination)
         await liveVoice.waitForLocalMediaStop()
         await Task.yield()
@@ -770,6 +777,22 @@ final class PetSession: ObservableObject {
         return rpcError.code == -32600
     }
 
+    @discardableResult
+    private func advanceServiceCallbackGeneration() -> UInt64 {
+        serviceCallbackGeneration &+= 1
+        return serviceCallbackGeneration
+    }
+
+    private func receive(
+        _ event: CodexEvent,
+        serviceCallbackGeneration: UInt64
+    ) {
+        guard serviceCallbackGeneration == self.serviceCallbackGeneration else {
+            return
+        }
+        receive(event)
+    }
+
     func receive(_ event: CodexEvent) {
         switch event {
         case let .realtime(realtime):
@@ -896,6 +919,7 @@ final class PetSession: ObservableObject {
             break
 
         case let .disconnected(message):
+            advanceServiceCallbackGeneration()
             stopVoiceForLifecycle(.disconnect)
             liveVoice.connectionDidReset(
                 availability: .unavailable(.notConnected)

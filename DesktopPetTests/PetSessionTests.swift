@@ -247,6 +247,219 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
+    func testStaleServiceCallbacksCannotCrossReconnectOrShutdownGeneration() async {
+        let oldService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let newService = FakeCodexService(
+            liveVoiceAvailability: .available
+        )
+        let serviceFactory = SequentialCodexServiceFactory(
+            services: [oldService, newService]
+        )
+        let answerGate = ResponseGate()
+        let harness = SessionVoiceHarness(answerGate: answerGate)
+        let session = PetSession(
+            serviceFactory: { serviceFactory.makeService() },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "/tmp",
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+
+        let staleSDPGate = ResponseGate()
+        let staleCaptionGate = ResponseGate()
+        let staleCloseGate = ResponseGate()
+        let staleProtocolGate = ResponseGate()
+        let staleDisconnectGate = ResponseGate()
+        let staleSDP = Task {
+            await oldService.emit(
+                .realtime(
+                    .sdp(
+                        threadID: "live-thread",
+                        value: "stale-answer-sdp"
+                    )
+                ),
+                after: staleSDPGate
+            )
+        }
+        let staleCaption = Task {
+            await oldService.emit(
+                .realtime(
+                    .transcriptDone(
+                        threadID: "live-thread",
+                        role: .assistant,
+                        text: BoundedRealtimeText(
+                            value: "stale private caption",
+                            wasTruncated: false
+                        )
+                    )
+                ),
+                after: staleCaptionGate
+            )
+        }
+        let staleClose = Task {
+            await oldService.emit(
+                .realtime(
+                    .closed(
+                        threadID: "live-thread",
+                        reason: .requested
+                    )
+                ),
+                after: staleCloseGate
+            )
+        }
+        let staleProtocol = Task {
+            await oldService.emit(
+                .realtimeProtocolError(
+                    threadID: nil,
+                    message: "stale threadless protocol error"
+                ),
+                after: staleProtocolGate
+            )
+        }
+        let staleDisconnect = Task {
+            await oldService.emit(
+                .disconnected("stale old service disconnect"),
+                after: staleDisconnectGate
+            )
+        }
+        await staleSDPGate.waitUntilEntered()
+        await staleCaptionGate.waitUntilEntered()
+        await staleCloseGate.waitUntilEntered()
+        await staleProtocolGate.waitUntilEntered()
+        await staleDisconnectGate.waitUntilEntered()
+
+        await session.reconnect()
+        XCTAssertEqual(session.connectionState, .connected)
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+        let currentConnectionInfo = ConnectionInfo(
+            codexVersion: "current",
+            codexHome: "/current",
+            userAgent: "current",
+            warning: nil,
+            liveVoiceAvailability: .available
+        )
+        await newService.emit(.connected(currentConnectionInfo))
+        XCTAssertEqual(session.connectionInfo, currentConnectionInfo)
+        XCTAssertTrue(session.startVoice())
+        await eventually {
+            await newService.realtimeStartRequests.count == 1
+        }
+        await newService.emit(
+            .realtime(
+                .started(
+                    threadID: "live-thread",
+                    sessionID: "live-thread",
+                    version: .v3
+                )
+            )
+        )
+
+        await staleSDPGate.open()
+        await staleSDP.value
+        await newService.emit(
+            .realtime(
+                .sdp(
+                    threadID: "live-thread",
+                    value: "current-answer-sdp"
+                )
+            )
+        )
+        await eventually {
+            harness.hosts[0].applyAnswerRequests.isEmpty == false
+        }
+        XCTAssertEqual(
+            harness.hosts[0].applyAnswerRequests,
+            ["current-answer-sdp"]
+        )
+        await answerGate.open()
+
+        let host = harness.hosts[0]
+        host.emit(.captureStarted(generation: host.generation))
+        host.emit(
+            .peerState(
+                generation: host.generation,
+                state: .connected
+            )
+        )
+        await eventually {
+            session.liveVoice.state == .listening(muted: false)
+        }
+
+        await staleCaptionGate.open()
+        await staleCaption.value
+        XCTAssertNil(session.liveVoice.presentation.assistantCaption)
+
+        await staleCloseGate.open()
+        await staleClose.value
+        XCTAssertEqual(
+            session.liveVoice.state,
+            .listening(muted: false)
+        )
+
+        await staleProtocolGate.open()
+        await staleProtocol.value
+        XCTAssertEqual(
+            session.liveVoice.state,
+            .listening(muted: false)
+        )
+        XCTAssertNil(session.lastError)
+        XCTAssertNil(session.operationalError)
+
+        await staleDisconnectGate.open()
+        await staleDisconnect.value
+        XCTAssertEqual(session.connectionState, .connected)
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+        XCTAssertNil(session.lastError)
+
+        await newService.emit(
+            .realtime(
+                .transcriptDone(
+                    threadID: "live-thread",
+                    role: .assistant,
+                    text: BoundedRealtimeText(
+                        value: "current caption",
+                        wasTruncated: false
+                    )
+                )
+            )
+        )
+        XCTAssertEqual(
+            session.liveVoice.presentation.assistantCaption?.text,
+            "current caption"
+        )
+
+        let afterShutdownGate = ResponseGate()
+        let afterShutdown = Task {
+            await newService.emit(
+                .connected(
+                    ConnectionInfo(
+                        codexVersion: "stale",
+                        codexHome: "/stale",
+                        userAgent: "stale",
+                        warning: "stale callback",
+                        liveVoiceAvailability: .available
+                    )
+                ),
+                after: afterShutdownGate
+            )
+        }
+        await afterShutdownGate.waitUntilEntered()
+        await session.shutdown()
+
+        await afterShutdownGate.open()
+        await afterShutdown.value
+        XCTAssertEqual(session.connectionState, .disconnected)
+        XCTAssertNil(session.connectionInfo)
+        XCTAssertNil(session.threadInfo)
+        XCTAssertEqual(
+            session.liveVoice.state,
+            .unavailable(.notConnected)
+        )
+    }
+
     func testRealtimeCaptionsAndVoiceFailureStayOutOfSessionAndPreferences() async {
         let store = InMemoryPetPreferencesStore(
             preferences: PetPreferences(
@@ -3087,6 +3300,22 @@ private actor ResponseGate {
     }
 }
 
+private final class SequentialCodexServiceFactory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var services: [any CodexServing]
+
+    init(services: [any CodexServing]) {
+        self.services = services
+    }
+
+    func makeService() -> any CodexServing {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(!services.isEmpty, "No fake service remains")
+        return services.removeFirst()
+    }
+}
+
 private actor FakeCodexService: CodexServing {
     enum ResumeBehavior: Sendable {
         case succeed
@@ -3443,6 +3672,12 @@ private actor FakeCodexService: CodexServing {
 
     func emit(_ event: CodexEvent) async {
         await eventHandler?(event)
+    }
+
+    func emit(_ event: CodexEvent, after gate: ResponseGate) async {
+        let retainedHandler = eventHandler
+        await gate.wait()
+        await retainedHandler?(event)
     }
 
     func disconnect() async {
