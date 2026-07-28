@@ -277,6 +277,7 @@ final class LiveVoiceCoordinator: ObservableObject {
     private var terminalTeardownOwner: TaskOwner?
     private var localBarrier: TeardownBarrier?
     private var remoteBarrier: TeardownBarrier?
+    private var terminalHostDisposalBarrier: TeardownBarrier?
     private var explicitEndFailure: VoiceFailure?
     private var localTeardownFailure: VoiceFailure?
     private var resetAvailability: LiveVoiceAvailability?
@@ -436,6 +437,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         resetTransientPresentation()
         localBarrier = nil
         remoteBarrier = nil
+        terminalHostDisposalBarrier = nil
         explicitEndFailure = nil
         localTeardownFailure = nil
         resetAvailability = nil
@@ -529,6 +531,11 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     func waitForRemoteTeardown() async {
         let barrier = remoteBarrier
+        await barrier?.wait()
+    }
+
+    func waitForTerminalHostDisposal() async {
+        let barrier = terminalHostDisposalBarrier
         await barrier?.wait()
     }
 
@@ -1264,6 +1271,7 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         localBarrier = TeardownBarrier()
         remoteBarrier = TeardownBarrier()
+        terminalHostDisposalBarrier = TeardownBarrier()
 
         let mayHaveSentStart =
             remoteTeardown?.generation == teardownGeneration
@@ -1592,6 +1600,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             let terminalHost = host,
             let terminalHostTeardown = hostTeardown
         else {
+            terminalHostDisposalBarrier?.settle()
             finishTerminalPresentation(generation: teardownGeneration)
             return
         }
@@ -1618,6 +1627,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 self.host = nil
                 self.hostTeardown = nil
             }
+            self.terminalHostDisposalBarrier?.settle()
             self.finishTerminalPresentation(
                 generation: teardownGeneration
             )

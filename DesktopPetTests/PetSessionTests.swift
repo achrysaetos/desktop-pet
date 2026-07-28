@@ -1067,6 +1067,52 @@ final class PetSessionTests: XCTestCase {
         XCTAssertLessThan(reconnectRemoteIndex, reconnectDisconnectIndex)
     }
 
+    func testShutdownWaitsForTerminalHostDisposalBeforeReturning() async throws {
+        let actionLog = SessionVoiceActionLog()
+        let transportCloseGate = ResponseGate()
+        let service = FakeCodexService(
+            liveVoiceAvailability: .available,
+            actionLog: actionLog
+        )
+        let harness = SessionVoiceHarness(
+            transportCloseGate: transportCloseGate,
+            actionLog: actionLog
+        )
+        let session = makeConnectedSession(
+            service: service,
+            liveVoice: harness.coordinator
+        )
+        await session.connect()
+        await startListening(
+            session: session,
+            service: service,
+            harness: harness
+        )
+        actionLog.clear()
+
+        let shutdown = Task {
+            await session.shutdown()
+            actionLog.record("session.shutdown.returned")
+        }
+        await eventually {
+            actionLog.entries.contains("host.close")
+        }
+
+        XCTAssertFalse(actionLog.entries.contains("host.dispose"))
+        XCTAssertFalse(actionLog.entries.contains("session.shutdown.returned"))
+
+        await transportCloseGate.open()
+        await shutdown.value
+
+        let closeIndex = try XCTUnwrap(actionLog.entries.firstIndex(of: "host.close"))
+        let disposeIndex = try XCTUnwrap(actionLog.entries.firstIndex(of: "host.dispose"))
+        let returnIndex = try XCTUnwrap(
+            actionLog.entries.firstIndex(of: "session.shutdown.returned")
+        )
+        XCTAssertLessThan(closeIndex, disposeIndex)
+        XCTAssertLessThan(disposeIndex, returnIndex)
+    }
+
     func testSleepAndLockLifecycleEndDoNotRestartVoiceOnTheirOwn() async {
         let service = FakeCodexService(
             liveVoiceAvailability: .available
@@ -3211,16 +3257,19 @@ private final class SessionVoiceHarness {
     let sleeper = SessionVoiceSleeper()
     private let answerGate: ResponseGate?
     private let localStopGate: ResponseGate?
+    private let transportCloseGate: ResponseGate?
     private let actionLog: SessionVoiceActionLog?
     private(set) var hosts: [SessionVoiceMediaHost] = []
 
     init(
         answerGate: ResponseGate? = nil,
         localStopGate: ResponseGate? = nil,
+        transportCloseGate: ResponseGate? = nil,
         actionLog: SessionVoiceActionLog? = nil
     ) {
         self.answerGate = answerGate
         self.localStopGate = localStopGate
+        self.transportCloseGate = transportCloseGate
         self.actionLog = actionLog
     }
 
@@ -3232,6 +3281,7 @@ private final class SessionVoiceHarness {
                     eventHandler: eventHandler,
                     answerGate: self.answerGate,
                     localStopGate: self.localStopGate,
+                    transportCloseGate: self.transportCloseGate,
                     actionLog: self.actionLog
                 )
                 self.hosts.append(host)
@@ -3309,6 +3359,7 @@ private final class SessionVoiceMediaHost: VoiceMediaHosting {
     private let eventHandler: VoiceWebViewHost.EventHandler
     private let answerGate: ResponseGate?
     private let localStopGate: ResponseGate?
+    private let transportCloseGate: ResponseGate?
     private let actionLog: SessionVoiceActionLog?
     private(set) var applyAnswerRequests: [String] = []
     private(set) var muteRequests: [Bool] = []
@@ -3318,12 +3369,14 @@ private final class SessionVoiceMediaHost: VoiceMediaHosting {
         eventHandler: @escaping VoiceWebViewHost.EventHandler,
         answerGate: ResponseGate?,
         localStopGate: ResponseGate?,
+        transportCloseGate: ResponseGate?,
         actionLog: SessionVoiceActionLog?
     ) {
         self.generation = generation
         self.eventHandler = eventHandler
         self.answerGate = answerGate
         self.localStopGate = localStopGate
+        self.transportCloseGate = transportCloseGate
         self.actionLog = actionLog
     }
 
@@ -3356,10 +3409,18 @@ private final class SessionVoiceMediaHost: VoiceMediaHosting {
     }
 
     func closeTransport() -> Task<Void, Never> {
-        Task {}
+        actionLog?.record("host.close")
+        let gate = transportCloseGate
+        return Task {
+            if let gate {
+                await gate.wait()
+            }
+        }
     }
 
-    func dispose() {}
+    func dispose() {
+        actionLog?.record("host.dispose")
+    }
 
     func emit(_ event: VoiceMediaEvent) {
         eventHandler(event)

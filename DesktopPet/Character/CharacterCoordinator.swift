@@ -366,7 +366,6 @@ final class CharacterCoordinator: NSObject {
         menu.delegate = self
         item.menu = menu
         statusItem = item
-        updateStatusMenu(menu)
     }
 
     private func updateStatusMenu(_ menu: NSMenu) {

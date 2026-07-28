@@ -1751,11 +1751,19 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually { host.closeTransportEffectiveCount == 1 }
         XCTAssertEqual(harness.coordinator.state, .stopping)
         XCTAssertEqual(host.disposeEffectiveCount, 0)
+        var terminalDisposalFinished = false
+        Task { @MainActor in
+            await harness.coordinator.waitForTerminalHostDisposal()
+            terminalDisposalFinished = true
+        }
+        await Task.yield()
+        XCTAssertFalse(terminalDisposalFinished)
 
         host.resolveTransportClose()
         await eventually {
             harness.coordinator.state == .idle
                 && host.disposeEffectiveCount == 1
+                && terminalDisposalFinished
         }
         XCTAssertEqual(host.closeTransportEffectiveCount, 1)
     }
@@ -1961,6 +1969,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
 
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually { host.closeTransportEffectiveCount == 1 }
+        var terminalDisposalFinished = false
+        Task { @MainActor in
+            await harness.coordinator.waitForTerminalHostDisposal()
+            terminalDisposalFinished = true
+        }
+        await Task.yield()
+        XCTAssertFalse(terminalDisposalFinished)
         harness.remote.resolveStop(.failure(.unavailable))
         await Task.yield()
         host.resolveTransportClose()
@@ -1971,6 +1986,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             }
             return failure.message.contains("remote state")
                 && failure.retryGate == .reconnectRequired
+                && terminalDisposalFinished
         }
     }
 

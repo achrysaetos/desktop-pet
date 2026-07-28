@@ -376,6 +376,8 @@ final class PetSession: ObservableObject {
         liveVoice.connectionDidReset(
             availability: .unavailable(.notConnected)
         )
+        await liveVoice.waitForTerminalHostDisposal()
+        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         service = nil
         connectionState = .disconnected
         connectionInfo = nil
