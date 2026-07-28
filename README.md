@@ -101,7 +101,7 @@ Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect 
 - `ConversationPanelController` hosts the left-click conversation surface in a floating `NSPanel` that joins all Spaces.
 - `AttentionPanelController` hosts pending forms, presents them without focus theft, and hides them after resolution.
 - `DesktopPetMenuController` builds the shared status-item and character right-click menu from current session and character state.
-- `CharacterCoordinator` owns character placement, left-click/right-click interaction, menu commands, semantic state adaptation, and renderer recovery.
+- `CharacterCoordinator` owns character placement, menu commands, semantic state adaptation, and renderer recovery; it coordinates a full-size event-transparent renderer panel with a centered one-third-width interaction child.
 - `CharacterWebViewHost` embeds one nonpersistent local `WKWebView`; the bundled TypeScript runtime owns VRM loading, animation blending, gaze, expressions, and adaptive frame scheduling.
 
 ## Character renderer workflow
@@ -142,7 +142,7 @@ If WebGL, the page, or the Web content process fails, the native character fallb
 ## Smoke test
 
 1. Open the status-item menu and confirm **Open Conversation**, **Task**, **Character**, **Status**, and **Quit**; confirm **Reconnect** is absent while healthy and that every checkmark and enabled state matches the current session and character state.
-2. Right-click the character and confirm the same menu appears at the pointer. Left-click the character and confirm the conversation opens.
+2. Right-click the centered character region and confirm the same menu appears at the pointer. Left-click and drag there, then click both transparent side regions and confirm those clicks reach the application underneath.
 3. Turn on **Click Through**, confirm the character no longer accepts input, then recover by turning it off from the status item.
 4. Use **Copy Diagnostics** and confirm complete labeled fields are stable while prompt text, response bodies, request values, and tool commands are absent.
 5. With a harmless structured request already available from the connected session, confirm the attention panel appears without activating the app, the root menu reads **Attention Required (1)…**, and choosing that action focuses the form.
