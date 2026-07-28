@@ -9,6 +9,43 @@ final class CodexLaunchPolicyTests: XCTestCase {
             ),
             "0.145.0"
         )
+        XCTAssertEqual(
+            CodexVersionPolicy.userAgentVersion(
+                in: "codex-app-server/0.145.0 (Mac OS 26.5; arm64) terminal/1.0 codex-client/0.1.0"
+            ),
+            "0.145.0"
+        )
+    }
+
+    func testUserAgentTrailingSuffixHasAnIndependentExactUTF8ByteLimit() {
+        let prefix = "codex-app-server/0.145.0 "
+        let ascii512 = String(repeating: "a", count: 512)
+        let ascii513 = ascii512 + "a"
+        XCTAssertEqual(
+            CodexVersionPolicy.userAgentVersion(in: prefix + ascii512),
+            "0.145.0"
+        )
+        XCTAssertNil(
+            CodexVersionPolicy.userAgentVersion(in: prefix + ascii513)
+        )
+
+        let multibyte512 = String(repeating: "🙂", count: 128)
+        let multibyte513 = multibyte512 + "a"
+        XCTAssertEqual(multibyte512.utf8.count, 512)
+        XCTAssertEqual(multibyte513.utf8.count, 513)
+        XCTAssertEqual(
+            CodexVersionPolicy.userAgentVersion(in: prefix + multibyte512),
+            "0.145.0"
+        )
+        XCTAssertNil(
+            CodexVersionPolicy.userAgentVersion(in: prefix + multibyte513)
+        )
+        XCTAssertNil(
+            CodexVersionPolicy.userAgentVersion(in: prefix + "text\u{0000}")
+        )
+        XCTAssertNil(
+            CodexVersionPolicy.userAgentVersion(in: prefix + "line\nbreak")
+        )
     }
 
     func testAnchoredVersionParsersPreserveSuffixesWithoutScanningArbitraryText() {

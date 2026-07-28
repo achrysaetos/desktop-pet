@@ -19,6 +19,7 @@ struct RPCTransportStartInfo: Equatable, Sendable {
 enum CodexVersionPolicy {
     static let verifiedVersion = "0.145.0"
     static let maximumEnvelopeBytes = 1024
+    private static let maximumUserAgentSuffixBytes = 512
 
     private static let versionPattern =
         #"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?"#
@@ -31,12 +32,26 @@ enum CodexVersionPolicy {
     }
 
     static func userAgentVersion(in value: String) -> String? {
-        return capture(
+        guard let (envelope, match) = match(
             pattern: #"^[A-Za-z0-9._-]{1,128}/("#
                 + versionPattern
-                + #")(?: [\x20-\x7E]*)?$"#,
+                + #")(?: (.*))?$"#,
             in: value
-        )
+        ) else { return nil }
+        if match.range(at: 2).location != NSNotFound {
+            guard let suffixRange = Range(match.range(at: 2), in: envelope) else {
+                return nil
+            }
+            let suffix = envelope[suffixRange]
+            guard
+                suffix.utf8.count <= maximumUserAgentSuffixBytes,
+                suffix.unicodeScalars.allSatisfy(isPrintableUserAgentScalar)
+            else { return nil }
+        }
+        guard let versionRange = Range(match.range(at: 1), in: envelope) else {
+            return nil
+        }
+        return String(envelope[versionRange])
     }
 
     static func isExactVerifiedRelease(_ value: String?) -> Bool {
@@ -44,6 +59,17 @@ enum CodexVersionPolicy {
     }
 
     private static func capture(pattern: String, in value: String) -> String? {
+        guard
+            let (envelope, match) = match(pattern: pattern, in: value),
+            let versionRange = Range(match.range(at: 1), in: envelope)
+        else { return nil }
+        return String(envelope[versionRange])
+    }
+
+    private static func match(
+        pattern: String,
+        in value: String
+    ) -> (String, NSTextCheckingResult)? {
         guard value.lengthOfBytes(using: .utf8) <= maximumEnvelopeBytes else {
             return nil
         }
@@ -54,10 +80,27 @@ enum CodexVersionPolicy {
         let range = NSRange(envelope.startIndex..., in: envelope)
         guard
             let match = expression.firstMatch(in: envelope, range: range),
-            match.range == range,
-            let versionRange = Range(match.range(at: 1), in: envelope)
+            match.range == range
         else { return nil }
-        return String(envelope[versionRange])
+        return (envelope, match)
+    }
+
+    private static func isPrintableUserAgentScalar(
+        _ scalar: Unicode.Scalar
+    ) -> Bool {
+        switch scalar.properties.generalCategory {
+        case
+            .control,
+            .format,
+            .surrogate,
+            .privateUse,
+            .unassigned,
+            .lineSeparator,
+            .paragraphSeparator:
+            false
+        default:
+            true
+        }
     }
 }
 

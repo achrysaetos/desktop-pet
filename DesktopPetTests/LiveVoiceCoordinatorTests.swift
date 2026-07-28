@@ -531,6 +531,54 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testExpiredCaptureDeadlineSettlesRemoteOwnershipWithoutStartingAnotherTwentySecondWindow() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        XCTAssertEqual(
+            harness.sleeper.activeDurations.filter { $0 == .seconds(20) },
+            [.seconds(20)]
+        )
+
+        harness.sleeper.fireFirst(duration: .seconds(20))
+        await eventually {
+            host.stopLocalMediaCount == 1
+                && harness.remote.stopRequests == ["thread-1"]
+        }
+
+        var remoteWaitCompletions = 0
+        Task { @MainActor in
+            await harness.coordinator.waitForRemoteTeardown()
+            remoteWaitCompletions += 1
+        }
+        await eventually { remoteWaitCompletions == 1 }
+
+        XCTAssertEqual(
+            harness.sleeper.activeDurations.filter { $0 == .seconds(20) },
+            [],
+            "The expired capture-relative deadline is authoritative; teardown must not grant another negotiation window."
+        )
+        XCTAssertEqual(harness.remote.stopRequests, ["thread-1"])
+
+        if harness.sleeper.activeDurations.contains(.seconds(20)) {
+            harness.sleeper.fireFirst(duration: .seconds(20))
+        }
+        host.resolveLocalStop(.success(()))
+        harness.remote.resolveStop(.success(()))
+        await eventually {
+            guard case let .failed(failure) = harness.coordinator.state else {
+                return false
+            }
+            return failure.message == "Live Voice negotiation timed out."
+                && failure.retryGate == .reconnectRequired
+        }
+        XCTAssertFalse(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+    }
+
     func testDuplicateAndLateCaptureCannotLoseOrRecreateOwnedDeadline() async {
         let harness = VoiceCoordinatorHarness()
         let host = await beginRemoteRequest(harness)
@@ -1949,6 +1997,269 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                 return failure.message == "sideband error without close"
                     && failure.retryGate == .reconnectRequired
             }
+        }
+    }
+
+    func testReconnectRequiredLateFailureCannotBeDowngradedByAbnormalCloseBeforeRequestedBarrier() async {
+        enum Ordering: CaseIterable {
+            case failureThenClose
+            case closeThenFailure
+        }
+
+        let failures: [(String, (LiveVoiceCoordinator) -> Void)] = [
+            (
+                "protocol",
+                { coordinator in
+                    coordinator.consumeProtocolError(
+                        threadID: "thread-1",
+                        message: "late protocol failure"
+                    )
+                }
+            ),
+            (
+                "incompatible configuration",
+                { coordinator in
+                    coordinator.consume(
+                        .error(
+                            threadID: "thread-1",
+                            message: BoundedRealtimeText(
+                                value: "configured voice is incompatible",
+                                wasTruncated: false
+                            )
+                        ),
+                        selectedThreadID: "thread-1"
+                    )
+                }
+            ),
+        ]
+
+        for (failureName, consumeFailure) in failures {
+            for ordering in Ordering.allCases {
+                let harness = VoiceCoordinatorHarness()
+                let host = await beginRemoteRequest(harness)
+                harness.remote.resolveStart(.success(()))
+                await eventually {
+                    harness.remote.startCompletionCount == 1
+                }
+                harness.coordinator.end(reason: .user)
+                await eventually {
+                    harness.remote.stopRequests == ["thread-1"]
+                        && harness.sleeper.activeDurations.contains(.seconds(2))
+                }
+
+                let consumeClose = {
+                    harness.coordinator.consume(
+                        .closed(threadID: "thread-1", reason: .error),
+                        selectedThreadID: "thread-1"
+                    )
+                }
+                switch ordering {
+                case .failureThenClose:
+                    consumeFailure(harness.coordinator)
+                    consumeClose()
+                case .closeThenFailure:
+                    consumeClose()
+                    consumeFailure(harness.coordinator)
+                }
+
+                host.resolveLocalStop(.success(()))
+                harness.remote.resolveStop(.success(()))
+                harness.coordinator.consume(
+                    .closed(threadID: "thread-1", reason: .requested),
+                    selectedThreadID: "thread-1"
+                )
+                await eventually {
+                    guard case let .failed(failure) =
+                        harness.coordinator.state
+                    else {
+                        return false
+                    }
+                    return failure.message
+                        == "Codex closed Live Voice because of an error."
+                        && failure.retryGate == .reconnectRequired
+                }
+                guard case let .failed(failure) =
+                    harness.coordinator.state
+                else {
+                    XCTFail(
+                        "Expected \(failureName), \(ordering) to finish failed"
+                    )
+                    continue
+                }
+                XCTAssertEqual(
+                    failure.retryGate,
+                    .reconnectRequired,
+                    "\(failureName), \(ordering)"
+                )
+            }
+        }
+    }
+
+    func testReconnectRequiredLateFailureCannotBeDowngradedWhenAbnormalCloseDeadlineSettles() async {
+        enum Ordering: CaseIterable {
+            case failureThenClose
+            case closeThenFailure
+        }
+
+        let failures: [(String, (LiveVoiceCoordinator) -> Void)] = [
+            (
+                "protocol",
+                { coordinator in
+                    coordinator.consumeProtocolError(
+                        threadID: "thread-1",
+                        message: "late protocol failure"
+                    )
+                }
+            ),
+            (
+                "incompatible configuration",
+                { coordinator in
+                    coordinator.consume(
+                        .error(
+                            threadID: "thread-1",
+                            message: BoundedRealtimeText(
+                                value: "configured mode is nonconversational",
+                                wasTruncated: false
+                            )
+                        ),
+                        selectedThreadID: "thread-1"
+                    )
+                }
+            ),
+        ]
+
+        for (failureName, consumeFailure) in failures {
+            for ordering in Ordering.allCases {
+                let harness = VoiceCoordinatorHarness()
+                let host = await beginRemoteRequest(harness)
+                harness.remote.resolveStart(.success(()))
+                await eventually {
+                    harness.remote.startCompletionCount == 1
+                }
+                harness.coordinator.end(reason: .user)
+                await eventually {
+                    harness.remote.stopRequests == ["thread-1"]
+                        && harness.sleeper.activeDurations.contains(.seconds(2))
+                }
+
+                let consumeClose = {
+                    harness.coordinator.consume(
+                        .closed(threadID: "thread-1", reason: .error),
+                        selectedThreadID: "thread-1"
+                    )
+                }
+                switch ordering {
+                case .failureThenClose:
+                    consumeFailure(harness.coordinator)
+                    consumeClose()
+                case .closeThenFailure:
+                    consumeClose()
+                    consumeFailure(harness.coordinator)
+                }
+
+                host.resolveLocalStop(.success(()))
+                harness.remote.resolveStop(.success(()))
+                harness.sleeper.fireFirst(duration: .seconds(2))
+                await eventually {
+                    guard case let .failed(failure) =
+                        harness.coordinator.state
+                    else {
+                        return false
+                    }
+                    return failure.message
+                        == "Codex closed Live Voice because of an error."
+                        && failure.retryGate == .reconnectRequired
+                }
+                guard case let .failed(failure) =
+                    harness.coordinator.state
+                else {
+                    XCTFail(
+                        "Expected \(failureName), \(ordering) to finish failed"
+                    )
+                    continue
+                }
+                XCTAssertEqual(
+                    failure.retryGate,
+                    .reconnectRequired,
+                    "\(failureName), \(ordering)"
+                )
+            }
+        }
+    }
+
+    func testLocalStopFailureKeepsReconnectRequirementFromLateRemoteFailure() async {
+        let failures: [(String, (LiveVoiceCoordinator) -> Void)] = [
+            (
+                "protocol",
+                { coordinator in
+                    coordinator.consumeProtocolError(
+                        threadID: "thread-1",
+                        message: "late protocol failure"
+                    )
+                }
+            ),
+            (
+                "incompatible configuration",
+                { coordinator in
+                    coordinator.consume(
+                        .error(
+                            threadID: "thread-1",
+                            message: BoundedRealtimeText(
+                                value: "configured voice is incompatible",
+                                wasTruncated: false
+                            )
+                        ),
+                        selectedThreadID: "thread-1"
+                    )
+                }
+            ),
+        ]
+
+        for (failureName, consumeFailure) in failures {
+            let harness = VoiceCoordinatorHarness()
+            let host = await beginRemoteRequest(harness)
+            harness.remote.resolveStart(.success(()))
+            await eventually {
+                harness.remote.startCompletionCount == 1
+            }
+            harness.coordinator.end(reason: .user)
+            await eventually {
+                harness.remote.stopRequests == ["thread-1"]
+                    && harness.sleeper.activeDurations.contains(.seconds(2))
+            }
+
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: .error),
+                selectedThreadID: "thread-1"
+            )
+            consumeFailure(harness.coordinator)
+            host.resolveLocalStop(.failure(.captureDidNotRelease))
+            harness.remote.resolveStop(.success(()))
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: .requested),
+                selectedThreadID: "thread-1"
+            )
+
+            await eventually {
+                guard case let .failed(failure) =
+                    harness.coordinator.state
+                else {
+                    return false
+                }
+                return failure.message.contains("did not release")
+                    && failure.retryGate == .reconnectRequired
+            }
+            guard case let .failed(failure) =
+                harness.coordinator.state
+            else {
+                XCTFail("Expected \(failureName) to finish failed")
+                continue
+            }
+            XCTAssertEqual(
+                failure.retryGate,
+                .reconnectRequired,
+                failureName
+            )
         }
     }
 

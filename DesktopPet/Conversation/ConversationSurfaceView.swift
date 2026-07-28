@@ -220,9 +220,11 @@ struct ConversationSurfaceView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: ConversationLiveVoiceCaptionLayout.maximumViewportHeight)
-            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(voiceContent.controls, id: \.label) { control in
-                    voiceControlButton(control)
+            if model.state != .passive {
+                HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                    ForEach(voiceContent.controls, id: \.label) { control in
+                        voiceControlButton(control)
+                    }
                 }
             }
         }
@@ -245,9 +247,11 @@ struct ConversationSurfaceView: View {
                 }
                 .frame(maxHeight: ConversationLiveVoiceFailureLayout.maximumViewportHeight)
             }
-            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(voiceContent.controls, id: \.label) { control in
-                    voiceControlButton(control)
+            if model.state != .passive {
+                HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                    ForEach(voiceContent.controls, id: \.label) { control in
+                        voiceControlButton(control)
+                    }
                 }
             }
         }

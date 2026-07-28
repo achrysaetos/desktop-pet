@@ -41,6 +41,85 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
 
+    func testPassiveRetainedReplyHidesVoiceControlsWhileStatusMenuKeepsSessionAuthority() async throws {
+        enum CollapseMode: CaseIterable {
+            case explicit
+            case focusLoss
+        }
+
+        for mode in CollapseMode.allCases {
+            let fixture = try await makeListeningVoiceWithRetainedReplyFixture()
+            let contentView = try XCTUnwrap(
+                fixture.panel.contentViewController?.view
+            )
+            contentView.layoutSubtreeIfNeeded()
+            let activeHeight = contentView.fittingSize.height
+            let activeContent = ConversationLiveVoiceSurfaceProjection.content(
+                for: ConversationLiveVoiceInputs(
+                    presentation: fixture.voice.presentation,
+                    connectionIsReady: fixture.session.connectionState == .connected,
+                    hasTask: fixture.session.threadInfo != nil,
+                    isSwitchingThread: fixture.session.isSwitchingThread,
+                    isSubmittingInput: fixture.session.isSubmittingInput,
+                    isTurnActive: fixture.session.isTurnActive
+                )
+            )
+            XCTAssertEqual(activeContent.controls.map(\.action), [.mute, .end])
+
+            switch mode {
+            case .explicit:
+                fixture.controller.collapse()
+            case .focusLoss:
+                NotificationCenter.default.post(
+                    name: NSWindow.didResignKeyNotification,
+                    object: fixture.panel
+                )
+            }
+
+            fixture.panel.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(
+                fixture.controller.surfaceSnapshot.state,
+                .passive,
+                "\(mode)"
+            )
+            XCTAssertTrue(fixture.panel.ignoresMouseEvents, "\(mode)")
+            XCTAssertEqual(
+                CharacterStatusMenuPolicy.commands(for: fixture.voice.state),
+                [.openPanel, .muteVoice, .endVoice, .quit],
+                "\(mode)"
+            )
+
+            await eventuallyConversationPanel {
+                contentView.layoutSubtreeIfNeeded()
+                return contentView.fittingSize.height < activeHeight
+            }
+
+            XCTAssertTrue(
+                CharacterStatusMenuActionDispatcher.perform(
+                    .muteVoice,
+                    session: fixture.session
+                ),
+                "\(mode)"
+            )
+            await eventuallyConversationPanel {
+                fixture.voice.state == .listening(muted: true)
+            }
+            XCTAssertTrue(
+                CharacterStatusMenuActionDispatcher.perform(
+                    .endVoice,
+                    session: fixture.session
+                ),
+                "\(mode)"
+            )
+            XCTAssertEqual(fixture.voice.state, .stopping, "\(mode)")
+            fixture.voice.connectionDidReset(availability: .available)
+            await eventuallyConversationPanel {
+                fixture.voice.state == .idle
+            }
+            fixture.controller.dispose()
+        }
+    }
+
     private func makeLiveVoiceFixture() async throws -> (
         voice: LiveVoiceCoordinator,
         controller: ConversationPanelController,
@@ -71,6 +150,78 @@ final class ConversationPanelTests: XCTestCase {
         )
         return (voice, controller, panel)
     }
+
+    private func makeListeningVoiceWithRetainedReplyFixture() async throws -> (
+        session: PetSession,
+        voice: LiveVoiceCoordinator,
+        controller: ConversationPanelController,
+        panel: ConversationPanel
+    ) {
+        let mount = ConversationPanelVoiceMount()
+        let voice = LiveVoiceCoordinator(hostFactory: { generation, _, _ in
+            ConversationPanelVoiceHost(generation: generation)
+        })
+        voice.installMediaMount(mount)
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            liveVoiceAvailability: .available
+        )
+        let session = makeConversationPanelSession(
+            service: service,
+            liveVoice: voice
+        )
+        await session.connect()
+        session.composerText = "Keep this reply visible"
+        let didSend = await session.send()
+        XCTAssertTrue(didSend)
+        await service.emit(
+            .agentDelta(
+                threadId: "task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "A retained short reply."
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        let existingPanels = Set(
+            NSApp.windows.compactMap {
+                ($0 as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        controller.activateFromCharacter()
+        XCTAssertTrue(session.startVoice())
+        voice.consume(
+            .started(threadID: "task", sessionID: nil, version: .v3),
+            selectedThreadID: "task"
+        )
+        voice.consume(
+            .sdp(threadID: "task", value: "answer"),
+            selectedThreadID: "task"
+        )
+        voice.consumeMediaEvent(
+            .peerState(generation: 1, state: .connected)
+        )
+        await eventuallyConversationPanel {
+            voice.state == .listening(muted: false)
+        }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        return (session, voice, controller, panel)
+    }
+
     func testConversationUsesSharedFloatingSurfaceMetrics() {
         XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
@@ -916,6 +1067,18 @@ private func firstDescendant<View: NSView>(
         if let match = firstDescendant(of: type, in: subview) { return match }
     }
     return nil
+}
+
+@MainActor
+private func eventuallyConversationPanel(
+    attempts: Int = 100,
+    _ condition: () -> Bool
+) async {
+    for _ in 0..<attempts {
+        if condition() { return }
+        await Task.yield()
+    }
+    XCTFail("Conversation panel condition did not become true")
 }
 
 @MainActor

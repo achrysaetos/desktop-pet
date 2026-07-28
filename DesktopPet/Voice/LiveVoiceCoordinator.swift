@@ -60,6 +60,28 @@ final class LiveVoiceCoordinator: ObservableObject {
         var observedAbnormalClose: VoiceFailure?
         var nonCloseFailure: VoiceFailure?
         var terminalFailure: VoiceFailure?
+        var requiredRetryGate: VoiceRetryGate
+
+        mutating func retainObservedAbnormalClose(_ failure: VoiceFailure) {
+            observedAbnormalClose = failure
+            retainRetryRequirement(from: failure)
+        }
+
+        mutating func retainNonCloseFailure(_ failure: VoiceFailure) {
+            nonCloseFailure = failure
+            retainRetryRequirement(from: failure)
+        }
+
+        mutating func retainTerminalFailure(_ failure: VoiceFailure) {
+            terminalFailure = failure
+            retainRetryRequirement(from: failure)
+        }
+
+        mutating func retainRetryRequirement(from failure: VoiceFailure) {
+            if failure.retryGate == .reconnectRequired {
+                requiredRetryGate = .reconnectRequired
+            }
+        }
     }
 
     private struct TaskOwner: Equatable {
@@ -488,7 +510,8 @@ final class LiveVoiceCoordinator: ObservableObject {
             requestedCloseSeen: false,
             observedAbnormalClose: nil,
             nonCloseFailure: nil,
-            terminalFailure: nil
+            terminalFailure: nil,
+            requiredRetryGate: .allowed
         )
 
         let owner = makeTaskOwner(generation: acceptedGeneration)
@@ -956,12 +979,14 @@ final class LiveVoiceCoordinator: ObservableObject {
         switch result {
         case let .failure(error):
             if remoteTeardown?.generation == generation, state == .stopping {
-                remoteTeardown?.terminalFailure = sanitizedFailure(
-                    message: displayMessage(
-                        for: error,
-                        fallback: "Codex could not start Live Voice."
-                    ),
-                    retryGate: .allowed
+                remoteTeardown?.retainTerminalFailure(
+                    sanitizedFailure(
+                        message: displayMessage(
+                            for: error,
+                            fallback: "Codex could not start Live Voice."
+                        ),
+                        retryGate: .allowed
+                    )
                 )
             }
             guard ownsStartup(
@@ -1029,12 +1054,14 @@ final class LiveVoiceCoordinator: ObservableObject {
         switch result {
         case let .failure(error):
             if retainedRemoteIsMutable(generation: generation) {
-                remoteTeardown?.nonCloseFailure = sanitizedFailure(
-                    message: displayMessage(
-                        for: error,
-                        fallback: "Codex could not start Live Voice."
-                    ),
-                    retryGate: .allowed
+                remoteTeardown?.retainNonCloseFailure(
+                    sanitizedFailure(
+                        message: displayMessage(
+                            for: error,
+                            fallback: "Codex could not start Live Voice."
+                        ),
+                        retryGate: .allowed
+                    )
                 )
             }
             guard ownsStartup(
@@ -1199,7 +1226,8 @@ final class LiveVoiceCoordinator: ObservableObject {
             else { return }
             self.failActiveStartup(
                 message: "Live Voice negotiation timed out.",
-                retryGate: .allowed
+                retryGate: .allowed,
+                originalNegotiationDeadlineExpired: true
             )
         }
     }
@@ -1215,7 +1243,8 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     private func failActiveStartup(
         message: String,
-        retryGate: VoiceRetryGate
+        retryGate: VoiceRetryGate,
+        originalNegotiationDeadlineExpired: Bool = false
     ) {
         let failure = sanitizedFailure(
             message: message,
@@ -1223,19 +1252,25 @@ final class LiveVoiceCoordinator: ObservableObject {
         )
         beginAuthoritativeTeardown(
             reason: .failure(failure),
-            resetAvailability: nil
+            resetAvailability: nil,
+            originalNegotiationDeadlineExpired:
+                originalNegotiationDeadlineExpired
         )
     }
 
     private func beginAuthoritativeTeardown(
         reason: LiveVoiceEndReason,
-        resetAvailability requestedResetAvailability: LiveVoiceAvailability?
+        resetAvailability requestedResetAvailability: LiveVoiceAvailability?,
+        originalNegotiationDeadlineExpired: Bool = false
     ) {
         if let requestedResetAvailability {
             resetAvailability = requestedResetAvailability
         }
-        if case let .failure(failure) = reason, explicitEndFailure == nil {
-            explicitEndFailure = failure
+        if case let .failure(failure) = reason {
+            if explicitEndFailure == nil {
+                explicitEndFailure = failure
+            }
+            remoteTeardown?.retainRetryRequirement(from: failure)
         }
 
         guard state != .stopping else { return }
@@ -1247,8 +1282,15 @@ final class LiveVoiceCoordinator: ObservableObject {
             ?? remoteTeardown?.generation
             ?? host?.generation
             ?? generation
+        let expiredUnacceptedRemoteStart =
+            originalNegotiationDeadlineExpired
+                && remoteTeardown?.generation == teardownGeneration
+                && remoteTeardown?.startMayHaveBeenSent == true
+                && remoteTeardown?.requestAccepted == false
+                && remoteTeardown?.startedValidated == false
         let retainsCaptureDeadline =
-            remoteTeardown?.generation == teardownGeneration
+            !expiredUnacceptedRemoteStart
+                && remoteTeardown?.generation == teardownGeneration
                 && remoteTeardown?.startMayHaveBeenSent == true
                 && remoteTeardown?.requestAccepted == false
                 && remoteTeardown?.startedValidated == false
@@ -1313,7 +1355,9 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         if requestedResetAvailability == nil {
             enqueueRemoteStopIfNeeded()
-            if
+            if expiredUnacceptedRemoteStart {
+                reduceRemoteDeadline(generation: teardownGeneration)
+            } else if
                 remoteTeardown?.requestAccepted == true
                     || remoteTeardown?.startedValidated == true
             {
@@ -1346,15 +1390,12 @@ final class LiveVoiceCoordinator: ObservableObject {
         localBarrier?.settle()
 
         if case let .failure(error) = result {
-            let retryGate = explicitEndFailure?.retryGate
-                ?? remoteTeardown?.observedAbnormalClose?.retryGate
-                ?? .allowed
             localTeardownFailure = sanitizedFailure(
                 message: displayMessage(
                     for: error,
                     fallback: "Microphone capture did not release."
                 ),
-                retryGate: retryGate
+                retryGate: .allowed
             )
             stoppedHostTeardown.dispose()
             host = nil
@@ -1395,7 +1436,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 self.remoteTeardown?.requestedCloseSeen == false,
                 self.remoteTeardown?.observedAbnormalClose == nil
             {
-                self.remoteTeardown?.terminalFailure =
+                self.remoteTeardown?.retainTerminalFailure(
                     self.sanitizedFailure(
                         message: self.displayMessage(
                             for: error,
@@ -1403,6 +1444,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                         ),
                         retryGate: .allowed
                     )
+                )
             }
         }
     }
@@ -1416,7 +1458,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             retryGate: retryGate
         )
         guard remoteBarrier?.settled != true else { return }
-        remoteTeardown?.nonCloseFailure = failure
+        remoteTeardown?.retainNonCloseFailure(failure)
         if state != .stopping {
             beginAuthoritativeTeardown(
                 reason: .failure(failure),
@@ -1452,7 +1494,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 message: "Live Voice closed unexpectedly.",
                 retryGate: .allowed
             )
-            teardown.observedAbnormalClose = failure
+            teardown.retainObservedAbnormalClose(failure)
             remoteTeardown = teardown
             if state != .stopping {
                 beginAuthoritativeTeardown(
@@ -1469,7 +1511,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 message: "The Live Voice transport closed unexpectedly.",
                 retryGate: .allowed
             )
-            teardown.observedAbnormalClose = failure
+            teardown.retainObservedAbnormalClose(failure)
             remoteTeardown = teardown
             if state != .stopping {
                 beginAuthoritativeTeardown(
@@ -1483,7 +1525,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                 message: closeFailureMessage(reason),
                 retryGate: .allowed
             )
-            teardown.observedAbnormalClose = failure
+            teardown.retainObservedAbnormalClose(failure)
             remoteTeardown = teardown
             if state != .stopping {
                 beginAuthoritativeTeardown(
@@ -1551,15 +1593,19 @@ final class LiveVoiceCoordinator: ObservableObject {
                 ?? remoteTeardown?.nonCloseFailure
                 ?? remoteTeardown?.terminalFailure
         {
-            remoteTeardown?.terminalFailure = VoiceFailure(
-                message: existing.message,
-                retryGate: .reconnectRequired
+            remoteTeardown?.retainTerminalFailure(
+                VoiceFailure(
+                    message: existing.message,
+                    retryGate: .reconnectRequired
+                )
             )
             explicitEndFailure = nil
         } else {
-            remoteTeardown?.terminalFailure = sanitizedFailure(
-                message: "Live Voice remote state is unknown; reconnect before retrying.",
-                retryGate: .reconnectRequired
+            remoteTeardown?.retainTerminalFailure(
+                sanitizedFailure(
+                    message: "Live Voice remote state is unknown; reconnect before retrying.",
+                    retryGate: .reconnectRequired
+                )
             )
         }
         settleRemoteBarrier(generation: deadlineGeneration)
@@ -1648,13 +1694,27 @@ final class LiveVoiceCoordinator: ObservableObject {
             ?? remote?.observedAbnormalClose
             ?? remote?.terminalFailure
             ?? remote?.nonCloseFailure
+        let terminalRetryGate: VoiceRetryGate =
+            explicitEndFailure?.retryGate == .reconnectRequired
+                || localTeardownFailure?.retryGate == .reconnectRequired
+                || remote?.requiredRetryGate == .reconnectRequired
+                || remoteFailure?.retryGate == .reconnectRequired
+            ? .reconnectRequired
+            : .allowed
         remoteTeardown = nil
         remoteStopTask = nil
         cancelNegotiationDeadlineTask()
         cancelRemoteDeadlineTask()
 
         if let localTeardownFailure {
-            publish(state: .failed(localTeardownFailure))
+            publish(
+                state: .failed(
+                    VoiceFailure(
+                        message: localTeardownFailure.message,
+                        retryGate: terminalRetryGate
+                    )
+                )
+            )
         } else if let resetAvailability {
             switch resetAvailability {
             case .available:
@@ -1663,7 +1723,14 @@ final class LiveVoiceCoordinator: ObservableObject {
                 publish(state: .unavailable(reason))
             }
         } else if let remoteFailure {
-            publish(state: .failed(remoteFailure))
+            publish(
+                state: .failed(
+                    VoiceFailure(
+                        message: remoteFailure.message,
+                        retryGate: terminalRetryGate
+                    )
+                )
+            )
         } else {
             publish(state: .idle)
         }
