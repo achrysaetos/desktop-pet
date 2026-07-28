@@ -40,6 +40,7 @@ actor CodexAppServer {
 
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private var eventHandlerEpoch: UInt64?
+    private var inFlightEventDelivery: InFlightEventDelivery?
     private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
     private var connectionPhase: ConnectionPhase = .idle
@@ -305,6 +306,7 @@ actor CodexAppServer {
     }
 
     func disconnect() async {
+        if case .shuttingDown = connectionPhase { return }
         await shutDown(message: "Disconnected", publish: false)
     }
 
@@ -725,6 +727,12 @@ actor CodexAppServer {
         await state.inFlightReceipt?.completion?.resolve(.failure(error))
         await transport.stop()
         await state.worker?.value
+        if
+            let delivery = inFlightEventDelivery,
+            delivery.connectionEpoch == state.connectionEpoch
+        {
+            await delivery.completion.wait()
+        }
         if publish {
             await self.publish(
                 .disconnected(message),
@@ -750,7 +758,17 @@ actor CodexAppServer {
             isCallbackEpochActive(connectionEpoch),
             let eventHandler
         else { return }
+
+        let completion = EventDeliveryCompletion()
+        inFlightEventDelivery = InFlightEventDelivery(
+            connectionEpoch: connectionEpoch,
+            completion: completion
+        )
         await eventHandler(event)
+        if inFlightEventDelivery?.completion === completion {
+            inFlightEventDelivery = nil
+        }
+        await completion.complete()
     }
 
     private func requireConnection() throws -> UInt64 {
@@ -1007,6 +1025,31 @@ private struct WriterShutdownState: Sendable {
     let queuedReceipts: [QueuedWrite]
     let inFlightReceipt: QueuedWrite?
     let requests: [PendingRequest]
+}
+
+private struct InFlightEventDelivery: Sendable {
+    let connectionEpoch: UInt64
+    let completion: EventDeliveryCompletion
+}
+
+private actor EventDeliveryCompletion {
+    private var isComplete = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isComplete else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func complete() {
+        guard !isComplete else { return }
+        isComplete = true
+        let waiters = waiters
+        self.waiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
 }
 
 private enum RequestCompletion {

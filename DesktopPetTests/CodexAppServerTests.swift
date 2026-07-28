@@ -1054,6 +1054,106 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
+    func testDisconnectedWaitsForInFlightApplicationReduction() async throws {
+        let stopGate = AsyncStopGate()
+        let transport = TestRPCTransport(stopGate: stopGate)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let reductionGate = AsyncEventGate()
+        let trace = ApplicationDeliveryTrace()
+        let disconnectedEntered = expectation(
+            description: "disconnected entered while reduction was blocked"
+        )
+        disconnectedEntered.isInverted = true
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                switch event {
+                case .agentDelta:
+                    await trace.record("delta-entered")
+                    await reductionGate.wait()
+                    await trace.record("delta-completed")
+                case .disconnected:
+                    await trace.record("disconnected")
+                    disconnectedEntered.fulfill()
+                default:
+                    break
+                }
+            }
+        )
+
+        let delivery = Task {
+            await transport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("item"),
+                        "delta": .string("first"),
+                    ])
+                )
+            )
+        }
+        await reductionGate.waitUntilEntered()
+
+        let termination = Task {
+            await transport.terminate(exitCode: 7, stderr: "closed")
+        }
+        await stopGate.waitUntilEntered()
+        await stopGate.open()
+        await fulfillment(of: [disconnectedEntered], timeout: 0.1)
+
+        await reductionGate.open()
+        await delivery.value
+        await termination.value
+
+        let entries = await trace.entries
+        let disconnectedCount = await trace.disconnectedCount
+        XCTAssertEqual(entries, [
+            "delta-entered",
+            "delta-completed",
+            "disconnected",
+        ])
+        XCTAssertEqual(disconnectedCount, 1)
+    }
+
+    func testReentrantDisconnectReturnsInsideTerminalHandler() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let terminalGate = AsyncEventGate()
+        let reentrantDisconnectReturned = expectation(
+            description: "reentrant disconnect returned"
+        )
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                guard case .disconnected = event else { return }
+                Task {
+                    await server.disconnect()
+                    reentrantDisconnectReturned.fulfill()
+                }
+                await terminalGate.wait()
+            }
+        )
+
+        let termination = Task {
+            await transport.terminate(exitCode: 7, stderr: "closed")
+        }
+        await terminalGate.waitUntilEntered()
+        await fulfillment(of: [reentrantDisconnectReturned], timeout: 0.2)
+
+        await terminalGate.open()
+        await termination.value
+    }
+
     func testExplicitResumeLeavesUnavailableFallbackToTheCaller() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
@@ -2387,6 +2487,18 @@ private actor CompletionState {
 
     func markComplete() {
         isComplete = true
+    }
+}
+
+private actor ApplicationDeliveryTrace {
+    private(set) var entries: [String] = []
+    private(set) var disconnectedCount = 0
+
+    func record(_ entry: String) {
+        entries.append(entry)
+        if entry == "disconnected" {
+            disconnectedCount += 1
+        }
     }
 }
 
