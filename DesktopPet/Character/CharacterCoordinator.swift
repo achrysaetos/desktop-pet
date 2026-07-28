@@ -103,6 +103,7 @@ final class CharacterCoordinator: NSObject {
     private var webViewHost: CharacterWebViewHost?
     private var hostRecreationFailed = false
     private var characterPanel: CharacterPanel!
+    private var interactionPanel: CharacterInteractionPanel!
     private var conversationController: (any CharacterConversationControlling)?
     private var stateAdapter: CharacterStateAdapter!
     private var statusItem: NSStatusItem?
@@ -171,10 +172,15 @@ final class CharacterCoordinator: NSObject {
         stateAdapter = nil
         conversationController?.dispose()
         conversationController = nil
+        interactionPanel?.interactionOverlay.delegate = nil
+        if let interactionPanel {
+            characterPanel?.removeChildWindow(interactionPanel)
+            interactionPanel.close()
+        }
+        interactionPanel = nil
         webViewHost?.dispose()
         webViewHost = nil
-        characterPanel?.interactionOverlay.delegate = nil
-        characterPanel?.orderOut(nil)
+        characterPanel?.close()
         characterPanel = nil
         statusItem?.menu = nil
         if let statusItem {
@@ -196,8 +202,12 @@ final class CharacterCoordinator: NSObject {
         }
 
         characterPanel = CharacterPanel(frame: frame, rendererView: nativeFallbackView)
-        characterPanel.interactionOverlay.delegate = self
-        characterPanel.ignoresMouseEvents = preferences.clickThrough
+        interactionPanel = CharacterInteractionPanel(
+            rendererFrame: frame,
+            clickThrough: preferences.clickThrough
+        )
+        interactionPanel.interactionOverlay.delegate = self
+        characterPanel.addChildWindow(interactionPanel, ordered: .above)
         conversationController = ConversationPanelController(session: session)
         positionConversationPanel()
         positionAttentionPanel()
@@ -534,6 +544,7 @@ final class CharacterCoordinator: NSObject {
     private func repositionCharacter() {
         guard !disposed else { return }
         characterPanel.setFrame(resolvedCharacterFrame(), display: true)
+        interactionPanel.align(to: characterPanel.frame)
         saveCharacterPosition()
         positionConversationPanel()
         positionAttentionPanel()
@@ -617,7 +628,7 @@ final class CharacterCoordinator: NSObject {
     private func setClickThrough(_ enabled: Bool) {
         guard preferences.clickThrough != enabled else { return }
         preferences.clickThrough = enabled
-        characterPanel.ignoresMouseEvents = preferences.clickThrough
+        interactionPanel.setClickThrough(enabled)
         persistPreferences()
     }
 
