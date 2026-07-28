@@ -29,6 +29,84 @@ enum VoiceUnavailableReason: Equatable, Sendable {
     }
 }
 
+enum VoiceRetryGate: Equatable, Sendable {
+    case allowed
+    case reconnectRequired
+}
+
+struct VoiceFailure: Equatable, Sendable {
+    let message: String
+    let retryGate: VoiceRetryGate
+}
+
+struct LiveVoiceCaption: Equatable, Sendable {
+    let role: RealtimeTranscriptRole
+    let text: String
+    let isFinal: Bool
+    let wasTruncated: Bool
+    let revision: UInt64
+}
+
+struct LiveVoicePresentation: Equatable, Sendable {
+    let state: LiveVoiceState
+    let userCaption: LiveVoiceCaption?
+    let assistantCaption: LiveVoiceCaption?
+
+    var blocksTyping: Bool {
+        switch state {
+        case .requestingPermission, .connecting, .listening, .speaking, .stopping:
+            true
+        case .unavailable, .idle, .failed:
+            false
+        }
+    }
+
+    var assistantIsSpeaking: Bool {
+        if case .speaking = state { return true }
+        return false
+    }
+
+    var canRetry: Bool {
+        guard case let .failed(failure) = state else { return false }
+        return failure.retryGate == .allowed
+    }
+}
+
+enum LiveVoiceState: Equatable, Sendable {
+    case unavailable(VoiceUnavailableReason)
+    case idle
+    case requestingPermission
+    case connecting
+    case listening(muted: Bool)
+    case speaking(muted: Bool)
+    case stopping
+    case failed(VoiceFailure)
+}
+
+struct LiveVoiceStartContext: Equatable, Sendable {
+    let connectionIsReady: Bool
+    let availability: LiveVoiceAvailability
+    let threadID: String?
+    let isSwitchingThread: Bool
+    let isSubmittingInput: Bool
+    let isTurnActive: Bool
+}
+
+protocol LiveVoiceRemoteServing: Sendable {
+    func startRealtime(threadID: String, offerSDP: String) async throws
+    func stopRealtime(threadID: String) async throws
+}
+
+protocol LiveVoiceSleeping: Sendable {
+    func sleep(for duration: Duration) async throws
+}
+
+struct ContinuousLiveVoiceSleeper: LiveVoiceSleeping {
+    func sleep(for duration: Duration) async throws {
+        try await Task.sleep(for: duration)
+    }
+}
+
 enum RealtimeRequestError: Error, Equatable, LocalizedError, Sendable {
     case unavailable
     case offerSDPTooLarge(maximumBytes: Int)
