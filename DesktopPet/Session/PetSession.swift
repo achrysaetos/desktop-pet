@@ -800,8 +800,7 @@ final class PetSession: ObservableObject {
                 !respondingRequestIDs.contains(request.id)
             else { return }
             if isCollapsed { setCollapsed(false) }
-            pendingRequests.removeAll { $0.id == request.id }
-            pendingRequests.append(request)
+            upsertPendingRequest(request)
             scheduleAutoResolutionIfNeeded(for: request)
 
         case let .requestResolved(threadID, id):
@@ -1006,14 +1005,24 @@ final class PetSession: ObservableObject {
         return decisions.filter { $0 == .decline || $0 == .cancel }
     }
 
+    private func upsertPendingRequest(_ request: PendingServerRequest) {
+        var updated = pendingRequests
+        if let index = updated.firstIndex(where: { $0.id == request.id }) {
+            updated[index] = request
+        } else {
+            updated.append(request)
+        }
+        pendingRequests = updated
+    }
+
     private func scheduleAutoResolutionIfNeeded(for request: PendingServerRequest) {
+        autoResolutionTasks.removeValue(forKey: request.id)?.cancel()
         guard
             request.kind == .userInput,
             let milliseconds = request.autoResolutionMilliseconds,
             milliseconds > 0
         else { return }
 
-        autoResolutionTasks[request.id]?.cancel()
         autoResolutionTasks[request.id] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(milliseconds))
             guard

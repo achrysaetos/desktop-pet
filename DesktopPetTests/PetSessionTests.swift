@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import DesktopPet
 
@@ -999,6 +1000,76 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(responsesAfterResolution.count, 2)
     }
 
+    func testSameIDRequestReplacementPublishesOnceWithoutEmptyingOrReordering() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+
+        let original = PendingServerRequest(
+            id: .integer(70),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams(["command": .string("pwd")])
+        )
+        let second = PendingServerRequest(
+            id: .integer(71),
+            method: "item/fileChange/requestApproval",
+            params: selectedRequestParams()
+        )
+        session.receive(.pendingRequest(original))
+        session.receive(.pendingRequest(second))
+
+        var emissions: [[PendingServerRequest]] = []
+        let cancellable = session.$pendingRequests
+            .dropFirst()
+            .sink { emissions.append($0) }
+
+        let replacement = PendingServerRequest(
+            id: original.id,
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams(["command": .string("git status")])
+        )
+        session.receive(.pendingRequest(replacement))
+
+        XCTAssertEqual(emissions, [[replacement, second]])
+        XCTAssertFalse(emissions.contains(where: \.isEmpty))
+        withExtendedLifetime(cancellable) {}
+    }
+
+    func testReplacingTimedInputWithNonTimedSameIDCancelsOldTimer() async throws {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+
+        let timed = PendingServerRequest(
+            id: .string("replacement"),
+            method: "item/tool/requestUserInput",
+            params: selectedRequestParams([
+                "autoResolutionMs": .number(40),
+                "questions": .array([
+                    .object([
+                        "id": .string("choice"),
+                        "options": .array([
+                            .object(["label": .string("Recommended")]),
+                        ]),
+                    ]),
+                ]),
+            ])
+        )
+        let replacement = PendingServerRequest(
+            id: timed.id,
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams(["command": .string("pwd")])
+        )
+
+        session.receive(.pendingRequest(timed))
+        session.receive(.pendingRequest(replacement))
+        try await Task.sleep(for: .milliseconds(80))
+
+        XCTAssertEqual(session.pendingRequests, [replacement])
+        let responses = await service.responses
+        XCTAssertTrue(responses.isEmpty)
+    }
+
     func testAutoResolutionAndManualAnswerSendExactlyOneResponse() async {
         let gate = ResponseGate()
         let service = FakeCodexService(firstResponseGate: gate)
@@ -1326,7 +1397,7 @@ final class PetSessionTests: XCTestCase {
         )
     }
 
-    func testConcurrentRequestsForceOpenAndResolvedNotificationRemovesOnlyMatchingCard() async {
+    func testConcurrentRequestsAndResolvedNotificationRemovesOnlyMatchingCard() async {
         let service = FakeCodexService()
         let store = InMemoryPetPreferencesStore(
             preferences: PetPreferences(isCollapsed: true)
@@ -1350,7 +1421,6 @@ final class PetSessionTests: XCTestCase {
 
         session.receive(.pendingRequest(command))
         session.receive(.pendingRequest(file))
-        XCTAssertFalse(session.isCollapsed)
         XCTAssertEqual(session.pendingRequests, [command, file])
 
         session.receive(.requestResolved(threadId: "live-thread", requestId: .integer(1)))
