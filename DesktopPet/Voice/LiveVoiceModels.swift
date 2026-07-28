@@ -81,6 +81,16 @@ enum LiveVoiceState: Equatable, Sendable {
     case speaking(muted: Bool)
     case stopping
     case failed(VoiceFailure)
+
+    var isTranscriptActive: Bool {
+        switch self {
+        case .listening, .speaking:
+            true
+        case .unavailable, .idle, .requestingPermission, .connecting,
+            .stopping, .failed:
+            false
+        }
+    }
 }
 
 struct LiveVoiceStartContext: Equatable, Sendable {

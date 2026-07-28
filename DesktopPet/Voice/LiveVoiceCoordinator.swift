@@ -66,6 +66,89 @@ final class LiveVoiceCoordinator: ObservableObject {
         let sequence: UInt64
     }
 
+    private struct CaptionAccumulator {
+        var text = ""
+        var wasTruncated = false
+        var revision: UInt64 = 0
+        var isFinal = false
+
+        mutating func append(_ fragment: BoundedRealtimeText) {
+            if isFinal {
+                text = ""
+                wasTruncated = false
+                isFinal = false
+            }
+            guard !wasTruncated else { return }
+
+            let boundedFragment = Self.bounded(fragment)
+            let combined = text + boundedFragment.value
+            let boundedCombined = RealtimeLimits.sanitizedDisplayText(
+                combined,
+                byteLimit: RealtimeLimits.captionBytes,
+                truncationMarker: "…"
+            )
+            text = boundedCombined.value
+            wasTruncated = boundedFragment.wasTruncated
+                || boundedCombined.wasTruncated
+            if wasTruncated, !text.hasSuffix("…") {
+                text = Self.addTruncationMarker(to: text)
+            }
+            revision &+= 1
+        }
+
+        mutating func replace(with final: BoundedRealtimeText) {
+            let boundedFinal = Self.bounded(final)
+            text = boundedFinal.value
+            wasTruncated = boundedFinal.wasTruncated
+            if wasTruncated, !text.hasSuffix("…") {
+                text = Self.addTruncationMarker(to: text)
+            }
+            isFinal = true
+            revision &+= 1
+        }
+
+        mutating func clear() {
+            guard !text.isEmpty || wasTruncated || isFinal else { return }
+            text = ""
+            wasTruncated = false
+            isFinal = false
+            revision &+= 1
+        }
+
+        func caption(role: RealtimeTranscriptRole) -> LiveVoiceCaption? {
+            guard !text.isEmpty else { return nil }
+            return LiveVoiceCaption(
+                role: role,
+                text: text,
+                isFinal: isFinal,
+                wasTruncated: wasTruncated,
+                revision: revision
+            )
+        }
+
+        private static func bounded(
+            _ source: BoundedRealtimeText
+        ) -> BoundedRealtimeText {
+            let sanitized = RealtimeLimits.sanitizedDisplayText(
+                source.value,
+                byteLimit: RealtimeLimits.captionBytes,
+                truncationMarker: "…"
+            )
+            return BoundedRealtimeText(
+                value: sanitized.value,
+                wasTruncated: source.wasTruncated || sanitized.wasTruncated
+            )
+        }
+
+        private static func addTruncationMarker(to value: String) -> String {
+            let marker = "…"
+            return RealtimeLimits.utf8Prefix(
+                value,
+                byteLimit: RealtimeLimits.captionBytes - marker.utf8.count
+            ) + marker
+        }
+    }
+
     private enum AsyncResult<Value> {
         case success(Value)
         case failure(any Error)
@@ -140,6 +223,15 @@ final class LiveVoiceCoordinator: ObservableObject {
     private var localMediaStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
     private var remoteStopTask: Task<Void, Never>?
+    private var userCaption = CaptionAccumulator()
+    private var assistantCaption = CaptionAccumulator()
+    private var captionPublicationTask: Task<Void, Never>?
+    private var captionPublicationOwner: TaskOwner?
+    private var speakingTailTask: Task<Void, Never>?
+    private var speakingTailOwner: TaskOwner?
+    private var muteTask: Task<Void, Never>?
+    private var muteTaskOwner: TaskOwner?
+    private var pendingMutedValue: Bool?
 
     init(
         hostFactory: @escaping HostFactory,
@@ -166,6 +258,9 @@ final class LiveVoiceCoordinator: ObservableObject {
         startupTask?.cancel()
         answerApplicationTask?.cancel()
         negotiationDeadlineTask?.cancel()
+        captionPublicationTask?.cancel()
+        speakingTailTask?.cancel()
+        muteTask?.cancel()
         localMediaStopTask?.cancel()
         let disposingHost = hostTeardown
         let remoteSnapshot = remoteTeardown
@@ -207,6 +302,50 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     @discardableResult
+    func toggleMute() -> Bool {
+        switch state {
+        case let .listening(muted), let .speaking(muted):
+            setMuted(!muted)
+        default:
+            false
+        }
+    }
+
+    @discardableResult
+    func setMuted(_ muted: Bool) -> Bool {
+        let currentMuted: Bool
+        switch state {
+        case let .listening(value), let .speaking(value):
+            currentMuted = value
+        default:
+            return false
+        }
+        guard
+            currentMuted != muted,
+            muteTask == nil,
+            let active = startup,
+            let muteHost = host,
+            muteHost.generation == active.generation
+        else { return false }
+
+        let owner = makeTaskOwner(generation: active.generation)
+        muteTaskOwner = owner
+        pendingMutedValue = muted
+        muteTask = Task { @MainActor [weak self, weak muteHost] in
+            let result = await Self.applyMute(muted, to: muteHost)
+            self?.reduceMuteResult(
+                result,
+                muted: muted,
+                generation: active.generation,
+                threadID: active.threadID,
+                host: muteHost,
+                owner: owner
+            )
+        }
+        return true
+    }
+
+    @discardableResult
     func start(
         context: LiveVoiceStartContext,
         remote: any LiveVoiceRemoteServing
@@ -236,6 +375,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         reconcileAvailableIdle()
         guard mayStartFromCurrentState, let mediaMount else { return false }
 
+        resetTransientPresentation()
         generation &+= 1
         let acceptedGeneration = generation
         publish(
@@ -376,8 +516,19 @@ final class LiveVoiceCoordinator: ObservableObject {
                 retryGate: .allowed
             )
 
-        case .transcriptDelta, .transcriptDone:
-            break
+        case let .transcriptDelta(threadID, role, delta):
+            guard acceptsTranscript(
+                threadID: threadID,
+                selectedThreadID: selectedThreadID
+            ) else { return }
+            reduceTranscriptDelta(delta, role: role)
+
+        case let .transcriptDone(threadID, role, text):
+            guard acceptsTranscript(
+                threadID: threadID,
+                selectedThreadID: selectedThreadID
+            ) else { return }
+            reduceTranscriptDone(text, role: role)
         }
     }
 
@@ -443,6 +594,186 @@ final class LiveVoiceCoordinator: ObservableObject {
             guard ownsActiveGeneration(eventGeneration) else { return }
             failActiveStartup(
                 message: "The Live Voice media process stopped.",
+                retryGate: .allowed
+            )
+        }
+    }
+
+    private func acceptsTranscript(
+        threadID: String,
+        selectedThreadID: String?
+    ) -> Bool {
+        guard
+            state.isTranscriptActive,
+            ownsActiveThread(
+                eventThreadID: threadID,
+                selectedThreadID: selectedThreadID
+            )
+        else { return false }
+        return true
+    }
+
+    private func reduceTranscriptDelta(
+        _ delta: BoundedRealtimeText,
+        role: RealtimeTranscriptRole
+    ) {
+        switch role {
+        case .user:
+            userCaption.append(delta)
+        case .assistant:
+            assistantCaption.append(delta)
+            cancelSpeakingTailTask()
+            if case let .listening(muted) = state {
+                publishPreservingCaptions(state: .speaking(muted: muted))
+            }
+        }
+        scheduleCaptionPublicationIfNeeded()
+    }
+
+    private func reduceTranscriptDone(
+        _ text: BoundedRealtimeText,
+        role: RealtimeTranscriptRole
+    ) {
+        cancelCaptionPublicationTask()
+        var stateToPublish = state
+        switch role {
+        case .user:
+            userCaption.replace(with: text)
+        case .assistant:
+            assistantCaption.replace(with: text)
+            if case let .listening(muted) = stateToPublish {
+                stateToPublish = .speaking(muted: muted)
+            }
+            scheduleSpeakingTail()
+        }
+        publishAccumulatedCaptions(state: stateToPublish)
+    }
+
+    private func scheduleCaptionPublicationIfNeeded() {
+        guard
+            captionPublicationTask == nil,
+            let active = startup
+        else { return }
+        let owner = makeTaskOwner(generation: active.generation)
+        let publicationSleeper = sleeper
+        let interval = captionPublishInterval
+        captionPublicationOwner = owner
+        captionPublicationTask = Task {
+            @MainActor [weak self, publicationSleeper] in
+            let shouldPublish: Bool
+            do {
+                try await publicationSleeper.sleep(for: interval)
+                shouldPublish = true
+            } catch {
+                shouldPublish = false
+            }
+            guard let self else { return }
+            guard self.clearCaptionPublicationTask(ifOwnedBy: owner) else {
+                return
+            }
+            guard
+                shouldPublish,
+                !Task.isCancelled,
+                self.ownsActiveGeneration(owner.generation),
+                self.state.isTranscriptActive
+            else { return }
+            self.publishAccumulatedCaptions(state: self.state)
+        }
+    }
+
+    private func scheduleSpeakingTail() {
+        cancelSpeakingTailTask()
+        guard let active = startup else { return }
+        let owner = makeTaskOwner(generation: active.generation)
+        let tailSleeper = sleeper
+        let duration = speechTail
+        speakingTailOwner = owner
+        speakingTailTask = Task { @MainActor [weak self, tailSleeper] in
+            let didExpire: Bool
+            do {
+                try await tailSleeper.sleep(for: duration)
+                didExpire = true
+            } catch {
+                didExpire = false
+            }
+            guard let self else { return }
+            guard self.clearSpeakingTailTask(ifOwnedBy: owner) else {
+                return
+            }
+            guard
+                didExpire,
+                !Task.isCancelled,
+                self.ownsActiveGeneration(owner.generation),
+                case let .speaking(muted) = self.state
+            else { return }
+            self.publishPreservingCaptions(
+                state: .listening(muted: muted)
+            )
+        }
+    }
+
+    private static func applyMute(
+        _ muted: Bool,
+        to muteHost: (any VoiceMediaHosting)?
+    ) async -> AsyncResult<Void> {
+        guard let muteHost else {
+            return .failure(VoiceMediaHostError.resourceUnavailable)
+        }
+        do {
+            try await muteHost.setMuted(muted)
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func reduceMuteResult(
+        _ result: AsyncResult<Void>,
+        muted: Bool,
+        generation: UInt64,
+        threadID: String,
+        host muteHost: (any VoiceMediaHosting)?,
+        owner: TaskOwner
+    ) {
+        guard let muteHost else {
+            clearMuteTask(ifOwnedBy: owner)
+            return
+        }
+        guard
+            muteTaskOwner == owner,
+            pendingMutedValue == muted,
+            ownsStartup(
+                generation: generation,
+                threadID: threadID,
+                host: muteHost
+            ),
+            !Task.isCancelled
+        else {
+            clearMuteTask(ifOwnedBy: owner)
+            return
+        }
+        clearMuteTask(ifOwnedBy: owner)
+
+        switch result {
+        case .success:
+            switch state {
+            case .listening:
+                publishPreservingCaptions(
+                    state: .listening(muted: muted)
+                )
+            case .speaking:
+                publishPreservingCaptions(
+                    state: .speaking(muted: muted)
+                )
+            default:
+                break
+            }
+        case let .failure(error):
+            failActiveStartup(
+                message: displayMessage(
+                    for: error,
+                    fallback: "The microphone mute state could not be changed."
+                ),
                 retryGate: .allowed
             )
         }
@@ -722,7 +1053,10 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     private func enterListeningIfReady() {
-        guard startup?.milestones.isMediaReady == true else { return }
+        guard
+            startup?.milestones.isMediaReady == true,
+            state == .requestingPermission || state == .connecting
+        else { return }
         cancelNegotiationDeadlineTask()
         publish(state: .listening(muted: false))
     }
@@ -736,6 +1070,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             message: message,
             retryGate: retryGate
         )
+        resetTransientPresentation()
         generation &+= 1
         startup = nil
         cancelAnswerApplicationTask()
@@ -848,6 +1183,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         message: String,
         retryGate: VoiceRetryGate
     ) {
+        resetTransientPresentation()
         generation &+= 1
         startup = nil
         remoteTeardown = nil
@@ -907,6 +1243,60 @@ final class LiveVoiceCoordinator: ObservableObject {
         negotiationDeadlineTask?.cancel()
         negotiationDeadlineTask = nil
         negotiationDeadlineOwner = nil
+    }
+
+    @discardableResult
+    private func clearCaptionPublicationTask(
+        ifOwnedBy owner: TaskOwner
+    ) -> Bool {
+        guard captionPublicationOwner == owner else { return false }
+        captionPublicationTask = nil
+        captionPublicationOwner = nil
+        return true
+    }
+
+    private func cancelCaptionPublicationTask() {
+        captionPublicationTask?.cancel()
+        captionPublicationTask = nil
+        captionPublicationOwner = nil
+    }
+
+    @discardableResult
+    private func clearSpeakingTailTask(
+        ifOwnedBy owner: TaskOwner
+    ) -> Bool {
+        guard speakingTailOwner == owner else { return false }
+        speakingTailTask = nil
+        speakingTailOwner = nil
+        return true
+    }
+
+    private func cancelSpeakingTailTask() {
+        speakingTailTask?.cancel()
+        speakingTailTask = nil
+        speakingTailOwner = nil
+    }
+
+    private func clearMuteTask(ifOwnedBy owner: TaskOwner) {
+        guard muteTaskOwner == owner else { return }
+        muteTask = nil
+        muteTaskOwner = nil
+        pendingMutedValue = nil
+    }
+
+    private func cancelMuteTask() {
+        muteTask?.cancel()
+        muteTask = nil
+        muteTaskOwner = nil
+        pendingMutedValue = nil
+    }
+
+    private func resetTransientPresentation() {
+        cancelCaptionPublicationTask()
+        cancelSpeakingTailTask()
+        cancelMuteTask()
+        userCaption.clear()
+        assistantCaption.clear()
     }
 
     private func ownsActiveThread(
@@ -994,6 +1384,22 @@ final class LiveVoiceCoordinator: ObservableObject {
             state: state,
             userCaption: userCaption,
             assistantCaption: assistantCaption
+        )
+    }
+
+    private func publishPreservingCaptions(state: LiveVoiceState) {
+        presentation = LiveVoicePresentation(
+            state: state,
+            userCaption: presentation.userCaption,
+            assistantCaption: presentation.assistantCaption
+        )
+    }
+
+    private func publishAccumulatedCaptions(state: LiveVoiceState) {
+        presentation = LiveVoicePresentation(
+            state: state,
+            userCaption: userCaption.caption(role: .user),
+            assistantCaption: assistantCaption.caption(role: .assistant)
         )
     }
 }

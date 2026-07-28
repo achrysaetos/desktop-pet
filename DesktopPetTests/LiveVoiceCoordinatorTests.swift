@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 @testable import DesktopPet
 
@@ -1089,6 +1090,462 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testTranscriptDeltasAreRoleBoundThreadBoundAndActiveStateBound() async {
+        let harness = VoiceCoordinatorHarness()
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+
+        harness.coordinator.consume(
+            transcriptDelta(
+                threadID: "thread-1",
+                role: .user,
+                text: "ignored while connecting"
+            ),
+            selectedThreadID: "thread-1"
+        )
+        XCTAssertNil(harness.coordinator.presentation.userCaption)
+
+        _ = await enterListening(harness, alreadyStarted: true)
+        harness.coordinator.consume(
+            transcriptDelta(
+                threadID: "other-thread",
+                role: .user,
+                text: "wrong event thread"
+            ),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDelta(
+                threadID: "thread-1",
+                role: .assistant,
+                text: "wrong selected thread"
+            ),
+            selectedThreadID: "other-thread"
+        )
+        XCTAssertNil(harness.coordinator.presentation.userCaption)
+        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .user, text: "latest user"),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "latest assistant"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(100))
+        }
+        harness.sleeper.fireFirst(duration: .milliseconds(100))
+        await eventually {
+            harness.coordinator.presentation.userCaption?.text
+                == "latest user"
+                && harness.coordinator.presentation.assistantCaption?.text
+                == "latest assistant"
+        }
+
+        XCTAssertEqual(
+            harness.coordinator.presentation.userCaption?.text,
+            "latest user"
+        )
+        XCTAssertEqual(
+            harness.coordinator.presentation.assistantCaption?.text,
+            "latest assistant"
+        )
+    }
+
+    func testCaptionAccumulatorBoundsCumulativeUTF8AndPropagatesTruncation() async {
+        let harness = VoiceCoordinatorHarness()
+        _ = await enterListening(harness)
+
+        let first = String(repeating: "a", count: RealtimeLimits.captionBytes - 2)
+        harness.coordinator.consume(
+            transcriptDelta(role: .user, text: first),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDelta(role: .user, text: "🦊tail"),
+            selectedThreadID: "thread-1"
+        )
+        for _ in 0..<20 {
+            harness.coordinator.consume(
+                transcriptDelta(
+                    role: .user,
+                    text: String(repeating: "z", count: RealtimeLimits.captionBytes)
+                ),
+                selectedThreadID: "thread-1"
+            )
+        }
+        harness.coordinator.consume(
+            .transcriptDelta(
+                threadID: "thread-1",
+                role: .assistant,
+                delta: BoundedRealtimeText(
+                    value: "upstream partial…",
+                    wasTruncated: true
+                )
+            ),
+            selectedThreadID: "thread-1"
+        )
+
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(100))
+        }
+        harness.sleeper.fireFirst(duration: .milliseconds(100))
+        await eventually {
+            harness.coordinator.presentation.userCaption != nil
+                && harness.coordinator.presentation.assistantCaption != nil
+        }
+
+        let user = try? XCTUnwrap(
+            harness.coordinator.presentation.userCaption
+        )
+        XCTAssertLessThanOrEqual(
+            user?.text.utf8.count ?? .max,
+            RealtimeLimits.captionBytes
+        )
+        XCTAssertTrue(user?.text.hasSuffix("…") == true)
+        XCTAssertTrue(user?.wasTruncated == true)
+        XCTAssertNotNil(user?.text.data(using: .utf8))
+        XCTAssertTrue(
+            harness.coordinator.presentation.assistantCaption?.wasTruncated
+                == true
+        )
+    }
+
+    func testDoneReplacesAccumulationAndNextDeltaStartsFreshUtterance() async {
+        let harness = VoiceCoordinatorHarness()
+        _ = await enterListening(harness)
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "draft "),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "words"),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDone(role: .assistant, text: "final answer"),
+            selectedThreadID: "thread-1"
+        )
+
+        XCTAssertEqual(
+            harness.coordinator.presentation.assistantCaption?.text,
+            "final answer"
+        )
+        XCTAssertTrue(
+            harness.coordinator.presentation.assistantCaption?.isFinal == true
+        )
+        let finalRevision =
+            harness.coordinator.presentation.assistantCaption?.revision
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "new utterance"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(100))
+        }
+        harness.sleeper.fireFirst(duration: .milliseconds(100))
+        await eventually {
+            harness.coordinator.presentation.assistantCaption?.text
+                == "new utterance"
+        }
+
+        XCTAssertEqual(
+            harness.coordinator.presentation.assistantCaption?.text,
+            "new utterance"
+        )
+        XCTAssertFalse(
+            harness.coordinator.presentation.assistantCaption?.isFinal ?? true
+        )
+        XCTAssertNotEqual(
+            harness.coordinator.presentation.assistantCaption?.revision,
+            finalRevision
+        )
+    }
+
+    func testCaptionPublicationCoalescesDeltasAndFinalCancelsPendingPublication() async {
+        let harness = VoiceCoordinatorHarness()
+        _ = await enterListening(harness)
+        var publications: [LiveVoicePresentation] = []
+        let subscription = harness.coordinator.$presentation
+            .dropFirst()
+            .sink { publications.append($0) }
+
+        for index in 0..<10 {
+            harness.coordinator.consume(
+                transcriptDelta(role: .user, text: "\(index)"),
+                selectedThreadID: "thread-1"
+            )
+        }
+        XCTAssertEqual(publications.count, 0)
+        await eventually {
+            harness.sleeper.activeDurations.filter {
+                $0 == .milliseconds(100)
+            }.count == 1
+        }
+
+        harness.sleeper.fireFirst(duration: .milliseconds(100))
+        await eventually { publications.count == 1 }
+        XCTAssertEqual(publications.count, 1)
+        XCTAssertEqual(publications.last?.userCaption?.text, "0123456789")
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .user, text: " pending"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(100))
+        }
+        harness.coordinator.consume(
+            transcriptDone(role: .user, text: "final"),
+            selectedThreadID: "thread-1"
+        )
+        await Task.yield()
+
+        XCTAssertEqual(publications.count, 2)
+        XCTAssertEqual(publications.last?.userCaption?.text, "final")
+        XCTAssertTrue(publications.last?.userCaption?.isFinal == true)
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.milliseconds(100))
+        )
+        withExtendedLifetime(subscription) {}
+    }
+
+    func testAssistantSemanticsDriveSpeakingAndInjectedTailOnly() async {
+        let harness = VoiceCoordinatorHarness()
+        _ = await enterListening(harness)
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .user, text: "hello"),
+            selectedThreadID: "thread-1"
+        )
+        XCTAssertEqual(harness.coordinator.state, .listening(muted: false))
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "hi"),
+            selectedThreadID: "thread-1"
+        )
+        XCTAssertEqual(harness.coordinator.state, .speaking(muted: false))
+
+        harness.coordinator.consume(
+            transcriptDone(role: .assistant, text: "hi there"),
+            selectedThreadID: "thread-1"
+        )
+        XCTAssertEqual(harness.coordinator.state, .speaking(muted: false))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(300))
+        }
+        harness.sleeper.fireFirst(duration: .milliseconds(300))
+        await eventually {
+            harness.coordinator.state == .listening(muted: false)
+        }
+        XCTAssertEqual(harness.coordinator.state, .listening(muted: false))
+    }
+
+    func testNewAssistantDeltaReplacesOldTailAndTailPreservesMute() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await enterListening(harness)
+        XCTAssertTrue(harness.coordinator.setMuted(true))
+        await eventually { host.muteRequests == [true] }
+        host.resolveMute(.success(()))
+        await eventually {
+            harness.coordinator.state == .listening(muted: true)
+        }
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "one"),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDone(role: .assistant, text: "one"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(300))
+        }
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "two"),
+            selectedThreadID: "thread-1"
+        )
+        await Task.yield()
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.milliseconds(300))
+        )
+        XCTAssertEqual(harness.coordinator.state, .speaking(muted: true))
+
+        harness.coordinator.consume(
+            transcriptDone(role: .assistant, text: "two done"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(300))
+        }
+        harness.sleeper.fireFirst(duration: .milliseconds(300))
+        await eventually {
+            harness.coordinator.state == .listening(muted: true)
+        }
+        XCTAssertEqual(harness.coordinator.state, .listening(muted: true))
+    }
+
+    func testFailureCancelsSpeechTailAndClearsCaptions() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await enterListening(harness)
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "speaking"),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            transcriptDone(role: .assistant, text: "done"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            harness.sleeper.activeDurations.contains(.milliseconds(300))
+        }
+
+        harness.coordinator.consume(
+            .error(
+                threadID: "thread-1",
+                message: BoundedRealtimeText(
+                    value: "late sideband error",
+                    wasTruncated: false
+                )
+            ),
+            selectedThreadID: "thread-1"
+        )
+
+        XCTAssertEqual(harness.coordinator.state, .stopping)
+        XCTAssertNil(harness.coordinator.presentation.userCaption)
+        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
+        await Task.yield()
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.milliseconds(300))
+        )
+        await eventually { host.stopLocalMediaCount == 1 }
+        host.resolveLocalStop(.success(()))
+        await eventually { harness.remote.stopRequests.count == 1 }
+        harness.remote.resolveStop(.success(()))
+    }
+
+    func testMuteDelegatesToCurrentTrackAndChangesStateOnlyAfterSuccess() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await enterListening(harness)
+
+        XCTAssertTrue(harness.coordinator.toggleMute())
+        XCTAssertEqual(harness.coordinator.state, .listening(muted: false))
+        await eventually { host.muteRequests == [true] }
+        XCTAssertFalse(harness.coordinator.setMuted(true))
+        host.resolveMute(.success(()))
+        await eventually {
+            harness.coordinator.state == .listening(muted: true)
+        }
+
+        harness.coordinator.consume(
+            transcriptDelta(role: .assistant, text: "voice"),
+            selectedThreadID: "thread-1"
+        )
+        XCTAssertEqual(harness.coordinator.state, .speaking(muted: true))
+        XCTAssertTrue(harness.coordinator.setMuted(false))
+        await eventually { host.muteRequests == [true, false] }
+        XCTAssertEqual(harness.coordinator.state, .speaking(muted: true))
+        host.resolveMute(.success(()))
+        await eventually {
+            harness.coordinator.state == .speaking(muted: false)
+        }
+        XCTAssertFalse(harness.coordinator.setMuted(false))
+        XCTAssertEqual(host.muteRequests, [true, false])
+    }
+
+    func testMuteRejectsInactiveStatesAndFailureUsesVoiceLocalCleanup() async {
+        let initialHarness = VoiceCoordinatorHarness()
+        XCTAssertFalse(initialHarness.coordinator.toggleMute())
+        XCTAssertFalse(initialHarness.coordinator.setMuted(true))
+        XCTAssertTrue(initialHarness.hosts.isEmpty)
+
+        let idleHarness = VoiceCoordinatorHarness()
+        XCTAssertFalse(
+            idleHarness.coordinator.start(
+                context: startContext(threadID: nil),
+                remote: idleHarness.remote
+            )
+        )
+        XCTAssertEqual(idleHarness.coordinator.state, .idle)
+        XCTAssertFalse(idleHarness.coordinator.setMuted(true))
+
+        let failedMount = FakeVoiceMediaMount()
+        let failedCoordinator = LiveVoiceCoordinator(
+            hostFactory: { _, _, _ in
+                throw VoiceMediaHostError.resourceUnavailable
+            }
+        )
+        failedCoordinator.installMediaMount(failedMount)
+        XCTAssertTrue(
+            failedCoordinator.start(
+                context: startContext(),
+                remote: FakeLiveVoiceRemote()
+            )
+        )
+        guard case .failed = failedCoordinator.state else {
+            return XCTFail("Expected host-factory failure")
+        }
+        XCTAssertFalse(failedCoordinator.setMuted(true))
+
+        let harness = VoiceCoordinatorHarness()
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        let host = harness.hosts[0]
+        XCTAssertFalse(harness.coordinator.setMuted(true))
+        harness.coordinator.consumeMediaEvent(
+            .captureStarted(generation: host.generation)
+        )
+        XCTAssertFalse(harness.coordinator.setMuted(true))
+
+        _ = await enterListening(harness, alreadyStarted: true)
+        XCTAssertTrue(harness.coordinator.setMuted(true))
+        await eventually { host.muteRequests == [true] }
+        host.resolveMute(.failure(.javascript(operation: "setMuted")))
+        await eventually {
+            harness.coordinator.state == .stopping
+                && host.stopLocalMediaCount == 1
+        }
+        XCTAssertNil(harness.coordinator.presentation.userCaption)
+        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
+        XCTAssertFalse(harness.coordinator.toggleMute())
+        host.resolveLocalStop(.success(()))
+        await eventually { harness.remote.stopRequests.count == 1 }
+        harness.remote.resolveStop(.success(()))
+    }
+
+    func testStaleMuteCompletionCannotMutateAuthoritativeStoppingGeneration() async {
+        let harness = VoiceCoordinatorHarness()
+        let firstHost = await enterListening(harness)
+        XCTAssertTrue(harness.coordinator.setMuted(true))
+        await eventually { firstHost.muteRequests == [true] }
+
+        harness.coordinator.consumeMediaEvent(
+            .peerState(generation: firstHost.generation, state: .failed)
+        )
+        await eventually { firstHost.stopLocalMediaCount == 1 }
+        firstHost.resolveLocalStop(.success(()))
+        await eventually { harness.remote.stopRequests.count == 1 }
+        firstHost.resolveMute(.success(()))
+        await Task.yield()
+        XCTAssertEqual(harness.coordinator.state, .stopping)
+        XCTAssertNil(harness.coordinator.presentation.userCaption)
+        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
+        harness.remote.resolveStop(.success(()))
+    }
+
     private func beginRemoteRequest(
         _ harness: VoiceCoordinatorHarness
     ) async -> FakeVoiceMediaHost {
@@ -1099,6 +1556,39 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         host.resolveOffer(.success("offer-secret"))
         await eventually { harness.remote.startRequests.count == 1 }
         XCTAssertEqual(harness.coordinator.state, .connecting)
+        return host
+    }
+
+    private func enterListening(
+        _ harness: VoiceCoordinatorHarness,
+        alreadyStarted: Bool = false
+    ) async -> FakeVoiceMediaHost {
+        let host: FakeVoiceMediaHost
+        if alreadyStarted {
+            host = harness.hosts[0]
+            await eventually { host.requestOfferCount == 1 }
+            host.resolveOffer(.success("offer-secret"))
+            await eventually { harness.remote.startRequests.count == 1 }
+        } else {
+            host = await beginRemoteRequest(harness)
+        }
+        harness.remote.resolveStart(.success(()))
+        harness.coordinator.consume(
+            .started(threadID: "thread-1", sessionID: nil, version: .v3),
+            selectedThreadID: "thread-1"
+        )
+        harness.coordinator.consume(
+            .sdp(threadID: "thread-1", value: "answer-secret"),
+            selectedThreadID: "thread-1"
+        )
+        await eventually { host.applyAnswerRequests.count == 1 }
+        host.resolveAnswer(.success(()))
+        harness.coordinator.consumeMediaEvent(
+            .peerState(generation: host.generation, state: .connected)
+        )
+        await eventually {
+            harness.coordinator.state == .listening(muted: false)
+        }
         return host
     }
 
@@ -1228,6 +1718,8 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
         CheckedContinuation<String, any Error>?
     private var answerContinuation:
         CheckedContinuation<Void, any Error>?
+    private var muteContinuations:
+        [CheckedContinuation<Void, any Error>] = []
     private var localStopContinuation:
         CheckedContinuation<Result<Void, VoiceMediaHostError>, Never>?
     private var pendingLocalStopResult:
@@ -1277,6 +1769,9 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
 
     func setMuted(_ muted: Bool) async throws {
         muteRequests.append(muted)
+        try await withCheckedThrowingContinuation { continuation in
+            muteContinuations.append(continuation)
+        }
     }
 
     func stopLocalMedia() -> Task<Result<Void, VoiceMediaHostError>, Never> {
@@ -1328,6 +1823,12 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
     func resolveAnswer(_ result: Result<Void, VoiceMediaHostError>) {
         guard let continuation = answerContinuation else { return }
         answerContinuation = nil
+        continuation.resume(with: result.mapError { $0 as any Error })
+    }
+
+    func resolveMute(_ result: Result<Void, VoiceMediaHostError>) {
+        guard !muteContinuations.isEmpty else { return }
+        let continuation = muteContinuations.removeFirst()
         continuation.resume(with: result.mapError { $0 as any Error })
     }
 
@@ -1472,6 +1973,38 @@ private func startContext(
         isSwitchingThread: isSwitchingThread,
         isSubmittingInput: isSubmittingInput,
         isTurnActive: isTurnActive
+    )
+}
+
+private func transcriptDelta(
+    threadID: String = "thread-1",
+    role: RealtimeTranscriptRole,
+    text: String,
+    wasTruncated: Bool = false
+) -> CodexRealtimeEvent {
+    .transcriptDelta(
+        threadID: threadID,
+        role: role,
+        delta: BoundedRealtimeText(
+            value: text,
+            wasTruncated: wasTruncated
+        )
+    )
+}
+
+private func transcriptDone(
+    threadID: String = "thread-1",
+    role: RealtimeTranscriptRole,
+    text: String,
+    wasTruncated: Bool = false
+) -> CodexRealtimeEvent {
+    .transcriptDone(
+        threadID: threadID,
+        role: role,
+        text: BoundedRealtimeText(
+            value: text,
+            wasTruncated: wasTruncated
+        )
     )
 }
 
