@@ -4,7 +4,7 @@ Desktop Pet is a macOS 14+ SwiftUI/AppKit overlay backed by one long-lived local
 
 By default the pet inherits the selected task's Codex configuration. It never overrides sandbox or approval policy. A user may explicitly queue a model or approval reviewer override for the next turn only.
 
-The app is an unsigned local Xcode build and is not sandboxed at the macOS app level. Codex remains responsible for its own sandbox and approval policy.
+The app is a local development build and is not sandboxed at the macOS app level. The project sets `CODE_SIGN_IDENTITY = "-"`, so a normal Xcode Run is ad hoc signed. The command-line verification commands below pass `CODE_SIGNING_ALLOWED=NO` and produce unsigned artifacts; those artifacts are for build/test inspection, not microphone-permission testing. Exercise the macOS TCC allow, denial, and System Settings recovery paths with the normally run ad hoc-signed app. A changed bundle or code identity can be treated as a different TCC client. Codex remains responsible for its own sandbox and approval policy.
 
 ## Run
 
@@ -85,7 +85,7 @@ Only unresolved server requests for the selected task drive actionable health. A
 
 Desktop Pet resolves the user's login-shell environment and runs a bounded five-second `codex --version` preflight. Live Voice is available only when that preflight reports the exact stable release `codex-cli 0.145.0`. A matching runtime launches one app-server for both ordinary text turns and voice with `--enable realtime_conversation app-server --stdio` and `RUST_LOG=warn`; unsupported, malformed, or unavailable version probes launch the unflagged `app-server --stdio` text fallback. Folder-specific cwd values are supplied by explicit task requests.
 
-The matching launch sends `initialize` with the experimental capability `experimentalApi: true` and the exact opt-out notification method `thread/realtime/outputAudio/delta`; the unflagged text launch omits both. The `initialize` response's `userAgent` is checked again, and a mismatch or startup failure leaves ordinary text available rather than starting Live Voice.
+The matching launch sends `initialize` with the experimental capability `experimentalApi: true` and the exact opt-out notification method `thread/realtime/outputAudio/delta`; the unflagged text launch omits both. The `initialize` response's `userAgent` is checked again, and a mismatch disables Live Voice. Once app-server is connected, a Live Voice session-start failure leaves that server available for ordinary text. Process launch and `initialize` failures remain connection errors; they do not trigger an automatic unflagged relaunch.
 
 Child stderr is retained only as a bounded 64 KiB in-memory tail for disconnect diagnostics. Unknown notification fields are ignored, unknown future task statuses map to **Unknown**, and malformed known notifications close the connection. Unsupported server request methods receive JSON-RPC `-32601`; malformed known requests receive `-32602`, surface a compatibility error for the selected task, and leave the connection usable.
 
