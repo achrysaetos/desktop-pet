@@ -1,7 +1,7 @@
 Runtime reports exact: codex-cli 0.145.0
 Experimental privacy disclosure accepted for this release
 Built Debug and Release apps contain usage text and exact Voice resources
-All automated gates pass
+- [ ] All automated gates pass
 
 # Live Voice release checklist
 
