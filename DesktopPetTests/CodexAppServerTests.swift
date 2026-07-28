@@ -1272,6 +1272,106 @@ final class CodexAppServerTests: XCTestCase {
         }
     }
 
+    func testDelayedHandlerChildDisconnectWaitsAfterInvocationCompletes() async throws {
+        let stopGate = AsyncStopGate()
+        let transport = TestRPCTransport(stopGate: stopGate)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let childRelease = AsyncEventGate()
+        let childReturned = AsyncEventGate()
+        let disconnectReturnedEarly = expectation(
+            description: "delayed inherited child returned before shutdown completed"
+        )
+        disconnectReturnedEarly.isInverted = true
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                guard case .agentDelta = event else { return }
+                Task {
+                    await childRelease.wait()
+                    await server.disconnect()
+                    disconnectReturnedEarly.fulfill()
+                    await childReturned.signalEntry()
+                }
+                await childRelease.waitUntilEntered()
+            }
+        )
+
+        await transport.receive(
+            try RPCWireEncoder.notification(
+                method: "item/agentMessage/delta",
+                params: .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("item"),
+                    "delta": .string("first"),
+                ])
+            )
+        )
+        await childRelease.open()
+        await stopGate.waitUntilEntered()
+        await fulfillment(of: [disconnectReturnedEarly], timeout: 0.1)
+
+        await stopGate.open()
+        await childReturned.waitUntilEntered()
+    }
+
+    func testHandlerDisconnectingDifferentServerAtSameEpochWaitsForShutdown() async throws {
+        let firstTransport = TestRPCTransport()
+        let secondStopGate = AsyncStopGate()
+        let secondTransport = TestRPCTransport(stopGate: secondStopGate)
+        var firstOutgoing = firstTransport.outgoing.makeAsyncIterator()
+        var secondOutgoing = secondTransport.outgoing.makeAsyncIterator()
+        let firstServer = CodexAppServer(transport: firstTransport)
+        let secondServer = CodexAppServer(transport: secondTransport)
+        let disconnectReturned = AsyncEventGate()
+        let disconnectReturnedEarly = expectation(
+            description: "cross-server disconnect returned before shutdown completed"
+        )
+        disconnectReturnedEarly.isInverted = true
+
+        try await completeHandshake(
+            server: secondServer,
+            transport: secondTransport,
+            outgoing: &secondOutgoing
+        )
+        try await completeHandshake(
+            server: firstServer,
+            transport: firstTransport,
+            outgoing: &firstOutgoing,
+            eventHandler: { event in
+                guard case .agentDelta = event else { return }
+                await secondServer.disconnect()
+                disconnectReturnedEarly.fulfill()
+                await disconnectReturned.signalEntry()
+            }
+        )
+
+        let delivery = Task {
+            await firstTransport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("item"),
+                        "delta": .string("first"),
+                    ])
+                )
+            )
+        }
+        await secondStopGate.waitUntilEntered()
+        await fulfillment(of: [disconnectReturnedEarly], timeout: 0.1)
+
+        await secondStopGate.open()
+        await disconnectReturned.waitUntilEntered()
+        await delivery.value
+        await firstServer.disconnect()
+    }
+
     func testExternalDuplicateDisconnectWaitsForShutdownBeforeReconnect() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()

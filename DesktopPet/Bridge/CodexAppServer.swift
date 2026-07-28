@@ -33,16 +33,18 @@ enum CodexWriterLifecycleEvent: Equatable, Sendable {
 }
 
 actor CodexAppServer {
-    @TaskLocal private static var applicationDeliveryEpoch: UInt64?
+    @TaskLocal private static var applicationDeliveryOrigin: ApplicationDeliveryOrigin?
 
     private let transport: any RPCTransport
     private let requestTimeout: Duration
     private let requestCompletionObserver: (@Sendable (String) async -> Void)?
     private let writerLifecycleObserver: (@Sendable (CodexWriterLifecycleEvent) -> Void)?
+    private let applicationServerID = UUID()
 
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private var eventHandlerEpoch: UInt64?
     private var eventDeliveryDrain: EventDeliveryDrain?
+    private var activeApplicationDeliveryInvocations: Set<UUID> = []
     private var pending: [RPCID: PendingRequest] = [:]
     private var nextRequestID: Int64 = 1
     private var connectionPhase: ConnectionPhase = .idle
@@ -314,12 +316,16 @@ actor CodexAppServer {
     }
 
     func disconnect() async {
-        if let deliveryEpoch = Self.applicationDeliveryEpoch {
-            guard connectionPhase.epoch == deliveryEpoch else { return }
+        if
+            let origin = Self.applicationDeliveryOrigin,
+            origin.serverID == applicationServerID,
+            connectionPhase.epoch == origin.connectionEpoch,
+            activeApplicationDeliveryInvocations.contains(origin.invocationID)
+        {
             scheduleShutdown(
                 message: "Disconnected",
                 publish: false,
-                connectionEpoch: deliveryEpoch
+                connectionEpoch: origin.connectionEpoch
             )
             return
         }
@@ -756,11 +762,11 @@ actor CodexAppServer {
             eventHandlerEpoch == state.connectionEpoch,
             let eventHandler
         {
-            await Self.$applicationDeliveryEpoch.withValue(
-                state.connectionEpoch
-            ) {
-                await eventHandler(.disconnected(message))
-            }
+            await deliverToApplicationHandler(
+                .disconnected(message),
+                connectionEpoch: state.connectionEpoch,
+                eventHandler: eventHandler
+            )
         }
         if eventHandlerEpoch == state.connectionEpoch {
             eventHandler = nil
@@ -790,10 +796,30 @@ actor CodexAppServer {
 
         drain.activeCount += 1
         eventDeliveryDrain = drain
-        await Self.$applicationDeliveryEpoch.withValue(connectionEpoch) {
+        await deliverToApplicationHandler(
+            event,
+            connectionEpoch: connectionEpoch,
+            eventHandler: eventHandler
+        )
+        await finishEventDelivery(connectionEpoch: connectionEpoch)
+    }
+
+    private func deliverToApplicationHandler(
+        _ event: CodexEvent,
+        connectionEpoch: UInt64,
+        eventHandler: @escaping @Sendable (CodexEvent) async -> Void
+    ) async {
+        let invocationID = UUID()
+        activeApplicationDeliveryInvocations.insert(invocationID)
+        let origin = ApplicationDeliveryOrigin(
+            serverID: applicationServerID,
+            connectionEpoch: connectionEpoch,
+            invocationID: invocationID
+        )
+        await Self.$applicationDeliveryOrigin.withValue(origin) {
             await eventHandler(event)
         }
-        await finishEventDelivery(connectionEpoch: connectionEpoch)
+        activeApplicationDeliveryInvocations.remove(invocationID)
     }
 
     private func finishEventDelivery(connectionEpoch: UInt64) async {
@@ -1080,6 +1106,12 @@ private struct EventDeliveryDrain: Sendable {
     var isAdmitting: Bool
     var activeCount: Int
     let completion: EventDeliveryCompletion
+}
+
+private struct ApplicationDeliveryOrigin: Sendable {
+    let serverID: UUID
+    let connectionEpoch: UInt64
+    let invocationID: UUID
 }
 
 private actor EventDeliveryCompletion {
