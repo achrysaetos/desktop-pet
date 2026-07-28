@@ -26,19 +26,11 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-enum CodexWriterLifecycleEvent: Equatable, Sendable {
-    case generationAdvanced(UInt64)
-    case started(UInt64)
-    case retired(UInt64)
-}
-
 actor CodexAppServer {
     @TaskLocal private static var applicationDeliveryOrigin: ApplicationDeliveryOrigin?
 
     private let transport: any RPCTransport
     private let requestTimeout: Duration
-    private let requestCompletionObserver: (@Sendable (String) async -> Void)?
-    private let writerLifecycleObserver: (@Sendable (CodexWriterLifecycleEvent) -> Void)?
     private let applicationServerID = UUID()
 
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
@@ -53,24 +45,16 @@ actor CodexAppServer {
     private var detectedVersion = "unknown"
     private var shutdownTask: Task<Void, Never>?
     private var writerGeneration: UInt64 = 0
-    private var nextWriterID: UInt64 = 1
-    private var activeWriterID: UInt64?
     private var writeDrainTask: Task<Void, Never>?
-    private var queuedWrites: [QueuedWrite] = []
-    private var inFlightWrites: [UInt64: QueuedWrite] = [:]
+    private var queuedWrites: ArraySlice<QueuedWrite> = []
+    private var inFlightWrite: QueuedWrite?
 
     init(
         transport: any RPCTransport,
-        requestTimeout: Duration = .seconds(30),
-        requestCompletionObserver: (@Sendable (String) async -> Void)? = nil,
-        writerLifecycleObserver: (
-            @Sendable (CodexWriterLifecycleEvent) -> Void
-        )? = nil
+        requestTimeout: Duration = .seconds(30)
     ) {
         self.transport = transport
         self.requestTimeout = requestTimeout
-        self.requestCompletionObserver = requestCompletionObserver
-        self.writerLifecycleObserver = writerLifecycleObserver
     }
 
     func connect(
@@ -83,7 +67,6 @@ actor CodexAppServer {
         nextConnectionEpoch &+= 1
         connectionPhase = .starting(connectionEpoch)
         writerGeneration &+= 1
-        writerLifecycleObserver?(.generationAdvanced(writerGeneration))
         realtimeAvailable = false
         self.eventHandler = eventHandler
         eventHandlerEpoch = connectionEpoch
@@ -341,7 +324,7 @@ actor CodexAppServer {
         try requireRequestAdmission(connectionEpoch: connectionEpoch)
         let id = RPCID.integer(nextRequestID)
         nextRequestID += 1
-        let result = RequestResult()
+        let result = AsyncOneShot<JSONValue>()
         let data = try RPCWireEncoder.request(id: id, method: method, params: params)
         let timeout = requestTimeout
         let timeoutTask = Task { [weak self] in
@@ -383,7 +366,6 @@ actor CodexAppServer {
                 )
             }
         }
-        await requestCompletionObserver?(method)
         try requireRequestAdmission(connectionEpoch: connectionEpoch)
         return value
     }
@@ -393,7 +375,7 @@ actor CodexAppServer {
         connectionEpoch: UInt64
     ) async throws {
         try requireRequestAdmission(connectionEpoch: connectionEpoch)
-        let completion = WriteResult()
+        let completion = AsyncOneShot<Void>()
         enqueueWrite(
             QueuedWrite(
                 writerGeneration: writerGeneration,
@@ -411,38 +393,26 @@ actor CodexAppServer {
     }
 
     private func ensureWriteDrain() {
-        guard activeWriterID == nil, !queuedWrites.isEmpty else { return }
-        let writerID = nextWriterID
-        nextWriterID &+= 1
+        guard writeDrainTask == nil, !queuedWrites.isEmpty else { return }
         let generation = writerGeneration
-        activeWriterID = writerID
-        writerLifecycleObserver?(.started(writerID))
         writeDrainTask = Task { [weak self] in
-            await self?.drainWrites(generation: generation, writerID: writerID)
+            await self?.drainWrites(generation: generation)
         }
     }
 
-    private func drainWrites(
-        generation: UInt64,
-        writerID: UInt64
-    ) async {
-        while generation == writerGeneration, activeWriterID == writerID {
-            guard !queuedWrites.isEmpty else {
-                guard generation == writerGeneration, activeWriterID == writerID else {
-                    return
-                }
-                activeWriterID = nil
+    private func drainWrites(generation: UInt64) async {
+        while generation == writerGeneration {
+            guard let write = queuedWrites.popFirst() else {
+                guard generation == writerGeneration else { return }
                 writeDrainTask = nil
-                writerLifecycleObserver?(.retired(writerID))
                 if !queuedWrites.isEmpty {
                     ensureWriteDrain()
                 }
                 return
             }
 
-            let write = queuedWrites.removeFirst()
             guard write.writerGeneration == generation else { continue }
-            inFlightWrites[writerID] = write
+            inFlightWrite = write
             let sendResult: Result<Void, any Error>
             do {
                 try await transport.send(write.data)
@@ -451,21 +421,19 @@ actor CodexAppServer {
                 sendResult = .failure(error)
             }
 
-            guard generation == writerGeneration, activeWriterID == writerID else {
-                return
-            }
-            inFlightWrites.removeValue(forKey: writerID)
+            guard generation == writerGeneration else { return }
+            inFlightWrite = nil
             switch sendResult {
             case .success:
                 if let completion = write.completion {
-                    await completion.resolve(.success(()))
+                    await completion.succeed(())
                 }
             case let .failure(error):
                 if let requestID = write.requestID {
                     await finishRequest(id: requestID, with: .failure(error))
                 }
                 if let completion = write.completion {
-                    await completion.resolve(.failure(error))
+                    await completion.fail(error)
                 }
             }
         }
@@ -609,7 +577,12 @@ actor CodexAppServer {
         }
         pending.removeValue(forKey: id)
         request.timeoutTask.cancel()
-        await request.result.resolve(completion.result)
+        switch completion {
+        case let .success(value):
+            await request.result.succeed(value)
+        case let .failure(error):
+            await request.result.fail(error)
+        }
     }
 
     private func timeOutRequest(
@@ -700,9 +673,7 @@ actor CodexAppServer {
         writerGeneration &+= 1
         let oldWriter = writeDrainTask
         oldWriter?.cancel()
-        let oldWriterID = activeWriterID
         writeDrainTask = nil
-        activeWriterID = nil
 
         let queuedReceipts = queuedWrites.filter {
             $0.writerGeneration == oldGeneration
@@ -710,9 +681,8 @@ actor CodexAppServer {
         queuedWrites.removeAll {
             $0.writerGeneration == oldGeneration
         }
-        let inFlightReceipt = oldWriterID.flatMap {
-            inFlightWrites.removeValue(forKey: $0)
-        }
+        let inFlightReceipt = inFlightWrite
+        inFlightWrite = nil
         let requests = Array(
             pending.values.filter {
                 $0.connectionEpoch == connectionEpoch
@@ -748,12 +718,12 @@ actor CodexAppServer {
         let error = CodexBridgeError.transportClosed(message)
         for request in state.requests {
             request.timeoutTask.cancel()
-            await request.result.resolve(.failure(error))
+            await request.result.fail(error)
         }
         for write in state.queuedReceipts {
-            await write.completion?.resolve(.failure(error))
+            await write.completion?.fail(error)
         }
-        await state.inFlightReceipt?.completion?.resolve(.failure(error))
+        await state.inFlightReceipt?.completion?.fail(error)
         await transport.stop()
         await state.worker?.value
         await waitForEventDeliveryDrain(connectionEpoch: state.connectionEpoch)
@@ -1028,60 +998,51 @@ private enum RequestTimeoutPolicy: Sendable {
 }
 
 private struct PendingRequest: Sendable {
-    let result: RequestResult
+    let result: AsyncOneShot<JSONValue>
     let timeoutTask: Task<Void, Never>
     let timeoutPolicy: RequestTimeoutPolicy
     let connectionEpoch: UInt64
 }
 
-private actor RequestResult {
-    private var continuation: CheckedContinuation<JSONValue, any Error>?
-    private var bufferedResult: Result<JSONValue, any Error>?
-    private var isResolved = false
+private actor AsyncOneShot<Value: Sendable> {
+    private enum State {
+        case pending
+        case waiting(CheckedContinuation<Value, any Error>)
+        case resolved(Result<Value, any Error>)
+    }
 
-    func wait() async throws -> JSONValue {
-        if let bufferedResult {
-            return try bufferedResult.get()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
+    private var state: State = .pending
+
+    func wait() async throws -> Value {
+        switch state {
+        case .pending:
+            return try await withCheckedThrowingContinuation {
+                state = .waiting($0)
+            }
+        case let .resolved(result):
+            return try result.get()
+        case .waiting:
+            preconditionFailure("AsyncOneShot supports one waiter")
         }
     }
 
-    func resolve(_ result: Result<JSONValue, any Error>) {
-        guard !isResolved else { return }
-        isResolved = true
-        if let continuation {
-            self.continuation = nil
+    func succeed(_ value: Value) {
+        resolve(.success(value))
+    }
+
+    func fail(_ error: any Error) {
+        resolve(.failure(error))
+    }
+
+    private func resolve(_ result: Result<Value, any Error>) {
+        switch state {
+        case .pending:
+            state = .resolved(result)
+        case let .waiting(continuation):
+            state = .resolved(result)
             continuation.resume(with: result)
-        } else {
-            bufferedResult = result
-        }
-    }
-}
-
-private actor WriteResult {
-    private var continuation: CheckedContinuation<Void, any Error>?
-    private var bufferedResult: Result<Void, any Error>?
-    private var isResolved = false
-
-    func wait() async throws {
-        if let bufferedResult {
-            return try bufferedResult.get()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-        }
-    }
-
-    func resolve(_ result: Result<Void, any Error>) {
-        guard !isResolved else { return }
-        isResolved = true
-        if let continuation {
-            self.continuation = nil
-            continuation.resume(with: result)
-        } else {
-            bufferedResult = result
+        case .resolved:
+            break
         }
     }
 }
@@ -1090,7 +1051,7 @@ private struct QueuedWrite: Sendable {
     let writerGeneration: UInt64
     let requestID: RPCID?
     let data: Data
-    let completion: WriteResult?
+    let completion: AsyncOneShot<Void>?
 }
 
 private struct WriterShutdownState: Sendable {
@@ -1137,15 +1098,6 @@ private actor EventDeliveryCompletion {
 private enum RequestCompletion {
     case success(JSONValue)
     case failure(any Error)
-
-    var result: Result<JSONValue, any Error> {
-        switch self {
-        case let .success(value):
-            .success(value)
-        case let .failure(error):
-            .failure(error)
-        }
-    }
 }
 
 extension JSONValue {
