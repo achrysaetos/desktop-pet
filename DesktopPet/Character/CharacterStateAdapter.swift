@@ -77,6 +77,7 @@ final class CharacterStateAdapter {
         let contextEpoch: UInt64
         let mode: CharacterMode
         let isStreaming: Bool
+        let liveAssistantSpeaking: Bool
         let hasActiveTool: Bool
         let reducedMotion: Bool
         let renderPolicy: CharacterRenderPolicy
@@ -115,6 +116,7 @@ final class CharacterStateAdapter {
     private var streamingGeneration: UInt64 = 0
     private var streamingCancellation: (any CharacterDebounceCancellation)?
     private var latestPresentation = PetPresentationState.offline
+    private var latestLiveAssistantSpeaking = false
     private var latestConfiguration = CharacterSnapshotConfiguration.default
     private var hydrated = false
 
@@ -130,10 +132,12 @@ final class CharacterStateAdapter {
 
     func hydrate(
         presentation: PetPresentationState,
+        liveAssistantSpeaking: Bool = false,
         configuration: CharacterSnapshotConfiguration
     ) {
         apply(
             presentation: presentation,
+            liveAssistantSpeaking: liveAssistantSpeaking,
             configuration: configuration,
             suppressEvents: true,
             forceSnapshot: true
@@ -143,14 +147,20 @@ final class CharacterStateAdapter {
 
     func runtimeBecameReady(
         presentation: PetPresentationState,
+        liveAssistantSpeaking: Bool = false,
         configuration: CharacterSnapshotConfiguration
     ) {
         if !hydrated {
-            hydrate(presentation: presentation, configuration: configuration)
+            hydrate(
+                presentation: presentation,
+                liveAssistantSpeaking: liveAssistantSpeaking,
+                configuration: configuration
+            )
             return
         }
         apply(
             presentation: presentation,
+            liveAssistantSpeaking: liveAssistantSpeaking,
             configuration: configuration,
             suppressEvents: true,
             forceSnapshot: true
@@ -159,14 +169,20 @@ final class CharacterStateAdapter {
 
     func update(
         presentation: PetPresentationState,
+        liveAssistantSpeaking: Bool = false,
         configuration: CharacterSnapshotConfiguration
     ) {
         guard hydrated else {
-            hydrate(presentation: presentation, configuration: configuration)
+            hydrate(
+                presentation: presentation,
+                liveAssistantSpeaking: liveAssistantSpeaking,
+                configuration: configuration
+            )
             return
         }
         apply(
             presentation: presentation,
+            liveAssistantSpeaking: liveAssistantSpeaking,
             configuration: configuration,
             suppressEvents: false,
             forceSnapshot: false
@@ -185,6 +201,7 @@ final class CharacterStateAdapter {
 
     private func apply(
         presentation: PetPresentationState,
+        liveAssistantSpeaking: Bool,
         configuration: CharacterSnapshotConfiguration,
         suppressEvents: Bool,
         forceSnapshot: Bool
@@ -216,6 +233,7 @@ final class CharacterStateAdapter {
                 suppressEvents: suppressEvents
             )
         latestPresentation = presentation
+        latestLiveAssistantSpeaking = liveAssistantSpeaking
         latestConfiguration = configuration
         publishSnapshot(force: forceSnapshot)
         for kind in pendingKinds {
@@ -332,6 +350,7 @@ final class CharacterStateAdapter {
             contextEpoch: contextEpoch,
             mode: CharacterMode(latestPresentation.health),
             isStreaming: isStreaming,
+            liveAssistantSpeaking: latestLiveAssistantSpeaking,
             hasActiveTool: latestPresentation.activeToolCount > 0,
             reducedMotion: latestConfiguration.reducedMotion,
             renderPolicy: latestConfiguration.renderPolicy,
@@ -348,7 +367,7 @@ final class CharacterStateAdapter {
             revision: snapshotRevision,
             contextEpoch: content.contextEpoch,
             mode: content.mode,
-            isStreaming: content.isStreaming,
+            isStreaming: content.isStreaming || content.liveAssistantSpeaking,
             hasActiveTool: content.hasActiveTool,
             reducedMotion: content.reducedMotion,
             renderPolicy: content.renderPolicy,

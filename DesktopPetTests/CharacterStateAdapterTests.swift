@@ -258,6 +258,140 @@ final class CharacterStateAdapterTests: XCTestCase {
         XCTAssertFalse(snapshots.last?.isStreaming == true)
     }
 
+    func testSnapshotStreamingIsOrdinaryStreamingOrLiveAssistantSpeaking() {
+        let cases: [(ordinaryStreaming: Bool, liveAssistantSpeaking: Bool, expected: Bool)] = [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ]
+
+        for testCase in cases {
+            let adapter = CharacterStateAdapter(
+                scheduler: ManualCharacterDebounceScheduler(),
+                onSnapshot: { _ in },
+                onEvent: { _ in }
+            )
+            adapter.hydrate(
+                presentation: state(
+                    health: .working,
+                    turnID: "turn-1",
+                    petOwnsTurn: true,
+                    responseRevision: 0
+                ),
+                liveAssistantSpeaking: false,
+                configuration: .default
+            )
+            adapter.update(
+                presentation: state(
+                    health: .working,
+                    turnID: "turn-1",
+                    petOwnsTurn: true,
+                    responseRevision: testCase.ordinaryStreaming ? 1 : 0
+                ),
+                liveAssistantSpeaking: testCase.liveAssistantSpeaking,
+                configuration: .default
+            )
+
+            XCTAssertEqual(
+                adapter.snapshot?.isStreaming,
+                testCase.expected,
+                "ordinary=\(testCase.ordinaryStreaming), live=\(testCase.liveAssistantSpeaking)"
+            )
+        }
+    }
+
+    func testLiveAssistantSpeakingAppliesImmediatelyWithoutOrdinaryDebounce() {
+        let scheduler = ManualCharacterDebounceScheduler()
+        var snapshots: [CharacterSnapshot] = []
+        let adapter = CharacterStateAdapter(
+            scheduler: scheduler,
+            onSnapshot: { snapshots.append($0) },
+            onEvent: { _ in }
+        )
+        adapter.hydrate(
+            presentation: state(),
+            liveAssistantSpeaking: false,
+            configuration: .default
+        )
+
+        adapter.update(
+            presentation: state(),
+            liveAssistantSpeaking: true,
+            configuration: .default
+        )
+        XCTAssertTrue(snapshots.last?.isStreaming == true)
+        XCTAssertTrue(scheduler.delays.isEmpty)
+
+        adapter.update(
+            presentation: state(),
+            liveAssistantSpeaking: false,
+            configuration: .default
+        )
+        XCTAssertFalse(snapshots.last?.isStreaming == true)
+        XCTAssertTrue(scheduler.delays.isEmpty)
+    }
+
+    func testNonSpeakingVoiceStatesDoNotSetStreamingOrPublishSemanticNoise() {
+        let states: [LiveVoiceState] = [
+            .idle,
+            .unavailable(.notConnected),
+            .requestingPermission,
+            .connecting,
+            .listening(muted: false),
+            .listening(muted: true),
+            .stopping,
+            .failed(VoiceFailure(message: "Closed", retryGate: .allowed)),
+        ]
+
+        for voiceState in states {
+            var snapshots: [CharacterSnapshot] = []
+            var events: [CharacterEvent] = []
+            let adapter = CharacterStateAdapter(
+                scheduler: ManualCharacterDebounceScheduler(),
+                onSnapshot: { snapshots.append($0) },
+                onEvent: { events.append($0) }
+            )
+            let configuration = CharacterSnapshotConfiguration(
+                reducedMotion: false,
+                renderPolicy: .active,
+                avatar: .female,
+                scale: .medium,
+                dancing: true
+            )
+            let presentation = state(
+                health: .ready,
+                taskID: "task-1",
+                activeToolCount: 2
+            )
+            adapter.hydrate(
+                presentation: presentation,
+                liveAssistantSpeaking: false,
+                configuration: configuration
+            )
+            let initialSnapshotCount = snapshots.count
+            let initialEpoch = adapter.snapshot?.contextEpoch
+
+            let voicePresentation = LiveVoicePresentation(
+                state: voiceState,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+            adapter.update(
+                presentation: presentation,
+                liveAssistantSpeaking: voicePresentation.assistantIsSpeaking,
+                configuration: configuration
+            )
+
+            XCTAssertFalse(adapter.snapshot?.isStreaming == true, "\(voiceState)")
+            XCTAssertEqual(adapter.snapshot?.contextEpoch, initialEpoch)
+            XCTAssertEqual(adapter.snapshot?.hasActiveTool, true)
+            XCTAssertEqual(adapter.snapshot?.dancing, true)
+            XCTAssertEqual(snapshots.count, initialSnapshotCount)
+            XCTAssertTrue(events.isEmpty)
+        }
+    }
+
     private func state(
         health: PetPresentationHealth = .ready,
         taskID: String? = "task-1",

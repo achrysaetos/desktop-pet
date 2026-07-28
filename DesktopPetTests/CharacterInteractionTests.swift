@@ -164,11 +164,67 @@ final class CharacterInteractionTests: XCTestCase {
         )
     }
 
-    func testStatusMenuContainsOnlyOpenAndQuit() {
-        XCTAssertEqual(
-            CharacterMenuCommand.statusCommands,
-            [.openPanel, .quit]
+    func testStatusMenuPolicyCoversEveryLiveVoiceStateExactly() {
+        let failure = VoiceFailure(message: "Closed", retryGate: .allowed)
+        let cases: [(LiveVoiceState, [CharacterMenuCommand])] = [
+            (.idle, [.openPanel, .quit]),
+            (.unavailable(.notConnected), [.openPanel, .quit]),
+            (.failed(failure), [.openPanel, .quit]),
+            (.requestingPermission, [.openPanel, .endVoice, .quit]),
+            (.connecting, [.openPanel, .endVoice, .quit]),
+            (
+                .listening(muted: false),
+                [.openPanel, .muteVoice, .endVoice, .quit]
+            ),
+            (
+                .speaking(muted: false),
+                [.openPanel, .muteVoice, .endVoice, .quit]
+            ),
+            (
+                .listening(muted: true),
+                [.openPanel, .unmuteVoice, .endVoice, .quit]
+            ),
+            (
+                .speaking(muted: true),
+                [.openPanel, .unmuteVoice, .endVoice, .quit]
+            ),
+            (.stopping, [.openPanel, .endVoice, .quit]),
+        ]
+
+        for (state, expected) in cases {
+            XCTAssertEqual(CharacterStatusMenuPolicy.commands(for: state), expected)
+        }
+        XCTAssertFalse(
+            CharacterStatusMenuPolicy.isEnabled(.endVoice, for: .stopping)
         )
+        XCTAssertTrue(
+            CharacterStatusMenuPolicy.isEnabled(.openPanel, for: .stopping)
+        )
+        XCTAssertTrue(
+            CharacterStatusMenuPolicy.isEnabled(.quit, for: .stopping)
+        )
+    }
+
+    func testStatusVoiceActionsRouteOnlyToSynchronousMuteAndEndMethods() {
+        let session = CharacterVoiceSessionSpy()
+
+        XCTAssertTrue(
+            CharacterStatusMenuActionDispatcher.perform(.muteVoice, session: session)
+        )
+        XCTAssertTrue(
+            CharacterStatusMenuActionDispatcher.perform(.unmuteVoice, session: session)
+        )
+        XCTAssertTrue(
+            CharacterStatusMenuActionDispatcher.perform(.endVoice, session: session)
+        )
+        XCTAssertFalse(
+            CharacterStatusMenuActionDispatcher.perform(.openPanel, session: session)
+        )
+        XCTAssertFalse(
+            CharacterStatusMenuActionDispatcher.perform(.quit, session: session)
+        )
+
+        XCTAssertEqual(session.actions, ["toggle-mute", "toggle-mute", "end-voice"])
     }
 
     func testCoordinatorMapsPreferencesToRendererConfiguration() {
@@ -333,4 +389,17 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
         directInteractionChanges.append(isActive)
     }
 
+}
+
+@MainActor
+private final class CharacterVoiceSessionSpy: CharacterVoiceSessionControlling {
+    private(set) var actions: [String] = []
+
+    func toggleVoiceMute() {
+        actions.append("toggle-mute")
+    }
+
+    func endVoice() {
+        actions.append("end-voice")
+    }
 }

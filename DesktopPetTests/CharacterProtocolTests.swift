@@ -2,6 +2,41 @@ import XCTest
 @testable import DesktopPet
 
 final class CharacterProtocolTests: XCTestCase {
+    func testVoiceSemanticsDoNotExpandCharacterProtocolV3() throws {
+        XCTAssertEqual(CharacterProtocol.version, 3)
+        let snapshot = CharacterSnapshot(
+            revision: 1,
+            contextEpoch: 2,
+            mode: .ready,
+            isStreaming: true,
+            hasActiveTool: false,
+            reducedMotion: false,
+            renderPolicy: .active,
+            avatar: .female,
+            scale: .medium
+        )
+        let event = CharacterEvent(
+            sequence: 1,
+            contextEpoch: 2,
+            kind: .turnCompleted
+        )
+        let forbiddenKeys = [
+            "audio",
+            "sdp",
+            "caption",
+            "voiceState",
+            "threadID",
+            "realtimeSessionID",
+        ]
+
+        let snapshotObject = try jsonObject(snapshot)
+        let eventObject = try jsonObject(event)
+        for key in forbiddenKeys {
+            XCTAssertNil(snapshotObject[key], "snapshot exposed \(key)")
+            XCTAssertNil(eventObject[key], "event exposed \(key)")
+        }
+    }
+
     func testSnapshotAndEventsEncodeExactCanonicalWireShape() throws {
         let snapshot = CharacterSnapshot(
             revision: UInt64.max,

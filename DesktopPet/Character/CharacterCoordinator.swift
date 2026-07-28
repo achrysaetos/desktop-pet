@@ -57,6 +57,21 @@ enum CharacterRenderLifecycleEvent: Equatable, Sendable {
     }
 }
 
+enum LiveVoiceLifecyclePolicy {
+    static func endReason(
+        forWorkspaceNotification name: Notification.Name
+    ) -> LiveVoiceEndReason? {
+        switch name {
+        case NSWorkspace.willSleepNotification:
+            .systemSleep
+        case NSWorkspace.sessionDidResignActiveNotification:
+            .sessionLock
+        default:
+            nil
+        }
+    }
+}
+
 struct CharacterRenderLifecycleState: Equatable, Sendable {
     private(set) var isScreenAsleep = false
     private(set) var isCharacterOccluded = false
@@ -178,7 +193,9 @@ final class CharacterCoordinator: NSObject {
         webViewHost?.dispose()
         webViewHost = nil
         characterPanel?.interactionOverlay.delegate = nil
+        session.liveVoice.installMediaMount(nil)
         characterPanel?.orderOut(nil)
+        characterPanel?.close()
         characterPanel = nil
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
@@ -197,6 +214,7 @@ final class CharacterCoordinator: NSObject {
         }
 
         characterPanel = CharacterPanel(frame: frame, rendererView: nativeFallbackView)
+        session.liveVoice.installMediaMount(characterPanel)
         characterPanel.interactionOverlay.delegate = self
         characterPanel.ignoresMouseEvents = preferences.clickThrough
         conversationController = ConversationPanelController(session: session)
@@ -213,6 +231,7 @@ final class CharacterCoordinator: NSObject {
         )
         stateAdapter.hydrate(
             presentation: session.presentationState,
+            liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
             configuration: currentSnapshotConfiguration()
         )
 
@@ -242,6 +261,8 @@ final class CharacterCoordinator: NSObject {
                 }
                 self.stateAdapter.update(
                     presentation: presentation,
+                    liveAssistantSpeaking:
+                        self.session.liveVoice.presentation.assistantIsSpeaking,
                     configuration: self.currentSnapshotConfiguration()
                 )
                 if hasAttention {
@@ -259,6 +280,20 @@ final class CharacterCoordinator: NSObject {
                 if !collapsed {
                     self.positionPetPanel()
                 }
+            }
+            .store(in: &cancellables)
+
+        session.liveVoice.$presentation
+            .map(\.assistantIsSpeaking)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] assistantIsSpeaking in
+                guard let self, !self.disposed else { return }
+                self.stateAdapter.update(
+                    presentation: self.session.presentationState,
+                    liveAssistantSpeaking: assistantIsSpeaking,
+                    configuration: self.currentSnapshotConfiguration()
+                )
             }
             .store(in: &cancellables)
 
@@ -293,6 +328,22 @@ final class CharacterCoordinator: NSObject {
             }
             .store(in: &cancellables)
 
+        workspaceNotifications.publisher(for: NSWorkspace.willSleepNotification)
+            .merge(
+                with: workspaceNotifications.publisher(
+                    for: NSWorkspace.sessionDidResignActiveNotification
+                )
+            )
+            .compactMap {
+                LiveVoiceLifecyclePolicy.endReason(
+                    forWorkspaceNotification: $0.name
+                )
+            }
+            .sink { [weak self] reason in
+                self?.session.stopVoiceForLifecycle(reason)
+            }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(
             for: NSWindow.didChangeOcclusionStateNotification,
             object: characterPanel
@@ -310,26 +361,34 @@ final class CharacterCoordinator: NSObject {
             accessibilityDescription: "Desktop Pet"
         )
         item.button?.toolTip = "Desktop Pet"
-        statusItem = item
-        rebuildStatusMenu()
-    }
-
-    private func rebuildStatusMenu() {
-        statusItem?.menu = makeMenu(commands: CharacterMenuCommand.statusCommands)
-    }
-
-    private func makeMenu(commands: [CharacterMenuCommand]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for command in commands {
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+        updateStatusMenu(menu)
+    }
+
+    private func updateStatusMenu(_ menu: NSMenu) {
+        let state = session.liveVoice.state
+        menu.removeAllItems()
+        for command in CharacterStatusMenuPolicy.commands(for: state) {
+            let item: NSMenuItem
             switch command {
             case .openPanel:
-                menu.addItem(menuItem("Open Panel", action: #selector(openPanelAction(_:))))
+                item = menuItem("Open Panel", action: #selector(openPanelAction(_:)))
+            case .muteVoice:
+                item = menuItem("Mute", action: #selector(muteVoiceAction(_:)))
+            case .unmuteVoice:
+                item = menuItem("Unmute", action: #selector(unmuteVoiceAction(_:)))
+            case .endVoice:
+                item = menuItem("End Voice", action: #selector(endVoiceAction(_:)))
             case .quit:
-                menu.addItem(menuItem("Quit", action: #selector(quit(_:))))
+                item = menuItem("Quit", action: #selector(quit(_:)))
             }
+            item.isEnabled = CharacterStatusMenuPolicy.isEnabled(command, for: state)
+            menu.addItem(item)
         }
-        return menu
     }
 
     private func menuItem(
@@ -398,6 +457,7 @@ final class CharacterCoordinator: NSObject {
         guard !disposed else { return }
         stateAdapter.update(
             presentation: session.presentationState,
+            liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
             configuration: currentSnapshotConfiguration()
         )
     }
@@ -530,6 +590,18 @@ final class CharacterCoordinator: NSObject {
         openPetPanelFromUser()
     }
 
+    @objc private func muteVoiceAction(_ sender: Any?) {
+        CharacterStatusMenuActionDispatcher.perform(.muteVoice, session: session)
+    }
+
+    @objc private func unmuteVoiceAction(_ sender: Any?) {
+        CharacterStatusMenuActionDispatcher.perform(.unmuteVoice, session: session)
+    }
+
+    @objc private func endVoiceAction(_ sender: Any?) {
+        CharacterStatusMenuActionDispatcher.perform(.endVoice, session: session)
+    }
+
     private func setClickThrough(_ enabled: Bool) {
         guard preferences.clickThrough != enabled else { return }
         preferences.clickThrough = enabled
@@ -627,6 +699,13 @@ final class CharacterCoordinator: NSObject {
     }
 }
 
+extension CharacterCoordinator: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu, !disposed else { return }
+        updateStatusMenu(menu)
+    }
+}
+
 extension CharacterCoordinator: CharacterInteractionOverlayDelegate {
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay) {
         if petPanelController.isVisible,
@@ -720,6 +799,7 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
         if case .ready = message {
             stateAdapter.runtimeBecameReady(
                 presentation: session.presentationState,
+                liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
                 configuration: currentSnapshotConfiguration()
             )
         }
