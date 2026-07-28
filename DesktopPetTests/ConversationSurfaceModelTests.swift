@@ -229,7 +229,10 @@ final class ConversationSurfaceModelTests: XCTestCase {
             responseText: { "" }
         )
         XCTAssertTrue(model.messages.isEmpty)
-        XCTAssertEqual(model.liveStatus?.text, "Approval needed — open Settings.")
+        XCTAssertEqual(
+            model.liveStatus?.text,
+            "Approval needed in the attention panel."
+        )
 
         model.consume(
             presentation(health: .ready, turnID: nil, responseRevision: 1, turnStatus: .completed),

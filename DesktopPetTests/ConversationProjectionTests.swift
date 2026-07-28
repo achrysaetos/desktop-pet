@@ -258,7 +258,10 @@ final class ConversationProjectionTests: XCTestCase {
         let attention = try XCTUnwrap(projection.liveStatus)
 
         XCTAssertEqual(attention.id, connecting.id)
-        XCTAssertEqual(attention.text, "Approval needed — open Settings.")
+        XCTAssertEqual(
+            attention.text,
+            "Approval needed in the attention panel."
+        )
         XCTAssertTrue(projection.visibleMessages(at: now).isEmpty)
 
         projection.consume(

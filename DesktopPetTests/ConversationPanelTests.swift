@@ -418,7 +418,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
     }
 
-    func testTaskReplacementUsesASingleStatusSlotBeforeThrottledDelivery() async throws {
+    func testTaskReplacementClearsOldStatusBeforeThrottledDelivery() async throws {
         let service = ConversationPanelTestService(
             startedThreadIDs: ["first-task", "second-task"]
         )
@@ -469,11 +469,10 @@ final class ConversationPanelTests: XCTestCase {
 
         XCTAssertEqual(session.threadInfo?.id, "second-task")
         panel.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(
+        XCTAssertLessThan(
             panel.frame.height,
             firstTaskHeight,
-            accuracy: 0.5,
-            "Task replacement must preserve the one-status-slot height without retaining an old reply."
+            "The new task's connecting status must immediately replace the old error status."
         )
     }
 

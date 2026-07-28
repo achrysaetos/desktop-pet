@@ -9,6 +9,9 @@ struct DesktopPetApp: App {
         Settings {
             EmptyView()
         }
+        .commands {
+            CommandGroup(replacing: .appSettings) {}
+        }
     }
 }
 
