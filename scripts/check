@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+node --test VoiceTests/*.test.mjs
+
+xcodebuild test \
+  -project DesktopPet.xcodeproj \
+  -scheme DesktopPet \
+  -destination 'platform=macOS' \
+  CODE_SIGNING_ALLOWED=NO
+
+xcodebuild build \
+  -project DesktopPet.xcodeproj \
+  -scheme DesktopPet \
+  -configuration Release \
+  CODE_SIGNING_ALLOWED=NO
+
+(
+  cd Character
+  npm run check
+)

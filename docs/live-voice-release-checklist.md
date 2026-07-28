@@ -7,6 +7,14 @@ All automated gates pass
 
 Record the exact Codex version, macOS version, input and output routes, and whether the backend path was usable. A fake-server pass is not evidence of live WebRTC.
 
+## Automated gate
+
+- [ ] Run [the canonical repository gate](../scripts/check) with `./scripts/check` and attach its complete output to the release record.
+
+The remaining checks are manual release evidence; the automated gate does not
+replace microphone hardware, TCC, route, real-backend, Instruments, or SQLite
+observation.
+
 ## Hardware and permissions
 
 - [ ] Exercise the built-in microphone and speaker, a wired headset, and Bluetooth input/output when available.

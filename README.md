@@ -24,14 +24,12 @@ npm ci
 
 Open `DesktopPet.xcodeproj`, select the `DesktopPet` scheme, and Run. The accessory app has no Dock icon. A draggable VRM character appears near the upper-right of the main display and joins every Space. Xcode builds the renderer from the existing local dependencies; it never installs packages or accesses the network. If dependencies are missing, the build prints the recovery command above.
 
-From the command line:
+Run the repository-wide automated gate from the project root. It runs both
+Node voice suites, the full Swift test suite, a Release build, and the complete
+Character renderer check:
 
 ```sh
-xcodebuild test \
-  -project DesktopPet.xcodeproj \
-  -scheme DesktopPet \
-  -destination 'platform=macOS' \
-  CODE_SIGNING_ALLOWED=NO
+./scripts/check
 ```
 
 ## Folder and task management
@@ -117,12 +115,9 @@ cd Character
 npm run dev
 ```
 
-Run the complete renderer gate—including tests, typechecking, development build, production build, and deterministic production-bundle verification—with:
-
-```sh
-cd Character
-npm run check
-```
+The repository-wide automated gate above includes the complete renderer
+gate: tests, typechecking, development build, production build, and
+deterministic production-bundle verification.
 
 Production uses only local, hash-verified assets under `Character/public`. The WebView receives semantic state such as `working`, `streaming`, or `needsApproval`; prompt text, response text, paths, tool arguments, approval details, credentials, raw errors, and Codex protocol traffic never cross the bridge. Navigation, popups, downloads, capture, file selection, authentication prompts, and remote executable references are denied. The immutable VRM binaries retain their inert license/source metadata, including source URLs, but CSP and file-scoped WebKit access prevent runtime network use.
 
