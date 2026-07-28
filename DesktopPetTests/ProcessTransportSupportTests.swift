@@ -116,6 +116,40 @@ final class ProcessTransportSupportTests: XCTestCase {
         }
     }
 
+    func testProbeAndLaunchUseTheSameResolvedExecutable() async throws {
+        let target = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            printf '{"launched":true}\\n'
+            while :; do /bin/sleep 1; done
+            """
+        )
+        let link = try TemporarySymlink(target: target.url)
+        defer {
+            link.remove()
+            target.remove()
+        }
+        let observed = URLRecorder()
+        let transport = ProcessRPCTransport(
+            executableURL: link.url,
+            workingDirectoryURL: target.url.deletingLastPathComponent(),
+            environmentProvider: { [:] },
+            versionProbe: { url, _ in
+                await observed.record(url)
+                return .verified
+            }
+        )
+
+        _ = try await transport.start { _ in }
+        await transport.stop()
+
+        let observedURL = await observed.value
+        XCTAssertEqual(
+            observedURL,
+            target.url.resolvingSymlinksInPath().standardizedFileURL
+        )
+    }
+
     func testProcessTransportPreservesLargeOrderedBurst() async throws {
         let script = try TemporaryExecutable(
             body: """
@@ -356,7 +390,7 @@ final class ProcessTransportSupportTests: XCTestCase {
 
         await gate.open()
         _ = try await firstStart.value
-        try await waitForTransportFile(at: launchFileURL, for: .seconds(1))
+        try await waitForTransportLineCount(1, in: launchFileURL, for: .seconds(1))
         await transport.stop()
         let launches = try String(contentsOf: launchFileURL, encoding: .utf8)
         XCTAssertEqual(launches.split(whereSeparator: { $0.isNewline }).count, 1)
@@ -650,6 +684,23 @@ final class ProcessTransportSupportTests: XCTestCase {
     }
 }
 
+private struct TemporarySymlink {
+    let url: URL
+
+    init(target: URL) throws {
+        url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("desktop-pet-test-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(
+            at: url,
+            withDestinationURL: target
+        )
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
 private struct TemporaryExecutable {
     let url: URL
 
@@ -681,6 +732,14 @@ private actor LaunchInvocationRecorder {
     private(set) var value: LaunchInvocation?
 
     func record(_ value: LaunchInvocation) {
+        self.value = value
+    }
+}
+
+private actor URLRecorder {
+    private(set) var value: URL?
+
+    func record(_ value: URL) {
         self.value = value
     }
 }

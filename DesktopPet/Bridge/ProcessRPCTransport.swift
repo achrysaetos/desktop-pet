@@ -248,6 +248,9 @@ actor ProcessRPCTransport: RPCTransport {
         generation += 1
         let activeGeneration = generation
         lifecycle = .starting(activeGeneration)
+        let launchExecutableURL = executableURL
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
         var started = false
         defer {
             if !started, activeGeneration == generation {
@@ -256,8 +259,8 @@ actor ProcessRPCTransport: RPCTransport {
             }
         }
 
-        guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
-            throw ProcessTransportError.missingExecutable(executableURL.path)
+        guard FileManager.default.isExecutableFile(atPath: launchExecutableURL.path) else {
+            throw ProcessTransportError.missingExecutable(launchExecutableURL.path)
         }
         var isDirectory: ObjCBool = false
         guard
@@ -277,7 +280,7 @@ actor ProcessRPCTransport: RPCTransport {
         let environment = try await environmentProvider()
         try Task.checkCancellation()
         guard activeGeneration == generation else { throw CancellationError() }
-        let preflight = try await versionProbe(executableURL, environment)
+        let preflight = try await versionProbe(launchExecutableURL, environment)
         try Task.checkCancellation()
         guard activeGeneration == generation else { throw CancellationError() }
         let selection = CodexLaunchPolicy.select(
@@ -289,7 +292,7 @@ actor ProcessRPCTransport: RPCTransport {
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
-        child.executableURL = executableURL
+        child.executableURL = launchExecutableURL
         child.arguments = selection.arguments
         child.currentDirectoryURL = workingDirectoryURL
         let delivery = TransportEventDelivery(handler: eventHandler)
