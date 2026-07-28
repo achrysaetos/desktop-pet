@@ -27,8 +27,6 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
 }
 
 actor CodexAppServer {
-    private static let verifiedVersion = "0.144.4"
-
     private let transport: any RPCTransport
     private let requestTimeout: Duration
 
@@ -55,29 +53,37 @@ actor CodexAppServer {
         }
 
         self.eventHandler = eventHandler
-        _ = try await transport.start { [weak self] event in
+        let startInfo = try await transport.start { [weak self] event in
             await self?.handle(event)
         }
 
         do {
             let result = try await request(
                 method: "initialize",
-                params: CodexRequestFactory.initializeParams
+                params: CodexRequestFactory.initializeParams(
+                    realtimeEnabled: startInfo.launchMode == .realtimeV3
+                )
             )
             try await transport.send(
                 RPCWireEncoder.notification(method: "initialized")
             )
 
             let userAgent = result["userAgent"]?.stringValue
-            detectedVersion = Self.extractVersion(from: userAgent ?? "") ?? "unknown"
-            let warning = detectedVersion == Self.verifiedVersion
-                ? nil
-                : "Verified with Codex \(Self.verifiedVersion); detected \(detectedVersion)."
+            detectedVersion = CodexVersionPolicy.userAgentVersion(in: userAgent ?? "") ?? "unknown"
+            let liveVoiceAvailability = Self.liveVoiceAvailability(
+                startInfo: startInfo,
+                initializedVersion: detectedVersion
+            )
+            let warning = Self.compatibilityWarning(
+                startInfo: startInfo,
+                initializedVersion: detectedVersion
+            )
             let info = ConnectionInfo(
                 codexVersion: detectedVersion,
                 codexHome: result["codexHome"]?.stringValue,
                 userAgent: userAgent,
-                warning: warning
+                warning: warning,
+                liveVoiceAvailability: liveVoiceAvailability
             )
             connected = true
             await publish(.connected(info))
@@ -473,12 +479,57 @@ actor CodexAppServer {
         return ThreadRuntimeStatus(rawValue)
     }
 
-    private static func extractVersion(from text: String) -> String? {
-        guard let range = text.range(
-            of: #"\d+\.\d+\.\d+"#,
-            options: .regularExpression
-        ) else { return nil }
-        return String(text[range])
+    private static func liveVoiceAvailability(
+        startInfo: RPCTransportStartInfo,
+        initializedVersion: String
+    ) -> LiveVoiceAvailability {
+        switch startInfo.preflight {
+        case .verified where startInfo.launchMode == .realtimeV3:
+            guard CodexVersionPolicy.isExactVerifiedRelease(initializedVersion) else {
+                return .unavailable(
+                    .launchVersionDisagreement(
+                        expected: CodexVersionPolicy.verifiedVersion,
+                        preflight: CodexVersionPolicy.verifiedVersion,
+                        initialized: initializedVersion
+                    )
+                )
+            }
+            return .available
+        case let .unsupported(version):
+            if version != nil {
+                return .unavailable(
+                    .unsupportedCodexVersion(
+                        expected: CodexVersionPolicy.verifiedVersion,
+                        detected: initializedVersion
+                    )
+                )
+            }
+            return .unavailable(
+                .versionCheckUnavailable(expected: CodexVersionPolicy.verifiedVersion)
+            )
+        case .unavailable, .verified:
+            return .unavailable(
+                .versionCheckUnavailable(expected: CodexVersionPolicy.verifiedVersion)
+            )
+        }
+    }
+
+    private static func compatibilityWarning(
+        startInfo: RPCTransportStartInfo,
+        initializedVersion: String
+    ) -> String? {
+        let expected = CodexVersionPolicy.verifiedVersion
+        let launchAndInitializeAgree: Bool
+        switch startInfo.preflight {
+        case .verified:
+            launchAndInitializeAgree = initializedVersion == expected
+        case let .unsupported(version):
+            launchAndInitializeAgree = version == initializedVersion
+        case .unavailable:
+            launchAndInitializeAgree = false
+        }
+        guard initializedVersion != expected || !launchAndInitializeAgree else { return nil }
+        return "Verified with Codex \(expected); detected \(initializedVersion)."
     }
 }
 

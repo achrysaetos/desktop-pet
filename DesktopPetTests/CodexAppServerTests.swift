@@ -2,8 +2,13 @@ import XCTest
 @testable import DesktopPet
 
 final class CodexAppServerTests: XCTestCase {
-    func testConnectWaitsForInitializeResponseBeforeInitializedNotification() async throws {
-        let transport = TestRPCTransport()
+    func testConnectUsesRealtimeInitializeOnlyForVerifiedRealtimeLaunch() async throws {
+        let transport = TestRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .realtimeV3,
+                preflight: .verified
+            )
+        )
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
 
@@ -15,7 +20,7 @@ final class CodexAppServerTests: XCTestCase {
             return XCTFail("Expected initialize request")
         }
         XCTAssertEqual(method, "initialize")
-        XCTAssertEqual(params, CodexRequestFactory.initializeParams)
+        XCTAssertEqual(params, CodexRequestFactory.initializeParams(realtimeEnabled: true))
 
         await transport.receive(
             try RPCWireEncoder.response(
@@ -24,7 +29,7 @@ final class CodexAppServerTests: XCTestCase {
                     "codexHome": .string("/Users/test/.codex"),
                     "platformFamily": .string("unix"),
                     "platformOs": .string("macos"),
-                    "userAgent": .string("codex-app-server/0.144.4"),
+                    "userAgent": .string("codex-app-server/0.145.0"),
                 ])
             )
         )
@@ -36,9 +41,154 @@ final class CodexAppServerTests: XCTestCase {
             .notification(method: "initialized", params: .object([:]))
         )
         let info = try await connect.value
-        XCTAssertEqual(info.codexVersion, "0.144.4")
+        XCTAssertEqual(info.codexVersion, "0.145.0")
         XCTAssertEqual(info.codexHome, "/Users/test/.codex")
         XCTAssertNil(info.warning)
+        XCTAssertEqual(info.liveVoiceAvailability, .available)
+    }
+
+    func testConnectKeepsVoiceUnavailableAfterTextOnlyLaunchEvenWithExactInitializedVersion() async throws {
+        let transport = TestRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .textOnly,
+                preflight: .unsupported(version: "0.144.4")
+            )
+        )
+        let info = try await connect(
+            transport: transport,
+            initializedUserAgent: "codex-app-server/0.145.0"
+        )
+
+        XCTAssertEqual(
+            info.liveVoiceAvailability,
+            .unavailable(
+                .unsupportedCodexVersion(expected: "0.145.0", detected: "0.145.0")
+            )
+        )
+    }
+
+    func testConnectRejectsSuffixedInitializedVersionsForRealtimeLaunch() async throws {
+        for version in ["0.145.0-alpha", "0.145.0-dev", "0.145.0+local"] {
+            let transport = TestRPCTransport(
+                startInfo: RPCTransportStartInfo(
+                    launchMode: .realtimeV3,
+                    preflight: .verified
+                )
+            )
+            let info = try await connect(
+                transport: transport,
+                initializedUserAgent: "codex-app-server/\(version)",
+                expectedInitializeParams: CodexRequestFactory.initializeParams(realtimeEnabled: true)
+            )
+
+            XCTAssertEqual(info.codexVersion, version)
+            XCTAssertEqual(
+                info.liveVoiceAvailability,
+                .unavailable(
+                    .launchVersionDisagreement(
+                        expected: "0.145.0",
+                        preflight: "0.145.0",
+                        initialized: version
+                    )
+                )
+            )
+            XCTAssertNotNil(info.warning)
+        }
+    }
+
+    func testConnectKeepsTextConnectionUsableForVerifiedLaunchAndInitializedMismatch() async throws {
+        let transport = TestRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .realtimeV3,
+                preflight: .verified
+            )
+        )
+        let info = try await connect(
+            transport: transport,
+            initializedUserAgent: "codex-app-server/0.144.4",
+            expectedInitializeParams: CodexRequestFactory.initializeParams(realtimeEnabled: true)
+        )
+
+        XCTAssertEqual(
+            info.liveVoiceAvailability,
+            .unavailable(
+                .launchVersionDisagreement(
+                    expected: "0.145.0",
+                    preflight: "0.145.0",
+                    initialized: "0.144.4"
+                )
+            )
+        )
+        XCTAssertNotNil(info.warning)
+    }
+
+    func testConnectRejectsMissingInitializedVersionForVerifiedRealtimeLaunch() async throws {
+        let transport = TestRPCTransport(
+            startInfo: RPCTransportStartInfo(
+                launchMode: .realtimeV3,
+                preflight: .verified
+            )
+        )
+        let info = try await connect(
+            transport: transport,
+            initializedUserAgent: nil,
+            expectedInitializeParams: CodexRequestFactory.initializeParams(realtimeEnabled: true)
+        )
+
+        XCTAssertEqual(info.codexVersion, "unknown")
+        XCTAssertEqual(
+            info.liveVoiceAvailability,
+            .unavailable(
+                .launchVersionDisagreement(
+                    expected: "0.145.0",
+                    preflight: "0.145.0",
+                    initialized: "unknown"
+                )
+            )
+        )
+        XCTAssertNotNil(info.warning)
+    }
+
+    func testConnectUsesTextCapabilitiesForFailedAndUnparseablePreflight() async throws {
+        for preflight in [CodexVersionPreflight.unavailable, .unsupported(version: nil)] {
+            let transport = TestRPCTransport(
+                startInfo: RPCTransportStartInfo(
+                    launchMode: .textOnly,
+                    preflight: preflight
+                )
+            )
+            let info = try await connect(
+                transport: transport,
+                initializedUserAgent: "codex-app-server/0.144.4",
+                expectedInitializeParams: CodexRequestFactory.initializeParams(realtimeEnabled: false)
+            )
+
+            XCTAssertEqual(
+                info.liveVoiceAvailability,
+                .unavailable(.versionCheckUnavailable(expected: "0.145.0"))
+            )
+        }
+    }
+
+    func testConnectWarnsWhenUnavailablePreflightDisagreesWithExactInitializedVersion() async throws {
+        for preflight in [CodexVersionPreflight.unavailable, .unsupported(version: nil)] {
+            let transport = TestRPCTransport(
+                startInfo: RPCTransportStartInfo(
+                    launchMode: .textOnly,
+                    preflight: preflight
+                )
+            )
+            let info = try await connect(
+                transport: transport,
+                initializedUserAgent: "codex-app-server/0.145.0"
+            )
+
+            XCTAssertEqual(
+                info.liveVoiceAvailability,
+                .unavailable(.versionCheckUnavailable(expected: "0.145.0"))
+            )
+            XCTAssertNotNil(info.warning)
+        }
     }
 
     func testExplicitResumeLeavesUnavailableFallbackToTheCaller() async throws {
@@ -865,6 +1015,39 @@ final class CodexAppServerTests: XCTestCase {
         }
         await server.disconnect()
         XCTAssertEqual(deltas, (0..<750).map(String.init))
+    }
+
+    private func connect(
+        transport: TestRPCTransport,
+        initializedUserAgent: String?,
+        expectedInitializeParams: JSONValue? = nil
+    ) async throws -> ConnectionInfo {
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let connection = Task { try await server.connect { _ in } }
+        let requestValue = await outgoing.next()
+        let requestData = try XCTUnwrap(requestValue)
+        guard case let .request(id, method, params) = try RPCMessageCodec.decode(requestData) else {
+            XCTFail("Expected initialize request")
+            throw NSError(domain: "CodexAppServerTests", code: 1)
+        }
+        XCTAssertEqual(method, "initialize")
+        XCTAssertEqual(
+            params,
+            expectedInitializeParams ?? CodexRequestFactory.initializeParams(realtimeEnabled: false)
+        )
+        var initializeResult: [String: JSONValue] = [:]
+        if let initializedUserAgent {
+            initializeResult["userAgent"] = .string(initializedUserAgent)
+        }
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: id,
+                result: .object(initializeResult)
+            )
+        )
+        _ = await outgoing.next()
+        return try await connection.value
     }
 
     private func completeHandshake(

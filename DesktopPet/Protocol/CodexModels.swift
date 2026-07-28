@@ -5,6 +5,7 @@ struct ConnectionInfo: Equatable, Sendable {
     let codexHome: String?
     let userAgent: String?
     let warning: String?
+    let liveVoiceAvailability: LiveVoiceAvailability
 }
 
 struct ThreadSummary: Equatable, Identifiable, Sendable {

@@ -310,7 +310,15 @@ private actor PanelTestService: CodexServing {
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo {
-        ConnectionInfo(codexVersion: "test", codexHome: nil, userAgent: nil, warning: nil)
+        ConnectionInfo(
+            codexVersion: "test",
+            codexHome: nil,
+            userAgent: nil,
+            warning: nil,
+            liveVoiceAvailability: .unavailable(
+                .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
+            )
+        )
     }
 
     func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { [] }

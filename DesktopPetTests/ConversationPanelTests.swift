@@ -912,7 +912,15 @@ private actor ConversationPanelTestService: CodexServing {
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo {
         self.eventHandler = eventHandler
-        return ConnectionInfo(codexVersion: "test", codexHome: nil, userAgent: nil, warning: nil)
+        return ConnectionInfo(
+            codexVersion: "test",
+            codexHome: nil,
+            userAgent: nil,
+            warning: nil,
+            liveVoiceAvailability: .unavailable(
+                .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
+            )
+        )
     }
 
     func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { [] }

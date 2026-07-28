@@ -2,20 +2,96 @@ import XCTest
 @testable import DesktopPet
 
 final class CodexRequestFactoryTests: XCTestCase {
-    func testInitializeAdvertisesOnlyClientInfoAndFormElicitation() {
-        let params = CodexRequestFactory.initializeParams
-
-        XCTAssertEqual(params["clientInfo"]?["name"], .string("macos_pet"))
-        XCTAssertEqual(params["clientInfo"]?["title"], .string("macOS Pet"))
-        XCTAssertEqual(params["clientInfo"]?["version"], .string("0.1.0"))
+    func testInitializeUsesExactTextAndRealtimeCapabilities() {
         XCTAssertEqual(
-            params["capabilities"]?["mcpServerOpenaiFormElicitation"],
-            .bool(true)
+            CodexRequestFactory.initializeParams(realtimeEnabled: false),
+            .object([
+                "clientInfo": .object([
+                    "name": .string("macos_pet"),
+                    "title": .string("macOS Pet"),
+                    "version": .string("0.1.0"),
+                ]),
+                "capabilities": .object([
+                    "mcpServerOpenaiFormElicitation": .bool(true),
+                ]),
+            ])
         )
-        XCTAssertNil(params["capabilities"]?["experimentalApi"])
-        XCTAssertNil(params["capabilities"]?["optOutNotificationMethods"])
-        XCTAssertNil(params["attestation"])
-        XCTAssertEqual(params.objectValue?.count, 2)
+        XCTAssertEqual(
+            CodexRequestFactory.initializeParams(realtimeEnabled: true),
+            .object([
+                "clientInfo": .object([
+                    "name": .string("macos_pet"),
+                    "title": .string("macOS Pet"),
+                    "version": .string("0.1.0"),
+                ]),
+                "capabilities": .object([
+                    "experimentalApi": .bool(true),
+                    "mcpServerOpenaiFormElicitation": .bool(true),
+                    "optOutNotificationMethods": .array([
+                        .string("thread/realtime/outputAudio/delta"),
+                    ]),
+                ]),
+            ])
+        )
+    }
+
+    func testRealtimeStartAndStopRequestsUseOnlyV3WebRTCFields() throws {
+        let start = try CodexRequestFactory.startRealtimeParams(
+            threadID: "thread-1",
+            offerSDP: "v=0\r\n"
+        )
+        XCTAssertEqual(
+            start,
+            .object([
+                "threadId": .string("thread-1"),
+                "version": .string("v3"),
+                "outputModality": .string("audio"),
+                "transport": .object([
+                    "type": .string("webrtc"),
+                    "sdp": .string("v=0\r\n"),
+                ]),
+            ])
+        )
+        [
+            "model",
+            "prompt",
+            "realtimeSessionId",
+            "voice",
+            "includeStartupContext",
+            "initialItems",
+            "clientManagedHandoffs",
+            "flushTranscriptTailOnSessionEnd",
+            "codexResponsesAsItems",
+            "codexResponseItemPrefix",
+            "codexResponseHandoffMode",
+        ].forEach { XCTAssertNil(start[$0]) }
+        XCTAssertEqual(
+            CodexRequestFactory.stopRealtimeParams(threadID: "thread-1"),
+            .object(["threadId": .string("thread-1")])
+        )
+    }
+
+    func testRealtimeStartEnforcesTheExactSDPByteBoundary() throws {
+        let maximumSDP = String(repeating: "s", count: 256 * 1024)
+        XCTAssertNoThrow(
+            try CodexRequestFactory.startRealtimeParams(
+                threadID: "thread-1",
+                offerSDP: maximumSDP
+            )
+        )
+
+        XCTAssertThrowsError(
+            try CodexRequestFactory.startRealtimeParams(
+                threadID: "thread-1",
+                offerSDP: maximumSDP + "s"
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? RealtimeRequestError,
+                .offerSDPTooLarge(maximumBytes: 262_144)
+            )
+            XCTAssertFalse(error.localizedDescription.contains(maximumSDP))
+        }
     }
 
     func testThreadRequestsContainNoConfigurationOverrides() {

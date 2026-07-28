@@ -2052,7 +2052,10 @@ private actor FakeCodexService: CodexServing {
             codexVersion: "0.144.4",
             codexHome: "/Users/test/.codex",
             userAgent: "test",
-            warning: nil
+            warning: nil,
+            liveVoiceAvailability: .unavailable(
+                .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
+            )
         )
     }
 
