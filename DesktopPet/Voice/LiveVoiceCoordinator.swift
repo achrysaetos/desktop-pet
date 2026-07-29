@@ -213,12 +213,9 @@ final class LiveVoiceCoordinator: ObservableObject {
             session.startupTask?.cancel()
             guard session.teardownTask == nil else { return }
             session.deadlineTask?.cancel()
-            let localStop = session.host.stopLocalMedia()
-            session.host.dispose()
-            let close = session.host.closeTransport()
+            let localStop = session.host.stopAndDispose()
             session.ensureRemoteCleanup()
             _ = await localStop.value
-            await close.value
         }
     }
 
@@ -746,10 +743,8 @@ final class LiveVoiceCoordinator: ObservableObject {
         session.startupTask?.cancel()
         session.deadlineTask?.cancel()
         session.deadlineTask = nil
-        let localStop = session.host.stopLocalMedia()
+        let localStop = session.host.stopAndDispose()
         session.localStopTask = localStop
-        session.host.dispose()
-        let close = session.host.closeTransport()
         let hasPotentialRemoteWork = session.hasPotentialRemoteWork
 
         if hasPotentialRemoteWork {
@@ -758,7 +753,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
 
         session.teardownTask = Task {
-            @MainActor [weak self, session, localStop, close] in
+            @MainActor [weak self, session, localStop] in
             if hasPotentialRemoteWork {
                 await session.waitForRemoteSettlement()
             }
@@ -777,8 +772,6 @@ final class LiveVoiceCoordinator: ObservableObject {
                         retryGate: .allowed
                     )
             }
-
-            await close.value
             self?.finishTeardown(session)
         }
     }

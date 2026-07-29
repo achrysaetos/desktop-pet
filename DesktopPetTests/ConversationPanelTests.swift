@@ -1236,6 +1236,8 @@ private final class ConversationPanelVoiceMount: VoiceMediaViewMounting {
 @MainActor
 private final class ConversationPanelVoiceHost: VoiceMediaHosting {
     let generation: UInt64
+    private var cleanupTask:
+        Task<Result<Void, VoiceMediaHostError>, Never>?
 
     init(generation: UInt64) {
         self.generation = generation
@@ -1244,11 +1246,16 @@ private final class ConversationPanelVoiceHost: VoiceMediaHosting {
     func requestOffer() async throws -> String { "offer" }
     func applyAnswer(_: String) async throws {}
     func setMuted(_: Bool) async throws {}
-    func stopLocalMedia() -> Task<Result<Void, VoiceMediaHostError>, Never> {
-        Task { .success(()) }
+    func stopAndDispose()
+        -> Task<Result<Void, VoiceMediaHostError>, Never>
+    {
+        if let cleanupTask { return cleanupTask }
+        let task = Task<Result<Void, VoiceMediaHostError>, Never> {
+            .success(())
+        }
+        cleanupTask = task
+        return task
     }
-    func closeTransport() -> Task<Void, Never> { Task {} }
-    func dispose() {}
 }
 
 private final class ConversationPanelTestPreferencesStore:

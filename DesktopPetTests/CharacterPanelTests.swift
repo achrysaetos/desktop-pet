@@ -269,6 +269,8 @@ private final class CharacterPanelVoiceHost: VoiceMediaHosting {
     let generation: UInt64
     let mediaView = NSView()
     private weak var mount: (any VoiceMediaViewMounting)?
+    private var cleanupTask:
+        Task<Result<Void, VoiceMediaHostError>, Never>?
 
     init(generation: UInt64, mount: any VoiceMediaViewMounting) {
         self.generation = generation
@@ -284,15 +286,15 @@ private final class CharacterPanelVoiceHost: VoiceMediaHosting {
     func applyAnswer(_: String) async throws {}
     func setMuted(_: Bool) async throws {}
 
-    func stopLocalMedia() -> Task<Result<Void, VoiceMediaHostError>, Never> {
-        Task { .success(()) }
-    }
-
-    func closeTransport() -> Task<Void, Never> {
-        Task {}
-    }
-
-    func dispose() {
+    func stopAndDispose()
+        -> Task<Result<Void, VoiceMediaHostError>, Never>
+    {
+        if let cleanupTask { return cleanupTask }
         mount?.unmountVoiceMediaView(mediaView)
+        let task = Task<Result<Void, VoiceMediaHostError>, Never> {
+            .success(())
+        }
+        cleanupTask = task
+        return task
     }
 }

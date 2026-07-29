@@ -1798,7 +1798,6 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         Result<Void, VoiceMediaHostError>?
     private var localStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
-    private var closeTask: Task<Void, Never>?
 
     private(set) var applyAnswerCount = 0
     private(set) var inFlightAnswerSDP: String?
@@ -1864,11 +1863,16 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         muteRequests.append(muted)
     }
 
-    func stopLocalMedia()
+    func stopAndDispose()
         -> Task<Result<Void, VoiceMediaHostError>, Never>
     {
-        localStopCount += 1
         if let localStopTask { return localStopTask }
+        localStopCount += 1
+        closeCount += 1
+        disposeCount += 1
+        pendingAnswerResult = nil
+        cancelAnswer()
+        inFlightAnswerSDP = nil
         let task = Task { @MainActor in
             if let pendingLocalStopResult {
                 self.pendingLocalStopResult = nil
@@ -1880,21 +1884,6 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         }
         localStopTask = task
         return task
-    }
-
-    func closeTransport() -> Task<Void, Never> {
-        closeCount += 1
-        if let closeTask { return closeTask }
-        let task = Task { @MainActor in }
-        closeTask = task
-        return task
-    }
-
-    func dispose() {
-        disposeCount += 1
-        pendingAnswerResult = nil
-        cancelAnswer()
-        inFlightAnswerSDP = nil
     }
 
     func emit(_ event: VoiceMediaEvent) {

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createVoiceRuntime } from "../VoiceResources/Voice/voice-runtime.mjs";
+await import("../VoiceResources/Voice/voice-runtime.mjs");
+
+const { createVoiceRuntime } = globalThis;
+
+test("importing the runtime outside a browser has no page side effects", () => {
+  assert.equal(typeof createVoiceRuntime, "function");
+  assert.equal(globalThis.desktopPetVoice, undefined);
+});
 
 function deferred() {
   let resolve;

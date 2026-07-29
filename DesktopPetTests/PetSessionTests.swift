@@ -3365,6 +3365,8 @@ private final class SessionVoiceMediaHost: VoiceMediaHosting {
     private let actionLog: SessionVoiceActionLog?
     private(set) var applyAnswerRequests: [String] = []
     private(set) var muteRequests: [Bool] = []
+    private var cleanupTask:
+        Task<Result<Void, VoiceMediaHostError>, Never>?
 
     init(
         generation: UInt64,
@@ -3397,31 +3399,30 @@ private final class SessionVoiceMediaHost: VoiceMediaHosting {
         muteRequests.append(muted)
     }
 
-    func stopLocalMedia()
+    func stopAndDispose()
         -> Task<Result<Void, VoiceMediaHostError>, Never>
     {
+        if let cleanupTask { return cleanupTask }
         actionLog?.record("local.stop")
-        let gate = localStopGate
-        return Task {
-            if let gate {
-                await gate.wait()
+        actionLog?.record("host.dispose")
+        actionLog?.record("host.close")
+        let localStop = Task {
+            if let localStopGate {
+                await localStopGate.wait()
             }
+        }
+        let transportClose = Task {
+            if let transportCloseGate {
+                await transportCloseGate.wait()
+            }
+        }
+        let task = Task<Result<Void, VoiceMediaHostError>, Never> {
+            await localStop.value
+            await transportClose.value
             return .success(())
         }
-    }
-
-    func closeTransport() -> Task<Void, Never> {
-        actionLog?.record("host.close")
-        let gate = transportCloseGate
-        return Task {
-            if let gate {
-                await gate.wait()
-            }
-        }
-    }
-
-    func dispose() {
-        actionLog?.record("host.dispose")
+        cleanupTask = task
+        return task
     }
 
     func emit(_ event: VoiceMediaEvent) {

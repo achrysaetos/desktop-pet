@@ -1,6 +1,7 @@
 const UINT64_MAX = "18446744073709551615";
-const MAX_MESSAGE_BYTES = 272 * 1024;
-const MAX_CONTROL_TEXT = 8 * 1024;
+const MAX_MESSAGE_BYTES = 16 * 1024;
+const MAX_CONTROL_TEXT_BYTES = 8 * 1024;
+const textEncoder = new TextEncoder();
 
 function isGeneration(value) {
   return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value)
@@ -25,7 +26,7 @@ function failureMessage(error, fallback) {
   return fallback;
 }
 
-export function createVoiceRuntime({ adapter, emit }) {
+function createVoiceRuntime({ adapter, emit }) {
   let active = null;
 
   function isCurrent(generation) {
@@ -38,9 +39,11 @@ export function createVoiceRuntime({ adapter, emit }) {
 
   function emitBounded(message) {
     const serialized = JSON.stringify(message);
-    if (serialized.length > MAX_MESSAGE_BYTES) return;
+    if (textEncoder.encode(serialized).byteLength > MAX_MESSAGE_BYTES) return;
     for (const value of Object.values(message)) {
-      if (typeof value === "string" && (value.length > MAX_CONTROL_TEXT || /[\u0000-\u001f\u007f]/.test(value))) return;
+      if (typeof value === "string"
+        && (textEncoder.encode(value).byteLength > MAX_CONTROL_TEXT_BYTES
+          || /[\u0000-\u001f\u007f]/.test(value))) return;
     }
     emit(message);
   }
@@ -237,4 +240,31 @@ export function createVoiceRuntime({ adapter, emit }) {
   }
 
   return Object.freeze({ start, applyAnswer, setMuted, stopMedia, closeTransport });
+}
+
+globalThis.createVoiceRuntime = createVoiceRuntime;
+
+if (typeof document !== "undefined"
+  && typeof globalThis.navigator?.mediaDevices?.getUserMedia === "function"
+  && typeof globalThis.RTCPeerConnection === "function"
+  && typeof globalThis.MediaStream === "function"
+  && globalThis.webkit?.messageHandlers?.desktopPetVoice) {
+  const bridge = globalThis.webkit.messageHandlers.desktopPetVoice;
+  const runtime = createVoiceRuntime({
+    adapter: {
+      getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+      createPeerConnection: () => new RTCPeerConnection(),
+      createMediaStream: (tracks) => new MediaStream(tracks),
+      audioElement: document.getElementById("remote-audio"),
+    },
+    emit: (message) => bridge.postMessage(message),
+  });
+  globalThis.desktopPetVoice = Object.freeze({
+    start: (generation) => runtime.start(generation),
+    applyAnswer: (generation, sdp) => runtime.applyAnswer(generation, sdp),
+    setMuted: (generation, muted) => runtime.setMuted(generation, muted),
+    stopMedia: (generation) => runtime.stopMedia(generation),
+    closeTransport: (generation) => runtime.closeTransport(generation),
+  });
+  globalThis.dispatchEvent(new Event("desktopPetVoiceReady"));
 }

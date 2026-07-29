@@ -929,7 +929,6 @@ private final class TestVoiceMediaHost: VoiceMediaHosting {
     private let effects: VoiceEffects?
     private var localStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
-    private var closeTask: Task<Void, Never>?
 
     init(
         generation: UInt64,
@@ -969,34 +968,29 @@ private final class TestVoiceMediaHost: VoiceMediaHosting {
         try await mute.wait()
     }
 
-    func stopLocalMedia()
+    func stopAndDispose()
         -> Task<Result<Void, VoiceMediaHostError>, Never>
     {
         if let localStopTask { return localStopTask }
         stopLocalMediaCount += 1
         effects?.record(.localStop)
-        let task = Task { @MainActor [localStop] in
+        disposeOnce()
+        closeTransportCount += 1
+        let task = Task { @MainActor [localStop, close] in
+            let localResult: Result<Void, VoiceMediaHostError>
             do {
-                return try await localStop.wait()
+                localResult = try await localStop.wait()
             } catch {
-                return .failure(.resourceUnavailable)
+                localResult = .failure(.resourceUnavailable)
             }
+            _ = try? await close.wait()
+            return localResult
         }
         localStopTask = task
         return task
     }
 
-    func closeTransport() -> Task<Void, Never> {
-        if let closeTask { return closeTask }
-        closeTransportCount += 1
-        let task = Task { @MainActor [close] in
-            _ = try? await close.wait()
-        }
-        closeTask = task
-        return task
-    }
-
-    func dispose() {
+    private func disposeOnce() {
         guard disposeCount == 0 else { return }
         disposeCount = 1
         effects?.record(.localDispose)
