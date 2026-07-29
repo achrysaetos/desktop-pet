@@ -1043,9 +1043,11 @@ private actor ConversationPanelTestService: CodexServing {
         interruptFailures -= 1
         throw ConversationPanelTestError.interruptFailed
     }
-    func startRealtime(threadID: String, offerSDP: String) async throws {}
-    func stopRealtime(threadID: String) async throws {
-        throw RealtimeRequestError.unavailable
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        ConversationPanelVoiceRemoteSession()
     }
     func respond(requestId: RPCID, result: JSONValue) async throws {}
 
@@ -1058,6 +1060,16 @@ private actor ConversationPanelTestService: CodexServing {
     }
 
     func interruptCallCount() -> Int { interruptCalls }
+}
+
+private struct ConversationPanelVoiceRemoteSession:
+    LiveVoiceRemoteSession
+{
+    func waitUntilStarted() async throws {}
+
+    func admitStop() async throws {
+        throw RealtimeRequestError.unavailable
+    }
 }
 
 private enum ConversationPanelTestError: Error {

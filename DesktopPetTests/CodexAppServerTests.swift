@@ -305,152 +305,151 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
-    func testRealtimeTimeoutsAreRequestLocalAndLeaveTextRequestsUsable() async throws {
-        for operation in RealtimeOperation.allCases {
-            let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
-            var outgoing = transport.outgoing.makeAsyncIterator()
-            let server = CodexAppServer(
-                transport: transport,
-                requestTimeout: .milliseconds(20)
-            )
-            let events = CodexEventRecorder()
-            try await completeRealtimeHandshake(
-                server: server,
-                transport: transport,
-                outgoing: &outgoing,
-                eventHandler: { await events.record($0) }
-            )
-            _ = await events.next()
+    func testRealtimeStartTimeoutIsRequestLocalAndLeavesTextRequestsUsable() async throws {
+        let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .milliseconds(20)
+        )
+        let events = CodexEventRecorder()
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
 
-            let realtime = operation.task(on: server)
-            let requestValue = await outgoing.next()
-            let requestData = try XCTUnwrap(requestValue)
-            guard case let .request(_, method, _) = try RPCMessageCodec.decode(requestData) else {
-                return XCTFail("Expected realtime request")
-            }
-            XCTAssertEqual(method, operation.method)
-
-            do {
-                try await realtime.value
-                XCTFail("Expected realtime timeout")
-            } catch let error as CodexBridgeError {
-                XCTAssertEqual(error, .requestTimedOut(operation.method))
-            }
-
-            try await assertModelListStillWorks(
-                server: server,
-                transport: transport,
-                outgoing: &outgoing
+        let realtime = Task {
+            let session = try await server.openRealtime(
+                threadID: "thread-realtime",
+                offerSDP: "offer"
             )
-            let publishedEvents = await events.values
-            let stopCallCount = await transport.stopCallCount
-            XCTAssertFalse(publishedEvents.contains(where: \.isDisconnected))
-            XCTAssertEqual(stopCallCount, 0)
-            await server.disconnect()
+            try await session.waitUntilStarted()
         }
+        let requestValue = await outgoing.next()
+        let requestData = try XCTUnwrap(requestValue)
+        guard case let .request(_, method, _) = try RPCMessageCodec.decode(requestData) else {
+            return XCTFail("Expected realtime request")
+        }
+        XCTAssertEqual(method, "thread/realtime/start")
+
+        do {
+            try await realtime.value
+            XCTFail("Expected realtime timeout")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(
+                error,
+                .requestTimedOut("thread/realtime/start")
+            )
+        }
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let publishedEvents = await events.values
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertFalse(publishedEvents.contains(where: \.isDisconnected))
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
     }
 
-    func testRealtimeCancellationRemovesOnlyItsRequestAndLateResponsesAreIgnored() async throws {
-        for operation in RealtimeOperation.allCases {
-            let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
-            var outgoing = transport.outgoing.makeAsyncIterator()
-            let server = CodexAppServer(
-                transport: transport,
-                requestTimeout: .milliseconds(20)
-            )
-            let events = CodexEventRecorder()
-            try await completeRealtimeHandshake(
-                server: server,
-                transport: transport,
-                outgoing: &outgoing,
-                eventHandler: { await events.record($0) }
-            )
-            _ = await events.next()
+    func testRealtimeStartWaiterCancellationDoesNotDiscardAdmittedRequest() async throws {
+        let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
 
-            let realtime = operation.task(on: server)
-            let requestValue = await outgoing.next()
-            let requestData = try XCTUnwrap(requestValue)
-            guard case let .request(id, method, _) = try RPCMessageCodec.decode(requestData) else {
-                return XCTFail("Expected realtime request")
-            }
-            XCTAssertEqual(method, operation.method)
-            realtime.cancel()
-            do {
-                try await realtime.value
-                XCTFail("Expected realtime cancellation")
-            } catch is CancellationError {
-            }
-
-            await transport.receive(
-                try RPCWireEncoder.response(id: id, result: .object([:]))
+        let open = Task {
+            try await server.openRealtime(
+                threadID: "thread-realtime",
+                offerSDP: "offer"
             )
-            try await Task.sleep(for: .milliseconds(40))
-
-            try await assertModelListStillWorks(
-                server: server,
-                transport: transport,
-                outgoing: &outgoing
-            )
-            let publishedEvents = await events.values
-            let stopCallCount = await transport.stopCallCount
-            XCTAssertFalse(publishedEvents.contains(where: \.isDisconnected))
-            XCTAssertEqual(stopCallCount, 0)
-            await server.disconnect()
         }
+        let requestValue = await outgoing.next()
+        let requestData = try XCTUnwrap(requestValue)
+        guard case let .request(id, method, _) = try RPCMessageCodec.decode(requestData) else {
+            return XCTFail("Expected realtime request")
+        }
+        XCTAssertEqual(method, "thread/realtime/start")
+        let session = try await open.value
+        let waiter = Task {
+            try await session.waitUntilStarted()
+        }
+        waiter.cancel()
+
+        await transport.receive(
+            try RPCWireEncoder.response(id: id, result: .object([:]))
+        )
+        try await waiter.value
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let publishedEvents = await events.values
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertFalse(publishedEvents.contains(where: \.isDisconnected))
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
     }
 
-    func testRealtimeTimeoutAndCancellationSettleWhileTheWriterIsSuspended() async throws {
-        for shouldCancel in [false, true] {
-            let sendController = TestSendController()
-            let transport = TestRPCTransport(
-                startInfo: Self.realtimeStartInfo,
-                sendController: sendController
-            )
-            var outgoing = transport.outgoing.makeAsyncIterator()
-            let server = CodexAppServer(
-                transport: transport,
-                requestTimeout: .milliseconds(20)
-            )
-            try await completeRealtimeHandshake(
-                server: server,
-                transport: transport,
-                outgoing: &outgoing
-            )
+    func testRealtimeHandleIsReturnedOnlyAfterSuspendedStartWriteIsAdmitted() async throws {
+        let sendController = TestSendController()
+        let transport = TestRPCTransport(
+            startInfo: Self.realtimeStartInfo,
+            sendController: sendController
+        )
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
 
-            await sendController.suspendNextSend()
-            let realtime = Task {
-                try await server.startRealtime(
-                    threadID: "thread-stalled",
-                    offerSDP: "offer"
-                )
-            }
-            let suspendedData = await sendController.waitForSuspendedData()
-            guard case let .request(_, method, _) = try RPCMessageCodec.decode(suspendedData) else {
-                return XCTFail("Expected stalled realtime request")
-            }
-            XCTAssertEqual(method, "thread/realtime/start")
-            if shouldCancel {
-                realtime.cancel()
-            }
-
-            do {
-                try await realtime.value
-                XCTFail(shouldCancel ? "Expected cancellation" : "Expected timeout")
-            } catch is CancellationError {
-                XCTAssertTrue(shouldCancel)
-            } catch let error as CodexBridgeError {
-                XCTAssertFalse(shouldCancel)
-                XCTAssertEqual(error, .requestTimedOut("thread/realtime/start"))
-            }
-            let stopCallsBeforeDisconnect = await transport.stopCallCount
-            XCTAssertEqual(stopCallsBeforeDisconnect, 0)
-
-            await server.disconnect()
-            let stopCallsAfterDisconnect = await transport.stopCallCount
-            let suspendedSendCount = await sendController.suspendedSendCount
-            XCTAssertEqual(stopCallsAfterDisconnect, 1)
-            XCTAssertEqual(suspendedSendCount, 0)
+        await sendController.suspendNextSend()
+        let completion = CompletionState()
+        let open = Task {
+            let session = try await server.openRealtime(
+                threadID: "thread-stalled",
+                offerSDP: "offer"
+            )
+            await completion.markComplete()
+            return session
         }
+        let suspendedData = await sendController.waitForSuspendedData()
+        guard case let .request(id, method, _) = try RPCMessageCodec.decode(suspendedData) else {
+            return XCTFail("Expected stalled realtime request")
+        }
+        XCTAssertEqual(method, "thread/realtime/start")
+        if await completion.isComplete {
+            XCTFail("Realtime handle returned before Start write admission")
+        }
+
+        await sendController.resumeSuspendedSends()
+        let session = try await open.value
+        let didReturnHandle = await completion.isComplete
+        XCTAssertTrue(didReturnHandle)
+        await transport.receive(
+            try RPCWireEncoder.response(id: id, result: .object([:]))
+        )
+        try await session.waitUntilStarted()
+
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
     }
 
     func testEarlyServerRequestReplyCompletesBeforeInitializeAfterTransportStartReturns() async throws {
@@ -774,7 +773,10 @@ final class CodexAppServerTests: XCTestCase {
         )
 
         do {
-            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
+            _ = try await server.openRealtime(
+                threadID: "thread",
+                offerSDP: "offer"
+            )
             XCTFail("Expected text-only realtime unavailability")
         } catch let error as RealtimeRequestError {
             XCTAssertEqual(error, .unavailable)
@@ -789,7 +791,10 @@ final class CodexAppServerTests: XCTestCase {
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         do {
-            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
+            _ = try await server.openRealtime(
+                threadID: "thread",
+                offerSDP: "offer"
+            )
             XCTFail("Expected unavailable realtime start")
         } catch let error as RealtimeRequestError {
             XCTAssertEqual(error, .unavailable)
@@ -2393,34 +2398,6 @@ final class CodexAppServerTests: XCTestCase {
             "description": .string("Model \(model)"),
             "isDefault": .bool(isDefault),
         ])
-    }
-}
-
-private enum RealtimeOperation: CaseIterable {
-    case start
-    case stop
-
-    var method: String {
-        switch self {
-        case .start:
-            "thread/realtime/start"
-        case .stop:
-            "thread/realtime/stop"
-        }
-    }
-
-    func task(on server: CodexAppServer) -> Task<Void, any Error> {
-        Task {
-            switch self {
-            case .start:
-                try await server.startRealtime(
-                    threadID: "thread-realtime",
-                    offerSDP: "offer"
-                )
-            case .stop:
-                try await server.stopRealtime(threadID: "thread-realtime")
-            }
-        }
     }
 }
 

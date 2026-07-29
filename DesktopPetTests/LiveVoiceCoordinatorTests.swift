@@ -609,13 +609,16 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             XCTAssertEqual(harness.coordinator.state, .stopping)
             await eventually {
                 host.stopLocalMediaCount == 1
-                    && harness.remote.stopRequests.count == 1
             }
+            XCTAssertEqual(harness.remote.stopRequests, [])
+            host.resolveLocalStop(.success(()))
             if !resolveResponseFirst {
                 harness.remote.resolveStart(.success(()))
             }
+            await eventually {
+                harness.remote.stopRequests.count == 1
+            }
             harness.remote.resolveStop(.success(()))
-            host.resolveLocalStop(.success(()))
             XCTAssertEqual(harness.hosts.count, 1)
         }
     }
@@ -921,8 +924,11 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually {
             weakCoordinator == nil
                 && retainedHost?.stopLocalMediaInvocationCount == 1
-                && remote.stopRequests.count == 1
         }
+        XCTAssertEqual(remote.stopRequests, [])
+        retainedHost?.resolveLocalStop(.success(()))
+        remote.resolveStart(.success(()))
+        await eventually { remote.stopRequests == ["thread-1"] }
         XCTAssertEqual(
             effects,
             [.remoteStart, .localStop, .remoteStop]
@@ -930,9 +936,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(retainedHost?.stopLocalMediaEffectiveCount, 1)
         XCTAssertEqual(remote.stopRequests, ["thread-1"])
 
-        retainedHost?.resolveLocalStop(.success(()))
         remote.resolveStop(.success(()))
-        remote.resolveStart(.success(()))
         await eventually {
             retainedHost?.disposeInvocationCount == 1
                 && mount.unmountedViews.count == 1
@@ -988,8 +992,8 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         )
         await eventually {
             retainedHost?.stopLocalMediaInvocationCount == 1
-                && remote.stopRequests.count == 1
         }
+        XCTAssertEqual(remote.stopRequests, [])
 
         coordinator = nil
         await eventually { weakCoordinator == nil }
@@ -999,15 +1003,17 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(retainedHost?.stopLocalMediaInvocationCount, 1)
         XCTAssertEqual(retainedHost?.stopLocalMediaEffectiveCount, 1)
+        XCTAssertEqual(remote.stopRequests, [])
+        retainedHost?.resolveLocalStop(.success(()))
+        remote.resolveStart(.success(()))
+        await eventually { remote.stopRequests == ["thread-1"] }
         XCTAssertEqual(remote.stopRequests, ["thread-1"])
         XCTAssertEqual(
             effects,
             [.remoteStart, .localStop, .remoteStop]
         )
 
-        retainedHost?.resolveLocalStop(.success(()))
         remote.resolveStop(.success(()))
-        remote.resolveStart(.success(()))
         await eventually {
             retainedHost?.disposeInvocationCount == 1
                 && mount.unmountedViews.count == 1
@@ -1538,6 +1544,64 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.remote.stopRequests, [])
     }
 
+    func testEndDuringStartAdmissionPreservesStartBeforeStop() async {
+        var effects: [VoiceCleanupEffect] = []
+        let harness = VoiceCoordinatorHarness(
+            recordEffect: { effects.append($0) }
+        )
+        let host = await beginRemoteRequest(harness)
+        await eventually {
+            effects == [.remoteStart]
+        }
+
+        harness.coordinator.end(reason: .user)
+        host.resolveLocalStop(.success(()))
+        await Task.yield()
+        XCTAssertEqual(effects, [.remoteStart, .localStop])
+
+        harness.remote.admitStart()
+        await eventually {
+            effects == [.remoteStart, .localStop, .remoteStop]
+                && harness.remote.session.startedWaitCount == 1
+        }
+        harness.remote.session.resolveStarted(.success(()))
+        harness.remote.session.resolveStopAdmission(.success(()))
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .requested),
+            selectedThreadID: "thread-1"
+        )
+
+        await eventually {
+            harness.coordinator.state == .idle
+        }
+    }
+
+    func testOwnedCloseCanArriveWhileStopAdmissionIsSuspended() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        harness.remote.admitStart()
+        await eventually {
+            harness.remote.session.startedWaitCount == 1
+        }
+        harness.remote.session.resolveStarted(.success(()))
+
+        harness.coordinator.end(reason: .user)
+        host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.remote.session.stopAdmissionCount == 1
+        }
+
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .requested),
+            selectedThreadID: "thread-1"
+        )
+        harness.remote.session.resolveStopAdmission(.success(()))
+
+        await eventually {
+            harness.coordinator.state == .idle
+        }
+    }
+
     func testEndAfterStartInvocationIsLocalFirstExactlyOnceAndWaitsForRequestedClose() async {
         var effects: [VoiceCleanupEffect] = []
         let harness = VoiceCoordinatorHarness {
@@ -1554,13 +1618,14 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             Array(effects.prefix(2)),
             [.remoteStart, .localStop]
         )
+        XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.success(()))
+        harness.remote.resolveStart(.success(()))
         await eventually { harness.remote.stopRequests == ["thread-1"] }
         XCTAssertEqual(
             effects,
             [.remoteStart, .localStop, .remoteStop]
         )
-
-        host.resolveLocalStop(.success(()))
         harness.remote.resolveStop(.success(()))
         await Task.yield()
         XCTAssertEqual(harness.coordinator.state, .stopping)
@@ -1612,6 +1677,8 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         harness.remote.resolveStart(.success(()))
         await Task.yield()
         harness.coordinator.end(reason: .user)
+        XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.success(()))
         await eventually { harness.remote.stopRequests == ["thread-1"] }
 
         var remoteWaitCompletions = 0
@@ -1621,8 +1688,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
         await Task.yield()
         XCTAssertEqual(remoteWaitCompletions, 0)
-
-        host.resolveLocalStop(.success(()))
         harness.remote.resolveStop(.failure(.unavailable))
         await Task.yield()
         XCTAssertEqual(harness.coordinator.state, .stopping)
@@ -1660,9 +1725,11 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.coordinator.state, .stopping)
         XCTAssertNil(harness.coordinator.presentation.userCaption)
         XCTAssertNil(harness.coordinator.presentation.assistantCaption)
+        XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.success(()))
+        harness.remote.resolveStart(.success(()))
         await eventually { harness.remote.stopRequests == ["thread-1"] }
 
-        host.resolveLocalStop(.success(()))
         harness.remote.resolveStop(.success(()))
         harness.coordinator.consume(
             .closed(threadID: "thread-1", reason: .requested),
@@ -1687,17 +1754,17 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await Task.yield()
 
         harness.coordinator.end(reason: .user)
+        XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.success(()))
         await eventually { harness.remote.stopRequests == ["thread-1"] }
         harness.coordinator.consume(
             .closed(threadID: "thread-1", reason: .requested),
             selectedThreadID: "thread-1"
         )
         await Task.yield()
-        XCTAssertEqual(host.closeTransportEffectiveCount, 0)
+        XCTAssertEqual(host.closeTransportEffectiveCount, 1)
         XCTAssertEqual(host.disposeEffectiveCount, 0)
 
-        host.resolveLocalStop(.success(()))
-        await eventually { host.closeTransportEffectiveCount == 1 }
         XCTAssertEqual(harness.coordinator.state, .stopping)
         XCTAssertEqual(host.disposeEffectiveCount, 0)
         var terminalDisposalFinished = false
@@ -1726,7 +1793,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
 
         harness.coordinator.end(reason: .selectionChange)
         XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
+        XCTAssertEqual(harness.remote.stopRequests, [])
         XCTAssertTrue(
             harness.sleeper.activeDurations.contains(.seconds(20))
         )
@@ -1742,14 +1809,14 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             .sdp(threadID: "thread-1", value: "late-answer-secret"),
             selectedThreadID: "thread-1"
         )
+        host.resolveLocalStop(.success(()))
         harness.remote.resolveStart(.success(()))
+        await eventually { harness.remote.stopRequests == ["thread-1"] }
         await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
         }
         XCTAssertEqual(host.applyAnswerRequests, [])
         XCTAssertEqual(harness.coordinator.state, .stopping)
-
-        host.resolveLocalStop(.success(()))
         harness.remote.resolveStop(.success(()))
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
@@ -1767,11 +1834,12 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         let host = await beginRemoteRequest(harness)
 
         harness.coordinator.end(reason: .user)
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
+        XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.success(()))
         harness.remote.resolveStart(.failure(.unavailable))
+        await eventually { harness.remote.stopRequests == ["thread-1"] }
         await eventually { harness.remote.startCompletionCount == 1 }
         await Task.yield()
-        host.resolveLocalStop(.success(()))
         harness.remote.resolveStop(.success(()))
         harness.coordinator.end(reason: .selectionChange)
         harness.coordinator.consume(
@@ -1802,10 +1870,11 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
 
         harness.coordinator.end(reason: .user)
+        XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.success(()))
         await eventually {
             harness.remote.stopRequests == ["thread-1"]
         }
-        host.resolveLocalStop(.success(()))
         harness.remote.resolveStop(.success(()))
         harness.coordinator.consume(
             .closed(threadID: "thread-1", reason: .transportClosed),
@@ -1836,9 +1905,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await Task.yield()
         harness.coordinator.end(reason: .user)
         await eventually {
-            harness.remote.stopRequests == ["thread-1"]
-                && harness.sleeper.activeDurations.contains(.seconds(2))
+            harness.sleeper.activeDurations.contains(.seconds(2))
         }
+        XCTAssertEqual(harness.remote.stopRequests, [])
 
         harness.coordinator.consume(
             .error(
@@ -1852,6 +1921,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         )
 
         host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
         harness.remote.resolveStop(.success(()))
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
@@ -1875,10 +1947,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await Task.yield()
         harness.coordinator.end(reason: .user)
         await eventually {
-            harness.remote.stopRequests == ["thread-1"]
-                && harness.sleeper.activeDurations.contains(.seconds(2))
+            harness.sleeper.activeDurations.contains(.seconds(2))
         }
+        XCTAssertEqual(harness.remote.stopRequests, [])
         host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
 
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually { host.closeTransportEffectiveCount == 1 }
@@ -1919,14 +1994,17 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             await Task.yield()
             harness.coordinator.end(reason: .user)
             await eventually {
-                harness.remote.stopRequests == ["thread-1"]
-                    && harness.sleeper.activeDurations.contains(.seconds(2))
+                harness.sleeper.activeDurations.contains(.seconds(2))
             }
-            harness.remote.resolveStop(.success(()))
+            XCTAssertEqual(harness.remote.stopRequests, [])
 
             switch ordering {
             case .localThenDeadline:
                 host.resolveLocalStop(.failure(.captureDidNotRelease))
+                await eventually {
+                    harness.remote.stopRequests == ["thread-1"]
+                }
+                harness.remote.resolveStop(.success(()))
                 await eventually { host.disposeEffectiveCount == 1 }
                 XCTAssertEqual(harness.coordinator.state, .stopping)
                 harness.sleeper.fireFirst(duration: .seconds(2))
@@ -1941,6 +2019,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                 await eventually { remoteTeardownFinished }
                 XCTAssertEqual(harness.coordinator.state, .stopping)
                 host.resolveLocalStop(.failure(.captureDidNotRelease))
+                XCTAssertEqual(harness.remote.stopRequests, [])
             }
 
             await eventually {
@@ -1978,12 +2057,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             }
             await Task.yield()
             harness.coordinator.end(reason: .user)
+            XCTAssertEqual(harness.remote.stopRequests, [])
+            host.resolveLocalStop(.success(()))
             await eventually { harness.remote.stopRequests == ["thread-1"] }
 
             harness.coordinator.connectionDidReset(
                 availability: .unavailable(.notConnected)
             )
-            host.resolveLocalStop(.success(()))
             await eventually { host.closeTransportEffectiveCount == 1 }
 
             switch diagnostic {
@@ -2064,8 +2144,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             await harness.coordinator.waitForRemoteTeardown()
             remoteTeardownCompleted = true
         }
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
+        XCTAssertEqual(harness.remote.stopRequests, [])
         host.resolveLocalStop(.success(()))
+        await eventually { harness.remote.stopRequests == ["thread-1"] }
         harness.remote.resolveStop(.success(()))
         await Task.yield()
 
@@ -2121,8 +2202,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
 
             XCTAssertEqual(harness.coordinator.state, .stopping)
             XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
-            await eventually { harness.remote.stopRequests == ["thread-1"] }
+            XCTAssertEqual(harness.remote.stopRequests, [])
             host.resolveLocalStop(.success(()))
+            await eventually { harness.remote.stopRequests == ["thread-1"] }
             harness.remote.resolveStop(.success(()))
             await Task.yield()
 
@@ -2143,6 +2225,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                     return false
                 }
                 return failure.retryGate == .allowed
+                    && remoteTeardownCompleted
             }
             XCTAssertTrue(remoteTeardownCompleted, name)
         }
@@ -2157,8 +2240,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
         await Task.yield()
         harness.coordinator.end(reason: .disconnect)
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
+        XCTAssertEqual(harness.remote.stopRequests, [])
         host.resolveLocalStop(.success(()))
+        await eventually { harness.remote.stopRequests == ["thread-1"] }
         harness.remote.resolveStop(.success(()))
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
@@ -2352,11 +2436,12 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                     ),
                     selectedThreadID: "thread-1"
                 )
+                XCTAssertEqual(harness.remote.stopRequests, [])
+                host.resolveLocalStop(.success(()))
+                harness.remote.resolveStart(.success(()))
                 await eventually {
                     harness.remote.stopRequests == ["thread-1"]
                 }
-                harness.remote.resolveStart(.success(()))
-                host.resolveLocalStop(.success(()))
                 harness.remote.resolveStop(.success(()))
                 harness.coordinator.consume(
                     .closed(
@@ -2375,9 +2460,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             case .stopping:
                 host = await beginRemoteRequest(harness)
                 harness.coordinator.end(reason: .user)
-                await eventually {
-                    harness.remote.stopRequests == ["thread-1"]
-                }
+                XCTAssertEqual(harness.remote.stopRequests, [])
             }
 
             let localStopsBeforeEnd =
@@ -2417,6 +2500,26 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                     phase.rawValue
                 )
             } else {
+                XCTAssertEqual(
+                    harness.remote.stopRequests,
+                    [],
+                    phase.rawValue
+                )
+            }
+
+            if
+                !harness.remote.startRequests.isEmpty,
+                harness.remote.startCompletionCount == 0
+            {
+                harness.remote.resolveStart(.success(()))
+                await eventually {
+                    harness.remote.startCompletionCount == 1
+                }
+            }
+            host.resolveAnswer(.success(()))
+            host.resolveMute(.success(()))
+            host.resolveLocalStop(.success(()))
+            if !harness.remote.startRequests.isEmpty {
                 await eventually {
                     harness.remote.stopRequests == ["thread-1"]
                 }
@@ -2432,19 +2535,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
                     )
                 }
             }
-
-            if
-                !harness.remote.startRequests.isEmpty,
-                harness.remote.startCompletionCount == 0
-            {
-                harness.remote.resolveStart(.success(()))
-                await eventually {
-                    harness.remote.startCompletionCount == 1
-                }
-            }
-            host.resolveAnswer(.success(()))
-            host.resolveMute(.success(()))
-            host.resolveLocalStop(.success(()))
             if !harness.remote.stopRequests.isEmpty {
                 harness.remote.resolveStop(.success(()))
                 harness.coordinator.consume(
@@ -2472,7 +2562,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         harness.remote.resolveStart(.success(()))
         await Task.yield()
         harness.coordinator.end(reason: .user)
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
 
         var localCompletions = 0
         var remoteCompletions = 0
@@ -2492,6 +2581,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
 
         host.resolveLocalStop(.success(()))
         await eventually { localCompletions == 3 }
+        await eventually { harness.remote.stopRequests == ["thread-1"] }
         XCTAssertEqual(remoteCompletions, 0)
         harness.remote.resolveStop(.success(()))
         harness.coordinator.consume(
@@ -2541,7 +2631,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         retainedHost?.resolveOffer(.success("offer-secret"))
         await eventually { remote.startRequests.count == 1 }
         coordinator?.end(reason: .applicationTermination)
-        await eventually { remote.stopRequests == ["thread-1"] }
+        XCTAssertEqual(remote.stopRequests, [])
 
         coordinator = nil
         await eventually { weakCoordinator == nil }
@@ -2549,14 +2639,15 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             retainedHost?.stopLocalMediaInvocationCount,
             1
         )
-        XCTAssertEqual(remote.stopRequests, ["thread-1"])
+        XCTAssertEqual(remote.stopRequests, [])
         XCTAssertEqual(
             effects,
-            [.remoteStart, .localStop, .remoteStop]
+            [.remoteStart, .localStop]
         )
 
         retainedHost?.resolveLocalStop(.success(()))
         remote.resolveStart(.success(()))
+        await eventually { remote.stopRequests == ["thread-1"] }
         remote.resolveStop(.success(()))
         await eventually {
             retainedHost?.disposeEffectiveCount == 1
@@ -3081,47 +3172,136 @@ private final class FakeVoiceMediaHost: VoiceMediaHosting {
 }
 
 @MainActor
-private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
+private final class FakeLiveVoiceRemoteSession:
+    LiveVoiceRemoteSession
+{
     private let recordEffect: ((VoiceCleanupEffect) -> Void)?
-    private(set) var startRequests: [(threadID: String, offerSDP: String)] = []
-    private(set) var startCompletionCount = 0
+    private var threadID: String?
+    private var startedContinuation:
+        CheckedContinuation<Void, any Error>?
+    private var stopContinuation:
+        CheckedContinuation<Void, any Error>?
+    private var pendingStartedResult:
+        Result<Void, RealtimeRequestError>?
+    private var pendingStopResult:
+        Result<Void, RealtimeRequestError>?
+    private(set) var startedWaitCount = 0
+    private(set) var startedCompletionCount = 0
+    private(set) var stopAdmissionCount = 0
     private(set) var stopRequests: [String] = []
-    private var startContinuations:
-        [CheckedContinuation<Void, any Error>] = []
-    private var stopContinuations:
-        [CheckedContinuation<Void, any Error>] = []
 
-    init(recordEffect: ((VoiceCleanupEffect) -> Void)? = nil) {
+    init(
+        recordEffect: ((VoiceCleanupEffect) -> Void)?
+    ) {
         self.recordEffect = recordEffect
     }
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {
-        recordEffect?(.remoteStart)
-        startRequests.append((threadID, offerSDP))
-        defer { startCompletionCount += 1 }
+    func waitUntilStarted() async throws {
+        startedWaitCount += 1
+        defer { startedCompletionCount += 1 }
+        if let pendingStartedResult {
+            self.pendingStartedResult = nil
+            return try pendingStartedResult.get()
+        }
         try await withCheckedThrowingContinuation { continuation in
-            startContinuations.append(continuation)
+            startedContinuation = continuation
         }
     }
 
-    func stopRealtime(threadID: String) async throws {
-        recordEffect?(.remoteStop)
-        stopRequests.append(threadID)
-        try await withCheckedThrowingContinuation { continuation in
-            stopContinuations.append(continuation)
+    func admitStop() async throws {
+        stopAdmissionCount += 1
+        if let threadID {
+            stopRequests.append(threadID)
         }
+        recordEffect?(.remoteStop)
+        if let pendingStopResult {
+            self.pendingStopResult = nil
+            return try pendingStopResult.get()
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            stopContinuation = continuation
+        }
+    }
+
+    func bind(threadID: String) {
+        self.threadID = threadID
+    }
+
+    func resolveStarted(
+        _ result: Result<Void, RealtimeRequestError>
+    ) {
+        guard let continuation = startedContinuation else {
+            pendingStartedResult = result
+            return
+        }
+        startedContinuation = nil
+        continuation.resume(
+            with: result.mapError { $0 as any Error }
+        )
+    }
+
+    func resolveStopAdmission(
+        _ result: Result<Void, RealtimeRequestError>
+    ) {
+        guard let continuation = stopContinuation else {
+            pendingStopResult = result
+            return
+        }
+        stopContinuation = nil
+        continuation.resume(
+            with: result.mapError { $0 as any Error }
+        )
+    }
+}
+
+@MainActor
+private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
+    private let recordEffect: ((VoiceCleanupEffect) -> Void)?
+    let session: FakeLiveVoiceRemoteSession
+    private(set) var startRequests: [(threadID: String, offerSDP: String)] = []
+    private var admissionContinuation:
+        CheckedContinuation<any LiveVoiceRemoteSession, any Error>?
+
+    var startCompletionCount: Int {
+        session.startedCompletionCount
+    }
+
+    var stopRequests: [String] {
+        session.stopRequests
+    }
+
+    init(recordEffect: ((VoiceCleanupEffect) -> Void)? = nil) {
+        self.recordEffect = recordEffect
+        session = FakeLiveVoiceRemoteSession(
+            recordEffect: recordEffect
+        )
+    }
+
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        recordEffect?(.remoteStart)
+        startRequests.append((threadID, offerSDP))
+        session.bind(threadID: threadID)
+        return try await withCheckedThrowingContinuation {
+            admissionContinuation = $0
+        }
+    }
+
+    func admitStart() {
+        let continuation = admissionContinuation
+        admissionContinuation = nil
+        continuation?.resume(returning: session)
     }
 
     func resolveStart(_ result: Result<Void, RealtimeRequestError>) {
-        guard !startContinuations.isEmpty else { return }
-        let continuation = startContinuations.removeFirst()
-        continuation.resume(with: result.mapError { $0 as any Error })
+        admitStart()
+        session.resolveStarted(result)
     }
 
     func resolveStop(_ result: Result<Void, RealtimeRequestError>) {
-        guard !stopContinuations.isEmpty else { return }
-        let continuation = stopContinuations.removeFirst()
-        continuation.resume(with: result.mapError { $0 as any Error })
+        session.resolveStopAdmission(result)
     }
 }
 

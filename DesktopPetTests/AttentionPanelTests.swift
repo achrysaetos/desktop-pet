@@ -358,15 +358,25 @@ private actor AttentionTestService: CodexServing {
 
     func interrupt(threadId: String, turnId: String) async throws {}
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {}
-
-    func stopRealtime(threadID: String) async throws {}
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        AttentionStubLiveVoiceRemoteSession()
+    }
 
     func respond(requestId: RPCID, result: JSONValue) async throws {
         if let responseError { throw responseError }
     }
 
     func disconnect() async {}
+}
+
+private struct AttentionStubLiveVoiceRemoteSession:
+    LiveVoiceRemoteSession
+{
+    func waitUntilStarted() async throws {}
+    func admitStop() async throws {}
 }
 
 private final class AttentionTestPreferencesStore:

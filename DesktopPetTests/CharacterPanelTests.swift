@@ -332,8 +332,19 @@ private final class CharacterPanelLegacyPositionStore: CharacterLegacyPositionSt
 }
 
 private struct CharacterPanelVoiceRemote: LiveVoiceRemoteServing {
-    func startRealtime(threadID _: String, offerSDP _: String) async throws {}
-    func stopRealtime(threadID _: String) async throws {}
+    func openRealtime(
+        threadID _: String,
+        offerSDP _: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        CharacterPanelVoiceRemoteSession()
+    }
+}
+
+private struct CharacterPanelVoiceRemoteSession:
+    LiveVoiceRemoteSession
+{
+    func waitUntilStarted() async throws {}
+    func admitStop() async throws {}
 }
 
 @MainActor

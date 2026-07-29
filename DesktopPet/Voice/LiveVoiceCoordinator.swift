@@ -44,12 +44,14 @@ final class LiveVoiceCoordinator: ObservableObject {
     private struct RemoteTeardownContext: Sendable {
         let threadID: String
         let generation: UInt64
-        let remote: any LiveVoiceRemoteServing
         var startMayHaveBeenSent: Bool
         var requestAccepted: Bool
         var startedValidated: Bool
-        var stopEnqueued: Bool
-        var requestedCloseSeen: Bool
+        var admission:
+            Task<Result<any LiveVoiceRemoteSession, any Error>, Never>?
+        var session: (any LiveVoiceRemoteSession)?
+        var stopIntentRecorded: Bool
+        var terminalCloseSeen: Bool
         var observedAbnormalClose: VoiceFailure?
         var nonCloseFailure: VoiceFailure?
         var terminalFailure: VoiceFailure?
@@ -149,9 +151,8 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     private struct RemoteStartEffect {
-        let threadID: String
-        let offerSDP: String
-        let remote: any LiveVoiceRemoteServing
+        let admission:
+            Task<Result<any LiveVoiceRemoteSession, any Error>, Never>
     }
 
     private final class HostTeardown: @unchecked Sendable {
@@ -198,14 +199,18 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
 
         @MainActor
-        func beginOutlivingTeardown() {
+        func beginOutlivingTeardown()
+            -> Task<Result<Void, VoiceMediaHostError>, Never>
+        {
             let stopTask = stopLocalMedia()
-            guard terminalTask == nil else { return }
-            terminalTask = Task { @MainActor [host] in
-                _ = await stopTask.value
-                await host.closeTransport().value
-                host.dispose()
+            if terminalTask == nil {
+                terminalTask = Task { @MainActor [host] in
+                    _ = await stopTask.value
+                    await host.closeTransport().value
+                    host.dispose()
+                }
             }
+            return stopTask
         }
     }
 
@@ -316,17 +321,21 @@ final class LiveVoiceCoordinator: ObservableObject {
         localMediaStopTask?.cancel()
         let disposingHost = hostTeardown
         let remoteSnapshot = remoteTeardown
+        let remoteStopWasEnqueued = remoteStopTask != nil
         Task { @MainActor in
-            disposingHost?.beginOutlivingTeardown()
+            let localStopTask = disposingHost?.beginOutlivingTeardown()
             guard
                 let remoteSnapshot,
                 remoteSnapshot.startMayHaveBeenSent,
-                !remoteSnapshot.stopEnqueued
+                !remoteSnapshot.stopIntentRecorded,
+                !remoteStopWasEnqueued,
+                let admission = remoteSnapshot.admission
             else { return }
-            Task {
-                _ = try? await remoteSnapshot.remote.stopRealtime(
-                    threadID: remoteSnapshot.threadID
-                )
+            if let localStopTask {
+                _ = await localStopTask.value
+            }
+            if case let .success(remoteSession) = await admission.value {
+                _ = try? await remoteSession.admitStop()
             }
         }
     }
@@ -452,12 +461,13 @@ final class LiveVoiceCoordinator: ObservableObject {
         remoteTeardown = RemoteTeardownContext(
             threadID: threadID,
             generation: acceptedGeneration,
-            remote: remote,
             startMayHaveBeenSent: false,
             requestAccepted: false,
             startedValidated: false,
-            stopEnqueued: false,
-            requestedCloseSeen: false,
+            admission: nil,
+            session: nil,
+            stopIntentRecorded: false,
+            terminalCloseSeen: false,
             observedAbnormalClose: nil,
             nonCloseFailure: nil,
             terminalFailure: nil
@@ -477,7 +487,15 @@ final class LiveVoiceCoordinator: ObservableObject {
                 owner: owner,
                 remote: remote
             ) else { return }
-            let startResult = await Self.startRemote(remoteStart)
+            let admissionResult = await remoteStart.admission.value
+            guard let remoteSession = self?.reduceRemoteAdmissionResult(
+                admissionResult,
+                generation: acceptedGeneration,
+                threadID: threadID,
+                host: createdHost,
+                owner: owner
+            ) else { return }
+            let startResult = await Self.waitUntilStarted(remoteSession)
             self?.reduceRemoteStartResult(
                 startResult,
                 generation: acceptedGeneration,
@@ -963,23 +981,57 @@ final class LiveVoiceCoordinator: ObservableObject {
                 clearStartupTask(ifOwnedBy: owner)
                 return nil
             }
+            let admission = Task {
+                () -> Result<any LiveVoiceRemoteSession, any Error> in
+                do {
+                    return .success(
+                        try await remote.openRealtime(
+                            threadID: threadID,
+                            offerSDP: offerSDP
+                        )
+                    )
+                } catch {
+                    return .failure(error)
+                }
+            }
             remoteTeardown?.startMayHaveBeenSent = true
+            remoteTeardown?.admission = admission
             return RemoteStartEffect(
-                threadID: threadID,
-                offerSDP: offerSDP,
-                remote: remote
+                admission: admission
             )
         }
     }
 
-    private static func startRemote(
-        _ effect: RemoteStartEffect
+    private func reduceRemoteAdmissionResult(
+        _ result: Result<any LiveVoiceRemoteSession, any Error>,
+        generation: UInt64,
+        threadID: String,
+        host startupHost: (any VoiceMediaHosting)?,
+        owner: TaskOwner
+    ) -> (any LiveVoiceRemoteSession)? {
+        switch result {
+        case let .success(remoteSession):
+            if retainedRemoteIsMutable(generation: generation) {
+                remoteTeardown?.session = remoteSession
+            }
+            return remoteSession
+        case let .failure(error):
+            reduceRemoteStartResult(
+                .failure(error),
+                generation: generation,
+                threadID: threadID,
+                host: startupHost,
+                owner: owner
+            )
+            return nil
+        }
+    }
+
+    private static func waitUntilStarted(
+        _ remoteSession: any LiveVoiceRemoteSession
     ) async -> AsyncResult<Void> {
         do {
-            try await effect.remote.startRealtime(
-                threadID: effect.threadID,
-                offerSDP: effect.offerSDP
-            )
+            try await remoteSession.waitUntilStarted()
             return .success(())
         } catch {
             return .failure(error)
@@ -1337,44 +1389,92 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     private func enqueueRemoteStopIfNeeded() {
         guard
-            var teardown = remoteTeardown,
+            let teardown = remoteTeardown,
             teardown.startMayHaveBeenSent,
-            !teardown.stopEnqueued
+            !teardown.stopIntentRecorded,
+            remoteStopTask == nil,
+            let admission = teardown.admission
         else { return }
-        teardown.stopEnqueued = true
-        remoteTeardown = teardown
+        let localStop = localMediaStopTask
         remoteStopTask = Task { @MainActor [weak self] in
-            let result: AsyncResult<Void>
-            do {
-                try await teardown.remote.stopRealtime(
-                    threadID: teardown.threadID
-                )
-                result = .success(())
-            } catch {
-                result = .failure(error)
+            if let localStop {
+                _ = await localStop.value
             }
-            guard
-                let self,
-                self.remoteTeardown?.generation == teardown.generation
-            else { return }
-            self.remoteStopTask = nil
-            if
-                case let .failure(error) = result,
-                self.retainedRemoteIsMutable(
+            switch await admission.value {
+            case let .failure(error):
+                guard
+                    let self,
+                    self.remoteTeardown?.generation == teardown.generation
+                else { return }
+                self.remoteStopTask = nil
+                self.reduceStartAdmissionFailure(
+                    error,
                     generation: teardown.generation
-                ),
-                self.remoteTeardown?.requestedCloseSeen == false,
-                self.remoteTeardown?.observedAbnormalClose == nil
-            {
-                self.remoteTeardown?.terminalFailure =
-                    self.sanitizedFailure(
-                        message: self.displayMessage(
-                            for: error,
-                            fallback: "Codex could not stop Live Voice."
-                        ),
-                        retryGate: .allowed
-                    )
+                )
+
+            case let .success(remoteSession):
+                guard let self else {
+                    _ = try? await remoteSession.admitStop()
+                    return
+                }
+                guard
+                    self.remoteTeardown?.generation == teardown.generation
+                else { return }
+                self.remoteTeardown?.session = remoteSession
+                self.remoteTeardown?.stopIntentRecorded = true
+
+                let result: AsyncResult<Void>
+                do {
+                    try await remoteSession.admitStop()
+                    result = .success(())
+                } catch {
+                    result = .failure(error)
+                }
+                self.reduceStopAdmission(
+                    result,
+                    generation: teardown.generation
+                )
             }
+        }
+    }
+
+    private func reduceStartAdmissionFailure(
+        _ error: any Error,
+        generation failedGeneration: UInt64
+    ) {
+        guard retainedRemoteIsMutable(generation: failedGeneration) else {
+            return
+        }
+        remoteTeardown?.nonCloseFailure = sanitizedFailure(
+            message: displayMessage(
+                for: error,
+                fallback: "Codex could not start Live Voice."
+            ),
+            retryGate: .allowed
+        )
+    }
+
+    private func reduceStopAdmission(
+        _ result: AsyncResult<Void>,
+        generation stoppedGeneration: UInt64
+    ) {
+        guard remoteTeardown?.generation == stoppedGeneration else {
+            return
+        }
+        remoteStopTask = nil
+        if
+            case let .failure(error) = result,
+            retainedRemoteIsMutable(generation: stoppedGeneration),
+            remoteTeardown?.terminalCloseSeen == false,
+            remoteTeardown?.observedAbnormalClose == nil
+        {
+            remoteTeardown?.terminalFailure = sanitizedFailure(
+                message: displayMessage(
+                    for: error,
+                    fallback: "Codex could not stop Live Voice."
+                ),
+                retryGate: .allowed
+            )
         }
     }
 
@@ -1407,9 +1507,9 @@ final class LiveVoiceCoordinator: ObservableObject {
         else { return }
         if
             (reason == .requested || reason == .transportClosed),
-            teardown.stopEnqueued
+            teardown.stopIntentRecorded
         {
-            teardown.requestedCloseSeen = true
+            teardown.terminalCloseSeen = true
             if teardown.observedAbnormalClose == nil {
                 teardown.terminalFailure = nil
             }

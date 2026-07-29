@@ -918,6 +918,9 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(blockedTurnRequests.isEmpty)
 
         await localStopGate.open()
+        await eventually {
+            await service.realtimeStopRequests == ["live-thread"]
+        }
         session.receive(
             .realtime(
                 .closed(threadID: "live-thread", reason: .requested)
@@ -997,16 +1000,20 @@ final class PetSessionTests: XCTestCase {
 
         let replacement = Task { await session.newTask() }
         await eventually {
-            log.entries.contains("remote.stop")
+            log.entries.contains("local.stop")
         }
+        XCTAssertFalse(log.entries.contains("remote.stop"))
         XCTAssertEqual(
-            Array(log.entries.prefix(2)),
-            ["local.stop", "remote.stop"]
+            Array(log.entries.prefix(1)),
+            ["local.stop"]
         )
         XCTAssertFalse(log.entries.contains("service.startThread.2"))
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
 
         await localStopGate.open()
+        await eventually {
+            log.entries.contains("remote.stop")
+        }
         await replacement.value
 
         XCTAssertEqual(
@@ -1079,18 +1086,20 @@ final class PetSessionTests: XCTestCase {
             await folderSession.selectFolder(secondFolder)
         }
         await eventually {
-            folderLog.entries.contains("remote.stop")
+            folderLog.entries.contains("local.stop")
         }
+        XCTAssertFalse(folderLog.entries.contains("remote.stop"))
         XCTAssertEqual(folderSession.liveVoice.state, .stopping)
         XCTAssertFalse(
             folderLog.entries.contains("service.startThread.2")
         )
         await folderLocalStopGate.open()
         await eventually {
-            folderLog.entries.contains("service.startThread.2")
+            folderLog.entries.contains("remote.stop")
         }
         await eventually {
-            folderSession.threadInfo?.id == "folder-thread"
+            folderLog.entries.contains("service.startThread.2")
+                && folderSession.threadInfo?.id == "folder-thread"
                 && !folderSession.isSwitchingThread
         }
         XCTAssertEqual(folderSession.threadInfo?.id, "folder-thread")
@@ -1118,13 +1127,13 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(folderSession.threadInfo?.id, "folder-thread")
         XCTAssertEqual(folderHarness.hosts.count, 1)
         XCTAssertEqual(folderSession.liveVoice.state, .idle)
-        let folderStopIndex = try XCTUnwrap(
-            folderLog.entries.firstIndex(of: "remote.stop")
+        let folderLocalStopIndex = try XCTUnwrap(
+            folderLog.entries.firstIndex(of: "local.stop")
         )
         let folderStartIndex = try XCTUnwrap(
             folderLog.entries.firstIndex(of: "service.startThread.2")
         )
-        XCTAssertLessThan(folderStopIndex, folderStartIndex)
+        XCTAssertLessThan(folderLocalStopIndex, folderStartIndex)
 
         let recentSummary = ThreadSummary(
             id: "recent-thread",
@@ -1161,18 +1170,20 @@ final class PetSessionTests: XCTestCase {
             await recentSession.resumeRecentThread(recentSummary)
         }
         await eventually {
-            recentLog.entries.contains("remote.stop")
+            recentLog.entries.contains("local.stop")
         }
+        XCTAssertFalse(recentLog.entries.contains("remote.stop"))
         XCTAssertEqual(recentSession.liveVoice.state, .stopping)
         XCTAssertFalse(
             recentLog.entries.contains("service.resumeThread.1")
         )
         await recentLocalStopGate.open()
         await eventually {
-            recentLog.entries.contains("service.resumeThread.1")
+            recentLog.entries.contains("remote.stop")
         }
         await eventually {
-            recentSession.threadInfo?.id == "recent-thread"
+            recentLog.entries.contains("service.resumeThread.1")
+                && recentSession.threadInfo?.id == "recent-thread"
                 && !recentSession.isSwitchingThread
         }
         XCTAssertEqual(recentSession.threadInfo?.id, "recent-thread")
@@ -1197,13 +1208,13 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(recentSession.threadInfo?.id, "recent-thread")
         XCTAssertEqual(recentHarness.hosts.count, 1)
         XCTAssertEqual(recentSession.liveVoice.state, .idle)
-        let recentStopIndex = try XCTUnwrap(
-            recentLog.entries.firstIndex(of: "remote.stop")
+        let recentLocalStopIndex = try XCTUnwrap(
+            recentLog.entries.firstIndex(of: "local.stop")
         )
         let recentResumeIndex = try XCTUnwrap(
             recentLog.entries.firstIndex(of: "service.resumeThread.1")
         )
-        XCTAssertLessThan(recentStopIndex, recentResumeIndex)
+        XCTAssertLessThan(recentLocalStopIndex, recentResumeIndex)
     }
 
     func testShutdownAndReconnectStopLocallyBeforeDisconnectAndNeverRestartVoice() async throws {
@@ -1379,10 +1390,8 @@ final class PetSessionTests: XCTestCase {
     }
 
     func testDisconnectEventClearsRemoteUncertaintyWithoutDeadlockingEmitter() async {
-        let stopGate = ResponseGate()
         let service = FakeCodexService(
-            liveVoiceAvailability: .available,
-            stopRealtimeGate: stopGate
+            liveVoiceAvailability: .available
         )
         let harness = SessionVoiceHarness()
         let session = makeConnectedSession(
@@ -1400,7 +1409,6 @@ final class PetSessionTests: XCTestCase {
             await service.emit(.disconnected("process exited"))
         }
         await emission.value
-        await stopGate.waitUntilEntered()
 
         XCTAssertEqual(session.connectionState, .disconnected)
         XCTAssertEqual(
@@ -1408,8 +1416,7 @@ final class PetSessionTests: XCTestCase {
             .unavailable(.notConnected)
         )
         let realtimeStopRequests = await service.realtimeStopRequests
-        XCTAssertEqual(realtimeStopRequests, ["live-thread"])
-        await stopGate.open()
+        XCTAssertEqual(realtimeStopRequests, [])
     }
 
     func testDelegatedTurnAndApprovalRetainOrdinaryAuthorityDuringVoice() async {
@@ -3859,6 +3866,21 @@ private actor FakeCodexService: CodexServing {
         let offerSDP: String
     }
 
+    private struct RemoteSession: LiveVoiceRemoteSession {
+        let service: FakeCodexService
+        let threadID: String
+
+        func waitUntilStarted() async throws {
+            try await service.waitForRealtimeStartResult()
+        }
+
+        func admitStop() async throws {
+            try await service.admitRealtimeStopRequest(
+                threadID: threadID
+            )
+        }
+    }
+
     private var eventHandler: (@Sendable (CodexEvent) async -> Void)?
     private(set) var startRequests: [String] = []
     private(set) var resumeRequests: [ResumeRequest] = []
@@ -4157,11 +4179,18 @@ private actor FakeCodexService: CodexServing {
         }
     }
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
         await actionLog?.record("remote.start")
         realtimeStartRequests.append(
             RealtimeStartRequest(threadID: threadID, offerSDP: offerSDP)
         )
+        return RemoteSession(service: self, threadID: threadID)
+    }
+
+    private func waitForRealtimeStartResult() async throws {
         if let startRealtimeGate {
             await startRealtimeGate.wait()
         }
@@ -4170,7 +4199,9 @@ private actor FakeCodexService: CodexServing {
         }
     }
 
-    func stopRealtime(threadID: String) async throws {
+    private func admitRealtimeStopRequest(
+        threadID: String
+    ) async throws {
         await actionLog?.record("remote.stop")
         realtimeStopRequests.append(threadID)
         if let stopRealtimeGate {

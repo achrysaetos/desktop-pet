@@ -266,26 +266,6 @@ actor CodexAppServer {
         )
     }
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {
-        let connectionEpoch = try requireConnection()
-        guard realtimeAvailable else {
-            throw RealtimeRequestError.unavailable
-        }
-        let params = try CodexRequestFactory.startRealtimeParams(
-            threadID: threadID,
-            offerSDP: offerSDP
-        )
-        let result = try await request(
-            method: "thread/realtime/start",
-            params: params,
-            connectionEpoch: connectionEpoch,
-            timeoutPolicy: .requestOnly
-        )
-        guard result == .object([:]) else {
-            throw RealtimeRequestError.invalidStartResponse
-        }
-    }
-
     func openRealtime(
         threadID: String,
         offerSDP: String
@@ -306,16 +286,6 @@ actor CodexAppServer {
             server: self,
             threadID: threadID,
             startRequest: request
-        )
-    }
-
-    func stopRealtime(threadID: String) async throws {
-        let connectionEpoch = try requireConnection()
-        _ = try await request(
-            method: "thread/realtime/stop",
-            params: CodexRequestFactory.stopRealtimeParams(threadID: threadID),
-            connectionEpoch: connectionEpoch,
-            timeoutPolicy: .requestOnly
         )
     }
 
