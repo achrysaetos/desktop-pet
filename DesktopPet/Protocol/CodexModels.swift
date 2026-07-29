@@ -293,7 +293,10 @@ enum CodexEventMapper {
     private static func mapRealtime(method: String, params: JSONValue) -> CodexEventMappingOutcome {
         do {
             switch method {
-            case "thread/realtime/itemAdded", "thread/realtime/outputAudio/delta":
+            case "thread/realtime/itemAdded",
+                "thread/realtime/outputAudio/delta",
+                "thread/realtime/transcript/delta",
+                "thread/realtime/transcript/done":
                 return .ignored
 
             case "thread/realtime/started":
@@ -311,34 +314,6 @@ enum CodexEventMapper {
                     threadID: threadID,
                     sessionID: sessionID,
                     version: mappedVersion
-                )))
-
-            case "thread/realtime/transcript/delta":
-                let threadID = try requireRealtimeString("threadId", in: params)
-                guard let role = try realtimeRole(in: params) else { return .ignored }
-                let delta = try requireRealtimeString("delta", in: params)
-                return .event(.realtime(.transcriptDelta(
-                    threadID: threadID,
-                    role: role,
-                    delta: RealtimeLimits.sanitizedDisplayText(
-                        delta,
-                        byteLimit: RealtimeLimits.captionBytes,
-                        truncationMarker: "…"
-                    )
-                )))
-
-            case "thread/realtime/transcript/done":
-                let threadID = try requireRealtimeString("threadId", in: params)
-                guard let role = try realtimeRole(in: params) else { return .ignored }
-                let text = try requireRealtimeString("text", in: params)
-                return .event(.realtime(.transcriptDone(
-                    threadID: threadID,
-                    role: role,
-                    text: RealtimeLimits.sanitizedDisplayText(
-                        text,
-                        byteLimit: RealtimeLimits.captionBytes,
-                        truncationMarker: "…"
-                    )
                 )))
 
             case "thread/realtime/sdp":
@@ -416,18 +391,6 @@ enum CodexEventMapper {
             throw RealtimeValidationError("\(key) exceeds \(byteLimit) bytes")
         }
         return string
-    }
-
-    private static func realtimeRole(in params: JSONValue) throws -> RealtimeTranscriptRole? {
-        let rawRole = try requireRealtimeString("role", in: params)
-        guard RealtimeLimits.isWithin(rawRole, byteLimit: RealtimeLimits.roleBytes) else {
-            throw RealtimeValidationError("role exceeds \(RealtimeLimits.roleBytes) bytes")
-        }
-        switch rawRole {
-        case "user": return .user
-        case "assistant": return .assistant
-        default: return nil
-        }
     }
 
     private static func realtimeInvalid(

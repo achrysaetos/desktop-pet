@@ -6,7 +6,6 @@ enum RealtimeLimits {
     static let errorBytes = 8 * 1024
     static let closeReasonBytes = 1024
     static let sessionIDBytes = 1024
-    static let roleBytes = 64
     static let scriptMessageBytes = 272 * 1024
 
     static func isWithin(_ value: String, byteLimit: Int) -> Bool {

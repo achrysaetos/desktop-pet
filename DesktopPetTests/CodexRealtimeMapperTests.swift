@@ -53,67 +53,7 @@ final class CodexRealtimeMapperTests: XCTestCase {
         }
     }
 
-    func testMapsTranscriptSDPErrorAndCloseEvents() throws {
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/transcript/delta",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "role": .string("user"),
-                    "delta": .string("hello"),
-                ])
-            ),
-            .event(.realtime(.transcriptDelta(
-                threadID: "thread-1",
-                role: .user,
-                delta: BoundedRealtimeText(value: "hello", wasTruncated: false)
-            )))
-        )
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/transcript/done",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "role": .string("assistant"),
-                    "text": .string("done"),
-                ])
-            ),
-            .event(.realtime(.transcriptDone(
-                threadID: "thread-1",
-                role: .assistant,
-                text: BoundedRealtimeText(value: "done", wasTruncated: false)
-            )))
-        )
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/transcript/delta",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "role": .string("assistant"),
-                    "delta": .string("reply"),
-                ])
-            ),
-            .event(.realtime(.transcriptDelta(
-                threadID: "thread-1",
-                role: .assistant,
-                delta: BoundedRealtimeText(value: "reply", wasTruncated: false)
-            )))
-        )
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/transcript/done",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "role": .string("user"),
-                    "text": .string("final"),
-                ])
-            ),
-            .event(.realtime(.transcriptDone(
-                threadID: "thread-1",
-                role: .user,
-                text: BoundedRealtimeText(value: "final", wasTruncated: false)
-            )))
-        )
+    func testMapsSDPErrorAndCloseEvents() throws {
         XCTAssertEqual(
             try CodexEventMapper.map(
                 method: "thread/realtime/sdp",
@@ -153,10 +93,12 @@ final class CodexRealtimeMapperTests: XCTestCase {
         }
     }
 
-    func testIgnoresUnusedUnknownAndUnknownRoleEventsWithoutLeakingParams() throws {
+    func testIgnoresTranscriptsUnusedAndUnknownEventsWithoutLeakingParams() throws {
         let methods = [
             "thread/realtime/itemAdded",
             "thread/realtime/outputAudio/delta",
+            "thread/realtime/transcript/delta",
+            "thread/realtime/transcript/done",
             "thread/realtime/futureEvent",
         ]
         for method in methods {
@@ -168,23 +110,11 @@ final class CodexRealtimeMapperTests: XCTestCase {
                 .ignored
             )
         }
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/transcript/delta",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "role": .string("tool"),
-                    "delta": .string("secret item content"),
-                ])
-            ),
-            .ignored
-        )
     }
 
     func testRecognizedMalformedRealtimeEventsAreLocalProtocolErrors() throws {
         let oversizedSDP = String(repeating: "a", count: RealtimeLimits.sdpBytes + 1)
         let oversizedSession = String(repeating: "a", count: RealtimeLimits.sessionIDBytes + 1)
-        let oversizedRole = String(repeating: "a", count: RealtimeLimits.roleBytes + 1)
         let cases: [(String, JSONValue)] = [
             ("thread/realtime/started", .object(["version": .string("v3")])),
             ("thread/realtime/started", .object(["threadId": .number(1), "version": .string("v3")])),
@@ -192,11 +122,6 @@ final class CodexRealtimeMapperTests: XCTestCase {
             ("thread/realtime/started", .object(["threadId": .string("thread"), "version": .number(3)])),
             ("thread/realtime/started", .object(["threadId": .string("thread"), "version": .string("v3"), "realtimeSessionId": .number(1)])),
             ("thread/realtime/started", .object(["threadId": .string("thread"), "version": .string("v3"), "realtimeSessionId": .string(oversizedSession)])),
-            ("thread/realtime/transcript/delta", .object(["threadId": .string("thread"), "role": .string(oversizedRole), "delta": .string("x")])),
-            ("thread/realtime/transcript/delta", .object(["threadId": .string("thread"), "role": .string("user")])),
-            ("thread/realtime/transcript/delta", .object(["threadId": .string("thread"), "role": .string("user"), "delta": .number(1)])),
-            ("thread/realtime/transcript/done", .object(["threadId": .string("thread"), "role": .string("user")])),
-            ("thread/realtime/transcript/done", .object(["threadId": .string("thread"), "role": .string("user"), "text": .number(1)])),
             ("thread/realtime/sdp", .object(["threadId": .string("thread")])),
             ("thread/realtime/sdp", .object(["threadId": .string("thread"), "sdp": .number(1)])),
             ("thread/realtime/sdp", .object(["threadId": .string("thread"), "sdp": .string(oversizedSDP)])),
@@ -250,24 +175,6 @@ final class CodexRealtimeMapperTests: XCTestCase {
     }
 
     func testTruncatesDisplayFieldsButRejectsOversizedSDP() throws {
-        let oversizedCaption = String(repeating: "x", count: RealtimeLimits.captionBytes + 1)
-        let expectedCaption = String(repeating: "x", count: RealtimeLimits.captionBytes - 3) + "…"
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/transcript/delta",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "role": .string("user"),
-                    "delta": .string(oversizedCaption),
-                ])
-            ),
-            .event(.realtime(.transcriptDelta(
-                threadID: "thread-1",
-                role: .user,
-                delta: BoundedRealtimeText(value: expectedCaption, wasTruncated: true)
-            )))
-        )
-
         let oversizedReason = String(repeating: "r", count: RealtimeLimits.closeReasonBytes + 1)
         let expectedReason = String(repeating: "r", count: RealtimeLimits.closeReasonBytes - 3) + "…"
         XCTAssertEqual(

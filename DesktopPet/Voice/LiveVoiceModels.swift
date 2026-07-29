@@ -114,9 +114,41 @@ struct LiveVoiceStartContext: Equatable, Sendable {
     let isTurnActive: Bool
 }
 
+protocol LiveVoiceRemoteSession: Sendable {
+    func waitUntilStarted() async throws
+    func stop() async throws
+}
+
 protocol LiveVoiceRemoteServing: Sendable {
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession
+
+    // Retained until the coordinator migrates to the admitted session handle.
     func startRealtime(threadID: String, offerSDP: String) async throws
     func stopRealtime(threadID: String) async throws
+}
+
+extension LiveVoiceRemoteServing {
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        try await startRealtime(threadID: threadID, offerSDP: offerSDP)
+        return LegacyLiveVoiceRemoteSession(remote: self, threadID: threadID)
+    }
+}
+
+private struct LegacyLiveVoiceRemoteSession: LiveVoiceRemoteSession {
+    let remote: any LiveVoiceRemoteServing
+    let threadID: String
+
+    func waitUntilStarted() async throws {}
+
+    func stop() async throws {
+        try await remote.stopRealtime(threadID: threadID)
+    }
 }
 
 protocol LiveVoiceSleeping: Sendable {
