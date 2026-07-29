@@ -56,8 +56,10 @@ final class ConversationSurfaceModel: ObservableObject {
         guard !isDisposed else { return }
         if taskID != presentation.taskID {
             taskID = presentation.taskID
-            voiceProjection = ConversationVoiceProjection()
-            voiceComposer = voiceProjection.composer
+            if !voiceProjection.composer.isVoiceActive {
+                voiceProjection = ConversationVoiceProjection()
+                voiceComposer = voiceProjection.composer
+            }
         }
         projection.consume(
             presentation,

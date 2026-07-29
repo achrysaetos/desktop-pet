@@ -503,7 +503,96 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.messages.map(\.text), ["Newest text reply."])
     }
 
+    func testTaskReplacementDuringVoiceStoppingPreservesReadOnlyComposerUntilTerminalState() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_100)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(
+                taskID: "first-task",
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .stopping,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+
+        model.consume(
+            presentation(
+                taskID: "replacement-task",
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+
+        XCTAssertEqual(
+            model.voiceComposer,
+            .voice(text: "", status: "Stopping Live Voice…")
+        )
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .idle,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.voiceComposer, .text(failureHint: nil))
+    }
+
+    func testTaskReplacementResetsNonblockingVoiceComposerState() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_200)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(
+                taskID: "first-task",
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .failed(
+                    VoiceFailure(
+                        message: "private failure",
+                        retryGate: .allowed
+                    )
+                ),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        XCTAssertNotNil(model.voiceComposer.failureHint)
+
+        model.consume(
+            presentation(
+                taskID: "replacement-task",
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+
+        XCTAssertEqual(model.voiceComposer, .text(failureHint: nil))
+    }
+
     private func presentation(
+        taskID: String = "task",
         health: PetPresentationHealth,
         turnID: String?,
         responseRevision: UInt64,
@@ -511,7 +600,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
     ) -> PetPresentationState {
         PetPresentationState(
             health: health,
-            taskID: "task",
+            taskID: taskID,
             turnID: turnID,
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
