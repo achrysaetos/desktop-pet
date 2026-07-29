@@ -135,7 +135,10 @@ struct ConversationSurfaceView: View {
                 thought(message)
             }
 
-            if model.state != .waiting, let liveStatus = model.liveStatus {
+            if
+                model.state != .waiting,
+                let liveStatus = model.displayedLiveStatus
+            {
                 thought(liveStatus)
             }
 
@@ -289,7 +292,7 @@ struct ConversationSurfaceView: View {
 
     private var voiceComposerText: Binding<String> {
         Binding(
-            get: { model.voiceComposer.displayText },
+            get: { model.voiceComposerDisplayText },
             set: { _ in }
         )
     }
@@ -338,7 +341,7 @@ struct ConversationSurfaceView: View {
 
     private var hasBubbleContent: Bool {
         !model.messages.isEmpty
-            || (model.liveStatus != nil && model.state != .waiting)
+            || (model.displayedLiveStatus != nil && model.state != .waiting)
             || model.state == .composing
             || model.state == .waiting
     }

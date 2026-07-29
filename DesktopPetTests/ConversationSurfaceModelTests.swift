@@ -503,6 +503,97 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.messages.map(\.text), ["Newest text reply."])
     }
 
+    func testActiveVoiceRoutesTaskStatusIntoComposerWithoutReplyStatus() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_500)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "voice-turn",
+                responseRevision: 1
+            ),
+            responseText: { "" }
+        )
+
+        XCTAssertEqual(model.liveStatus?.text, "Thinking…")
+        XCTAssertEqual(model.voiceComposerDisplayText, "Thinking…")
+        XCTAssertNil(model.displayedLiveStatus)
+    }
+
+    func testVoiceTranscriptPrecedesTaskStatusAndTextModeKeepsStatusBubble() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_600)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Recognized question",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "voice-turn",
+                responseRevision: 1
+            ),
+            responseText: { "" }
+        )
+
+        XCTAssertEqual(
+            model.voiceComposerDisplayText,
+            "Recognized question"
+        )
+        XCTAssertNil(model.displayedLiveStatus)
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .idle,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "")
+        XCTAssertEqual(model.displayedLiveStatus?.text, "Thinking…")
+    }
+
     func testTaskReplacementDuringVoiceStoppingKeepsOnlyEmptyReadOnlyComposerUntilTerminalState() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 12_100)

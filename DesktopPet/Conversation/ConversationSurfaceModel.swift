@@ -36,6 +36,18 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var voiceComposer:
         ConversationVoiceComposerPresentation = .text(failureHint: nil)
 
+    var voiceComposerDisplayText: String {
+        let transcript = voiceComposer.displayText
+        guard voiceComposer.isVoiceActive, transcript.isEmpty else {
+            return transcript
+        }
+        return liveStatus?.text ?? ""
+    }
+
+    var displayedLiveStatus: ConversationDisplayMessage? {
+        voiceComposer.isVoiceActive ? nil : liveStatus
+    }
+
     private let scheduler: any ConversationScheduling
     private var projection = ConversationHistoryProjection()
     private var voiceProjection = ConversationVoiceProjection()

@@ -37,6 +37,8 @@ observation.
 - [ ] Verify delegated work status and native approval work without pet-owned transcript or tool leakage.
 - [ ] Stop an unfinished utterance and confirm no client-synthesized transcript tail appears.
 - [ ] Confirm user speech appears in the ordinary composer and assistant speech appears in the ordinary latest-reply bubble without role labels or voice-only formatting.
+- [ ] During requesting permission, connecting, listening, mute/unmute, speaking, and stopping, confirm the ordinary composer shows no voice-lifecycle status text; before speech it is empty.
+- [ ] While voice is active, trigger ordinary Thinking and Working states and confirm each appears inside the composer only once, never as an extra reply bubble; recognized user speech takes precedence.
 - [ ] Confirm the previous reply remains until new assistant text or voice content appears.
 - [ ] While text is waiting and while voice is starting, listening, speaking, and stopping, click outside the character and confirm the interaction remains visible.
 - [ ] Confirm voice failure restores editable text, shows only the generic in-composer hint, retains the last reply, and offers the correctly gated Retry Voice control.
