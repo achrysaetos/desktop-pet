@@ -7,11 +7,9 @@ final class PetPreferencesTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = UserDefaultsPetPreferencesStore(defaults: defaults)
-        XCTAssertTrue(store.load().isCollapsed)
         let expected = PetPreferences(
             selectedFolderPath: "/tmp/project",
-            threadID: "thread-1",
-            isCollapsed: true
+            threadID: "thread-1"
         )
 
         store.save(expected)

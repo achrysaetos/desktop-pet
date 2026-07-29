@@ -41,7 +41,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
 
-    func testPassiveRetainedReplyHidesVoiceControlsWhileStatusMenuKeepsSessionAuthority() async throws {
+    func testPassiveRetainedReplyHidesVoiceControlsWithoutEndingSession() async throws {
         enum CollapseMode: CaseIterable {
             case explicit
             case focusLoss
@@ -83,34 +83,18 @@ final class ConversationPanelTests: XCTestCase {
                 "\(mode)"
             )
             XCTAssertTrue(fixture.panel.ignoresMouseEvents, "\(mode)")
-            XCTAssertEqual(
-                CharacterStatusMenuPolicy.commands(for: fixture.voice.state),
-                [.openPanel, .muteVoice, .endVoice, .quit],
-                "\(mode)"
-            )
+            XCTAssertEqual(fixture.voice.state, .listening(muted: false), "\(mode)")
 
             await eventuallyConversationPanel {
                 contentView.layoutSubtreeIfNeeded()
                 return contentView.fittingSize.height < activeHeight
             }
 
-            XCTAssertTrue(
-                CharacterStatusMenuActionDispatcher.perform(
-                    .muteVoice,
-                    session: fixture.session
-                ),
-                "\(mode)"
-            )
+            XCTAssertTrue(fixture.voice.setMuted(true), "\(mode)")
             await eventuallyConversationPanel {
                 fixture.voice.state == .listening(muted: true)
             }
-            XCTAssertTrue(
-                CharacterStatusMenuActionDispatcher.perform(
-                    .endVoice,
-                    session: fixture.session
-                ),
-                "\(mode)"
-            )
+            fixture.session.endVoice()
             XCTAssertEqual(fixture.voice.state, .stopping, "\(mode)")
             fixture.voice.connectionDidReset(availability: .available)
             await eventuallyConversationPanel {
@@ -230,26 +214,36 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
     }
 
-    func testSettingsPresentationHidesConversationWithoutMutatingSurfaceState() {
-        let service = ConversationPanelTestService(startedThreadIDs: [])
+    func testRawRequestBlocksConversationUntilServerResolution() async {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
         let session = makeConversationPanelSession(service: service)
+        await session.connect()
         let controller = ConversationPanelController(session: session)
         defer { controller.dispose() }
 
+        let request = PendingServerRequest(
+            id: .integer(90),
+            method: "item/commandExecution/requestApproval",
+            params: .object([
+                "threadId": .string("task"),
+                "turnId": .string("turn"),
+                "command": .string("pwd"),
+            ])
+        )
+        session.receive(.pendingRequest(request))
         controller.activateFromCharacter()
-        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
-        XCTAssertTrue(controller.isVisible)
-
-        controller.setSettingsPresented(true)
-        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
         XCTAssertFalse(controller.isVisible)
 
-        controller.setSettingsPresented(true)
-        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        await session.answer(request, with: .approval(.decline))
+        XCTAssertTrue(session.presentationState.pendingAttentionRequests.isEmpty)
+        XCTAssertEqual(session.pendingRequests, [request])
+        controller.activateFromCharacter()
         XCTAssertFalse(controller.isVisible)
 
-        controller.setSettingsPresented(false)
-        XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
+        session.receive(
+            .requestResolved(threadId: "task", requestId: request.id)
+        )
+        controller.activateFromCharacter()
         XCTAssertTrue(controller.isVisible)
     }
 
@@ -629,7 +623,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertFalse(fixture.controller.surfaceSnapshot.latestReplyIsDismissing)
     }
 
-    func testTaskReplacementUsesASingleStatusSlotBeforeThrottledDelivery() async throws {
+    func testTaskReplacementClearsOldStatusBeforeThrottledDelivery() async throws {
         let service = ConversationPanelTestService(
             startedThreadIDs: ["first-task", "second-task"]
         )
@@ -680,11 +674,10 @@ final class ConversationPanelTests: XCTestCase {
 
         XCTAssertEqual(session.threadInfo?.id, "second-task")
         panel.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(
+        XCTAssertLessThan(
             panel.frame.height,
             firstTaskHeight,
-            accuracy: 0.5,
-            "Task replacement must preserve the one-status-slot height without retaining an old reply."
+            "The new task's connecting status must immediately replace the old error status."
         )
     }
 

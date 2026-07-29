@@ -30,25 +30,6 @@ enum PetConnectionState: Equatable, Sendable {
     case failed(String)
 }
 
-struct ToolActivity: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let title: String
-    let detail: String?
-    let isComplete: Bool
-
-    init(
-        id: UUID = UUID(),
-        title: String,
-        detail: String? = nil,
-        isComplete: Bool = false
-    ) {
-        self.id = id
-        self.title = title
-        self.detail = detail
-        self.isComplete = isComplete
-    }
-}
-
 struct ApprovalDetail: Identifiable, Equatable, Sendable {
     let label: String
     let value: String
@@ -78,7 +59,6 @@ final class PetSession: ObservableObject {
     @Published private(set) var selectedFolderPath: String?
     @Published private(set) var recentThreads: [ThreadSummary] = []
     @Published private(set) var modelOptions: [ModelOption] = []
-    @Published private(set) var resumedThreadInfo: ThreadInfo?
     @Published private(set) var discoveryWarning: String?
     @Published private(set) var isSwitchingThread = false
     @Published private(set) var effectiveModel: String?
@@ -89,13 +69,11 @@ final class PetSession: ObservableObject {
     @Published private(set) var activeTurnID: String?
     @Published private(set) var isTurnActive = false
     @Published private(set) var responseText = ""
-    @Published private(set) var toolActivity: [ToolActivity] = []
     @Published private(set) var pendingRequests: [PendingServerRequest] = []
     @Published private(set) var respondingRequestIDs: Set<RPCID> = []
     @Published private(set) var lastError: String?
     @Published private(set) var operationalError: String?
     @Published private(set) var turnStatus: TurnStatus?
-    @Published private(set) var isCollapsed: Bool
     @Published private(set) var keepsLatestReplyVisible: Bool
     @Published private(set) var presentationState = PetPresentationState.offline
 
@@ -134,7 +112,6 @@ final class PetSession: ObservableObject {
             preferences.selectedFolderPath = cwd
         }
         selectedFolderPath = preferences.selectedFolderPath
-        isCollapsed = preferences.isCollapsed
         keepsLatestReplyVisible = preferences.keepsLatestReplyVisible
         publishPresentationState()
     }
@@ -202,7 +179,6 @@ final class PetSession: ObservableObject {
         discoveryWarning = nil
         recentThreads = []
         modelOptions = []
-        resumedThreadInfo = nil
         threadInfo = nil
         selectedFolderPath = nil
         effectiveModel = nil
@@ -267,10 +243,10 @@ final class PetSession: ObservableObject {
             }
 
             selectedFolderPath = folder
-            let loaded: (thread: ThreadInfo, resumed: Bool)
+            let loaded: ThreadInfo
             if let savedThreadID = preferences.threadID, !savedThreadID.isEmpty {
                 do {
-                    let thread = try await newService.resumeThread(
+                    loaded = try await newService.resumeThread(
                         threadId: savedThreadID,
                         cwd: folder
                     )
@@ -278,37 +254,26 @@ final class PetSession: ObservableObject {
                         await newService.disconnect()
                         return
                     }
-                    loaded = (thread, true)
                 } catch {
                     guard isCurrentConnectionTransition(transactionGeneration) else {
                         await newService.disconnect()
                         return
                     }
                     guard Self.isUnavailableResume(error) else { throw error }
-                    let thread = try await newService.startThread(cwd: folder)
+                    loaded = try await newService.startThread(cwd: folder)
                     guard isCurrentConnectionTransition(transactionGeneration) else {
                         await newService.disconnect()
                         return
                     }
-                    loaded = (thread, false)
                 }
             } else {
-                let thread = try await newService.startThread(cwd: folder)
+                loaded = try await newService.startThread(cwd: folder)
                 guard isCurrentConnectionTransition(transactionGeneration) else {
                     await newService.disconnect()
                     return
                 }
-                loaded = (thread, false)
             }
-            guard isCurrentConnectionTransition(transactionGeneration) else {
-                await newService.disconnect()
-                return
-            }
-            let generation = commitSelection(
-                folder: folder,
-                thread: loaded.thread,
-                resumed: loaded.resumed
-            )
+            let generation = commitSelection(folder: folder, thread: loaded)
             connectionState = .connected
             connectionTransitionGeneration = nil
             publishPresentationState()
@@ -413,7 +378,6 @@ final class PetSession: ObservableObject {
         composerText = ""
         resetResponseText()
         clearFileChangeContexts()
-        toolActivity = []
         turnStatus = nil
         lastError = nil
         operationalError = nil
@@ -630,7 +594,7 @@ final class PetSession: ObservableObject {
             let service,
             let folder = selectedFolderPath
         else { return }
-        await replaceSelection(folder: folder, resumed: false) {
+        await replaceSelection(folder: folder) {
             try await service.startThread(cwd: folder)
         }
     }
@@ -644,7 +608,7 @@ final class PetSession: ObservableObject {
             lastError = "The selected folder is unavailable."
             return
         }
-        await replaceSelection(folder: folder, resumed: false) {
+        await replaceSelection(folder: folder) {
             try await service.startThread(cwd: folder)
         }
     }
@@ -656,7 +620,7 @@ final class PetSession: ObservableObject {
             let folder = selectedFolderPath,
             summary.cwd == folder
         else { return }
-        await replaceSelection(folder: folder, resumed: true) {
+        await replaceSelection(folder: folder) {
             try await service.resumeThread(threadId: summary.id, cwd: folder)
         }
     }
@@ -685,7 +649,6 @@ final class PetSession: ObservableObject {
 
     private func replaceSelection(
         folder: String,
-        resumed: Bool,
         operation: () async throws -> ThreadInfo
     ) async {
         guard let service else { return }
@@ -704,11 +667,7 @@ final class PetSession: ObservableObject {
             let candidate = try await operation()
             let previous = threadInfo
             operationalError = nil
-            let generation = commitSelection(
-                folder: folder,
-                thread: candidate,
-                resumed: resumed
-            )
+            let generation = commitSelection(folder: folder, thread: candidate)
             if
                 let previous,
                 previous.id != candidate.id,
@@ -724,7 +683,7 @@ final class PetSession: ObservableObject {
     }
 
     @discardableResult
-    private func commitSelection(folder: String, thread: ThreadInfo, resumed: Bool) -> Int {
+    private func commitSelection(folder: String, thread: ThreadInfo) -> Int {
         selectionGeneration &+= 1
         let generation = selectionGeneration
         let bufferedEvents = bufferedSelectionEvents.filter {
@@ -734,7 +693,6 @@ final class PetSession: ObservableObject {
         clearPendingRequests()
         clearFileChangeContexts()
         resetResponseText()
-        toolActivity = []
         activeToolItemIDs.removeAll()
         turnStatus = nil
         activeTurnID = nil
@@ -748,7 +706,6 @@ final class PetSession: ObservableObject {
         pendingOverrides = .inherited
         selectedFolderPath = folder
         threadInfo = thread
-        resumedThreadInfo = resumed ? thread : nil
         preferences.selectedFolderPath = folder
         preferences.threadID = thread.id
         preferencesStore.save(preferences)
@@ -904,12 +861,6 @@ final class PetSession: ObservableObject {
             }
             guard turnID == petOwnedTurnID else { return }
             cacheFileChange(item)
-            if let activity = Self.activity(from: item, completed: false) {
-                toolActivity.append(activity)
-                if toolActivity.count > 30 {
-                    toolActivity.removeFirst(toolActivity.count - 30)
-                }
-            }
 
         case let .itemCompleted(threadID, turnID, item):
             guard
@@ -921,12 +872,6 @@ final class PetSession: ObservableObject {
             }
             guard turnID == petOwnedTurnID else { return }
             cacheFileChange(item)
-            if let activity = Self.activity(from: item, completed: true) {
-                toolActivity.append(activity)
-                if toolActivity.count > 30 {
-                    toolActivity.removeFirst(toolActivity.count - 30)
-                }
-            }
 
         case let .turnCompleted(threadID, turnID, status, message):
             guard threadID == threadInfo?.id else { return }
@@ -958,9 +903,7 @@ final class PetSession: ObservableObject {
                 request.threadID == threadInfo?.id,
                 !respondingRequestIDs.contains(request.id)
             else { return }
-            if isCollapsed { setCollapsed(false) }
-            pendingRequests.removeAll { $0.id == request.id }
-            pendingRequests.append(request)
+            upsertPendingRequest(request)
             scheduleAutoResolutionIfNeeded(for: request)
 
         case let .requestResolved(threadID, id):
@@ -1117,12 +1060,6 @@ final class PetSession: ObservableObject {
         clearFileChangeContexts()
     }
 
-    func setCollapsed(_ collapsed: Bool) {
-        isCollapsed = collapsed
-        preferences.isCollapsed = collapsed
-        preferencesStore.save(preferences)
-    }
-
     func setKeepsLatestReplyVisible(_ enabled: Bool) {
         guard keepsLatestReplyVisible != enabled else { return }
         keepsLatestReplyVisible = enabled
@@ -1176,14 +1113,24 @@ final class PetSession: ObservableObject {
         return decisions.filter { $0 == .decline || $0 == .cancel }
     }
 
+    private func upsertPendingRequest(_ request: PendingServerRequest) {
+        var updated = pendingRequests
+        if let index = updated.firstIndex(where: { $0.id == request.id }) {
+            updated[index] = request
+        } else {
+            updated.append(request)
+        }
+        pendingRequests = updated
+    }
+
     private func scheduleAutoResolutionIfNeeded(for request: PendingServerRequest) {
+        autoResolutionTasks.removeValue(forKey: request.id)?.cancel()
         guard
             request.kind == .userInput,
             let milliseconds = request.autoResolutionMilliseconds,
             milliseconds > 0
         else { return }
 
-        autoResolutionTasks[request.id]?.cancel()
         autoResolutionTasks[request.id] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(milliseconds))
             guard
@@ -1285,19 +1232,6 @@ final class PetSession: ObservableObject {
             length -= 1
         }
         return ""
-    }
-
-    private static func activity(from item: JSONValue, completed: Bool) -> ToolActivity? {
-        let type = item["type"]?.stringValue ?? "item"
-        guard type != "agentMessage" && type != "userMessage" else { return nil }
-        let detail = item["command"]?.stringValue
-            ?? item["name"]?.stringValue
-            ?? item["path"]?.stringValue
-        return ToolActivity(
-            title: type.replacingOccurrences(of: "_", with: " "),
-            detail: detail,
-            isComplete: completed
-        )
     }
 
     private static func activeToolItemID(from item: JSONValue) -> String? {

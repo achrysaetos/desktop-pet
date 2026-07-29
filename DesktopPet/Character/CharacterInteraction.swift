@@ -73,85 +73,22 @@ enum CharacterPointerNormalization {
     }
 }
 
-enum CharacterMenuCommand: Equatable, Sendable {
-    case openPanel
-    case muteVoice
-    case unmuteVoice
-    case endVoice
-    case quit
-}
-
-enum CharacterStatusMenuPolicy {
-    static func commands(for state: LiveVoiceState) -> [CharacterMenuCommand] {
-        switch state {
-        case .unavailable, .idle, .failed:
-            [.openPanel, .quit]
-        case .requestingPermission, .connecting, .stopping:
-            [.openPanel, .endVoice, .quit]
-        case let .listening(muted):
-            [
-                .openPanel,
-                muted ? .unmuteVoice : .muteVoice,
-                .endVoice,
-                .quit,
-            ]
-        }
-    }
-
-    static func isEnabled(
-        _ command: CharacterMenuCommand,
-        for state: LiveVoiceState
-    ) -> Bool {
-        !(command == .endVoice && state == .stopping)
-    }
-}
-
-@MainActor
-protocol CharacterVoiceSessionControlling: AnyObject {
-    func setMuted(_ muted: Bool)
-    func endVoice()
-}
-
-extension PetSession: CharacterVoiceSessionControlling {
-    func setMuted(_ muted: Bool) {
-        _ = liveVoice.setMuted(muted)
-    }
-}
-
-@MainActor
-enum CharacterStatusMenuActionDispatcher {
-    @discardableResult
-    static func perform(
-        _ command: CharacterMenuCommand,
-        session: any CharacterVoiceSessionControlling
-    ) -> Bool {
-        switch command {
-        case .muteVoice:
-            session.setMuted(true)
-            return true
-        case .unmuteVoice:
-            session.setMuted(false)
-            return true
-        case .endVoice:
-            session.endVoice()
-            return true
-        case .openPanel, .quit:
-            return false
-        }
-    }
-}
-
 @MainActor
 protocol CharacterInteractionOverlayDelegate: AnyObject {
-    func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay)
-    func characterInteractionOverlayDidRequestOpenPanel(_ overlay: CharacterInteractionOverlay)
+    func characterInteractionOverlayDidRequestConversation(
+        _ overlay: CharacterInteractionOverlay
+    )
+    func characterInteractionOverlay(
+        _ overlay: CharacterInteractionOverlay,
+        didRequestMenuFor event: NSEvent
+    )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
         didDragBy delta: NSPoint
     )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
-        didHoverAt point: NSPoint?
+        didHoverAtScreenPoint point: NSPoint?
     )
     func characterInteractionOverlay(
         _ overlay: CharacterInteractionOverlay,
@@ -201,8 +138,9 @@ final class CharacterInteractionOverlay: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        interaction.begin(at: screenPoint(for: event))
-        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        let point = screenPoint(for: event)
+        interaction.begin(at: point)
+        delegate?.characterInteractionOverlay(self, didHoverAtScreenPoint: point)
         delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: true)
     }
 
@@ -214,27 +152,30 @@ final class CharacterInteractionOverlay: NSView {
     override func mouseUp(with event: NSEvent) {
         delegate?.characterInteractionOverlay(self, didChangeDirectInteraction: false)
         if interaction.end() {
-            delegate?.characterInteractionOverlayDidTogglePanel(self)
+            delegate?.characterInteractionOverlayDidRequestConversation(self)
         }
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        delegate?.characterInteractionOverlayDidRequestOpenPanel(self)
+        delegate?.characterInteractionOverlay(self, didRequestMenuFor: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
         let time = ProcessInfo.processInfo.systemUptime
         guard interaction.shouldForwardHover(at: time) else { return }
-        delegate?.characterInteractionOverlay(self, didHoverAt: normalizedPoint(for: event))
+        delegate?.characterInteractionOverlay(
+            self,
+            didHoverAtScreenPoint: screenPoint(for: event)
+        )
     }
 
     override func mouseExited(with event: NSEvent) {
         interaction.resetHoverThrottle()
-        delegate?.characterInteractionOverlay(self, didHoverAt: nil)
+        delegate?.characterInteractionOverlay(self, didHoverAtScreenPoint: nil)
     }
 
     override func accessibilityPerformPress() -> Bool {
-        delegate?.characterInteractionOverlayDidTogglePanel(self)
+        delegate?.characterInteractionOverlayDidRequestConversation(self)
         return true
     }
 
@@ -243,8 +184,4 @@ final class CharacterInteractionOverlay: NSView {
         return window.convertPoint(toScreen: event.locationInWindow)
     }
 
-    private func normalizedPoint(for event: NSEvent) -> NSPoint? {
-        let point = convert(event.locationInWindow, from: nil)
-        return CharacterPointerNormalization.normalized(point, in: bounds)
-    }
 }

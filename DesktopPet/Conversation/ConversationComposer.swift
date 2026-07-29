@@ -128,16 +128,16 @@ struct ConversationComposerInputs: Equatable, Sendable {
             return .unavailable("End Live Voice to type.")
         }
         guard isConnected else {
-            return .unavailable("Connect in Settings to chat.")
+            return .unavailable("Desktop Pet is not connected.")
         }
         guard hasTask else {
-            return .unavailable("Choose a workspace and task in Settings.")
+            return .unavailable("Choose a workspace from the Task menu.")
         }
         guard !isSwitchingTask, !isSubmitting else {
             return .unavailable("Desktop Pet is getting ready…")
         }
         if isTurnActive {
-            return .unavailable("This task is active elsewhere. Open Activity for details.")
+            return .unavailable("This task is active elsewhere.")
         }
         return .enabled(.send)
     }

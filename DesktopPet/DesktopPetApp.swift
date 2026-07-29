@@ -20,29 +20,24 @@ struct DesktopPetApp: App {
         Settings {
             EmptyView()
         }
+        .commands {
+            CommandGroup(replacing: .appSettings) {}
+        }
     }
 }
 
 @MainActor
 final class DesktopPetAppDelegate: NSObject, NSApplicationDelegate {
     private let session = PetSession()
-    private let characterSettings = CharacterSettingsModel()
-    private var panelController: PetPanelController?
     private var characterCoordinator: CharacterCoordinator?
     private var isTerminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
-        let panelController = PetPanelController(
-            session: session,
-            characterSettings: characterSettings
-        )
-        self.panelController = panelController
-        panelController.show()
+        let attentionPanelController = AttentionPanelController(session: session)
         characterCoordinator = CharacterCoordinator(
             session: session,
-            petPanelController: panelController,
-            settingsModel: characterSettings
+            attentionPanelController: attentionPanelController
         )
         Task { await session.connect() }
     }

@@ -134,11 +134,13 @@ struct ConversationHistoryProjection {
         case .working where responseMessageID == nil:
             text = state.activeToolCount > 0 ? "Working…" : "Thinking…"
         case .needsApproval:
-            text = "Approval needed — open Settings."
+            text = "Approval needed in the attention panel."
         case .needsInput:
-            text = "Input needed — open Settings."
-        case .needsAttention, .error:
-            text = "Attention needed — open Activity."
+            text = "Input needed in the attention panel."
+        case .needsAttention:
+            text = "Multiple responses needed in the attention panel."
+        case .error:
+            text = "Attention needed — open Status from the menu."
         case .offline, .needsFolder, .ready, .working, .unknown:
             text = nil
         }
