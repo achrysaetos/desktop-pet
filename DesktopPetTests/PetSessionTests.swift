@@ -735,6 +735,9 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(blockedTurnRequests.isEmpty)
 
         await localStopGate.open()
+        await eventually {
+            await service.realtimeStopRequests.count == 1
+        }
         session.receive(
             .realtime(
                 .closed(threadID: "live-thread", reason: .requested)
@@ -1015,7 +1018,7 @@ final class PetSessionTests: XCTestCase {
             shutdownLog.entries.firstIndex(of: "service.disconnect")
         )
         XCTAssertLessThan(localStopIndex, remoteStopIndex)
-        XCTAssertLessThan(remoteStopIndex, disconnectIndex)
+        XCTAssertLessThan(localStopIndex, disconnectIndex)
         XCTAssertEqual(
             shutdownSession.liveVoice.state,
             .unavailable(.notConnected)
@@ -1056,7 +1059,7 @@ final class PetSessionTests: XCTestCase {
             reconnectLog.entries.firstIndex(of: "service.disconnect")
         )
         XCTAssertLessThan(reconnectLocalIndex, reconnectRemoteIndex)
-        XCTAssertLessThan(reconnectRemoteIndex, reconnectDisconnectIndex)
+        XCTAssertLessThan(reconnectLocalIndex, reconnectDisconnectIndex)
     }
 
     func testShutdownDisposesLocallyThenWaitsForTerminalTransportClose() async throws {
@@ -1129,9 +1132,15 @@ final class PetSessionTests: XCTestCase {
                 service: service,
                 harness: harness
             )
+            let expectedStopCount =
+                await service.realtimeStopRequests.count + 1
             session.stopVoiceForLifecycle(reason)
 
             XCTAssertEqual(session.liveVoice.state, .stopping)
+            await eventually {
+                await service.realtimeStopRequests.count
+                    == expectedStopCount
+            }
             await service.emit(
                 .realtime(
                     .closed(

@@ -214,8 +214,8 @@ final class LiveVoiceCoordinator: ObservableObject {
             guard session.teardownTask == nil else { return }
             session.deadlineTask?.cancel()
             let localStop = session.host.stopAndDispose()
-            session.ensureRemoteCleanup()
             _ = await localStop.value
+            session.ensureRemoteCleanup()
         }
     }
 
@@ -749,14 +749,10 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         if hasPotentialRemoteWork {
             scheduleStopDeadline(for: session)
-            session.ensureRemoteCleanup()
         }
 
         session.teardownTask = Task {
             @MainActor [weak self, session, localStop] in
-            if hasPotentialRemoteWork {
-                await session.waitForRemoteSettlement()
-            }
             let localResult = await localStop.value
             if case let .failure(error) = localResult {
                 session.localTeardownFailure =
@@ -771,6 +767,10 @@ final class LiveVoiceCoordinator: ObservableObject {
                         message: "Microphone capture did not release.",
                         retryGate: .allowed
                     )
+            }
+            if hasPotentialRemoteWork {
+                session.ensureRemoteCleanup()
+                await session.waitForRemoteSettlement()
             }
             self?.finishTeardown(session)
         }

@@ -315,6 +315,8 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.remote.session.stopCount, 0)
 
         harness.remote.admission.succeed(())
+        XCTAssertEqual(harness.remote.session.stopCount, 0)
+        harness.hosts[0].localStop.succeed(.success(()))
         await fulfillment(of: [remoteStopped], timeout: 1)
         XCTAssertEqual(
             effects.values.filter { $0 == .remoteStop }.count,
@@ -325,7 +327,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             try XCTUnwrap(effects.values.firstIndex(of: .remoteStop))
         )
 
-        harness.hosts[0].localStop.succeed(.success(()))
         harness.coordinator.end(reason: .user)
         harness.coordinator.consume(
             .closed(threadID: "thread-1", reason: .requested),
@@ -626,10 +627,10 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         harness.remote.session.onStop = { remoteStopStarted.fulfill() }
 
         harness.coordinator.connectionDidReset(availability: .available)
-        await fulfillment(of: [remoteStopStarted], timeout: 1)
         harness.hosts[0].localStop.succeed(
             .failure(.captureDidNotRelease)
         )
+        await fulfillment(of: [remoteStopStarted], timeout: 1)
         await harness.coordinator.waitForRemoteTeardown()
 
         XCTAssertEqual(
@@ -660,13 +661,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             threadID: "thread-1",
             message: "protocol mismatch"
         )
+        harness.hosts[0].localStop.succeed(
+            .failure(.captureDidNotRelease)
+        )
         await fulfillment(of: [remoteStopStarted], timeout: 1)
         harness.coordinator.consume(
             .closed(threadID: "thread-1", reason: .requested),
             selectedThreadID: "thread-1"
-        )
-        harness.hosts[0].localStop.succeed(
-            .failure(.captureDidNotRelease)
         )
         await harness.coordinator.waitForRemoteTeardown()
 

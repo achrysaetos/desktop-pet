@@ -318,6 +318,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         }
 
         fixture.session.endVoice()
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         XCTAssertEqual(
             stop.params,
@@ -337,7 +338,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "reason": .string("transport_closed"),
             ]
         )
-        host.resolveLocalStop(.success(()))
         await fixture.eventually {
             fixture.session.liveVoice.state == .stopping
         }
@@ -395,14 +395,14 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         }
 
         fixture.session.endVoice()
-        let stop = try await fixture.nextRequest("thread/realtime/stop")
         await fixture.eventually {
             host.inFlightAnswerSDP == nil
         }
         XCTAssertNil(host.inFlightAnswerSDP)
 
-        try await fixture.respond(id: stop.id)
         host.resolveLocalStop(.success(()))
+        let stop = try await fixture.nextRequest("thread/realtime/stop")
+        try await fixture.respond(id: stop.id)
         try await fixture.notify(
             "thread/realtime/closed",
             [
@@ -415,6 +415,45 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 && host.disposeCount == 1
         }
         XCTAssertNil(host.inFlightAnswerSDP)
+        try await fixture.shutdown()
+    }
+
+    func testRemoteStopWaitsForActualLocalMediaReleaseToBegin() async throws {
+        let fixture = try await LiveVoiceIntegrationFixture.connected()
+        let (host, start) = try await fixture.beginRemoteVoice()
+        try await fixture.respond(id: start.id)
+        host.holdLocalReleaseStart()
+
+        fixture.session.endVoice()
+        await fixture.eventually {
+            host.isWaitingToStartLocalRelease
+        }
+        await IntegrationDeadlineScheduler().advance()
+
+        let remoteTeardownStarted =
+            await fixture.transport.hasPendingOutgoingProducer()
+        XCTAssertFalse(
+            remoteTeardownStarted,
+            "Remote teardown began while actual local release was gated"
+        )
+
+        host.allowLocalReleaseStart()
+        await fixture.eventually {
+            host.localReleaseStartCount == 1
+        }
+        host.resolveLocalStop(.success(()))
+        let stop = try await fixture.nextRequest("thread/realtime/stop")
+        try await fixture.respond(id: stop.id)
+        try await fixture.notify(
+            "thread/realtime/closed",
+            [
+                "threadId": .string(fixture.threadID),
+                "reason": .string("requested"),
+            ]
+        )
+        await fixture.eventually {
+            fixture.session.liveVoice.state == .idle
+        }
         try await fixture.shutdown()
     }
 
@@ -589,6 +628,10 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             await callbackProbe.markCompleted()
         }
 
+        await fixture.eventually {
+            host.localStopCount == 1
+        }
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         await fixture.eventually {
             await fixture.transport.isInboundCompletionBlocked()
@@ -618,7 +661,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         let receivedModels = try await models.value
         XCTAssertEqual(receivedModels, [])
 
-        host.resolveLocalStop(.success(()))
         try await fixture.notify(
             "thread/realtime/closed",
             [
@@ -704,9 +746,9 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         let (host, start) = try await fixture.beginRemoteVoice()
         try await fixture.respond(id: start.id)
         fixture.session.endVoice()
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         try await fixture.respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         await fixture.eventually {
             fixture.voice.sleeper.activeDurations.contains(.seconds(2))
         }
@@ -957,9 +999,9 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "message": .string("voice-private-error"),
             ]
         )
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         try await fixture.respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await fixture.notify(
             "thread/realtime/closed",
             [
@@ -1582,9 +1624,9 @@ private final class LiveVoiceIntegrationFixture {
             return
         }
 
+        host.resolveLocalStop(.success(()))
         let stop = try await nextRequest("thread/realtime/stop")
         try await respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await notify(
             "thread/realtime/closed",
             [
@@ -1676,9 +1718,9 @@ private final class LiveVoiceIntegrationFixture {
             throw LiveVoiceIntegrationTestError.missingHost
         }
         session.endVoice()
+        host.resolveLocalStop(.success(()))
         let stop = try await nextRequest("thread/realtime/stop")
         try await respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await notify(
             "thread/realtime/closed",
             [
@@ -1798,11 +1840,16 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         Result<Void, VoiceMediaHostError>?
     private var localStopTask:
         Task<Result<Void, VoiceMediaHostError>, Never>?
+    private var localReleaseStartIsAllowed = true
+    private var localReleaseStartContinuation:
+        CheckedContinuation<Void, Never>?
 
     private(set) var applyAnswerCount = 0
     private(set) var inFlightAnswerSDP: String?
     private(set) var muteRequests: [Bool] = []
     private(set) var localStopCount = 0
+    private(set) var localReleaseStartCount = 0
+    private(set) var isWaitingToStartLocalRelease = false
     private(set) var closeCount = 0
     private(set) var disposeCount = 0
 
@@ -1874,16 +1921,32 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         cancelAnswer()
         inFlightAnswerSDP = nil
         let task = Task { @MainActor in
-            if let pendingLocalStopResult {
-                self.pendingLocalStopResult = nil
-                return pendingLocalStopResult
-            }
+            await self.waitToStartLocalRelease()
+            self.localReleaseStartCount += 1
             return await withCheckedContinuation {
-                localStopContinuation = $0
+                continuation in
+                if let pendingLocalStopResult {
+                    self.pendingLocalStopResult = nil
+                    continuation.resume(returning: pendingLocalStopResult)
+                } else {
+                    localStopContinuation = continuation
+                }
             }
         }
         localStopTask = task
         return task
+    }
+
+    func holdLocalReleaseStart() {
+        precondition(localStopTask == nil)
+        localReleaseStartIsAllowed = false
+    }
+
+    func allowLocalReleaseStart() {
+        localReleaseStartIsAllowed = true
+        isWaitingToStartLocalRelease = false
+        localReleaseStartContinuation?.resume()
+        localReleaseStartContinuation = nil
     }
 
     func emit(_ event: VoiceMediaEvent) {
@@ -1930,6 +1993,18 @@ private final class IntegrationVoiceHost: VoiceMediaHosting {
         guard let answerContinuation else { return }
         self.answerContinuation = nil
         answerContinuation.resume(throwing: CancellationError())
+    }
+
+    private func waitToStartLocalRelease() async {
+        await withCheckedContinuation {
+            continuation in
+            if localReleaseStartIsAllowed {
+                continuation.resume()
+            } else {
+                isWaitingToStartLocalRelease = true
+                localReleaseStartContinuation = continuation
+            }
+        }
     }
 }
 
