@@ -122,4 +122,75 @@ final class ConversationAccessibilityTests: XCTestCase {
         )
         XCTAssertTrue(tracker.newAnnouncements(in: [final]).isEmpty)
     }
+
+    func testConsecutiveFinalVoiceUtterancesEachAnnounceExactlyOnce() throws {
+        var voice = ConversationVoiceProjection()
+        var tracker = ConversationAccessibilityAnnouncementTracker()
+        let start = Date(timeIntervalSinceReferenceDate: 13_100)
+
+        let firstFinal = try XCTUnwrap(
+            voice.consume(
+                voicePresentation(
+                    text: "First answer.",
+                    isFinal: true,
+                    revision: 1
+                ),
+                now: start
+            )
+        )
+        XCTAssertEqual(
+            tracker.newAnnouncements(in: [firstFinal]),
+            ["First answer."]
+        )
+
+        let secondStreaming = try XCTUnwrap(
+            voice.consume(
+                voicePresentation(
+                    text: "Second",
+                    isFinal: false,
+                    revision: 2
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+        XCTAssertTrue(
+            tracker.newAnnouncements(in: [secondStreaming]).isEmpty
+        )
+
+        let secondFinal = try XCTUnwrap(
+            voice.consume(
+                voicePresentation(
+                    text: "Second answer.",
+                    isFinal: true,
+                    revision: 3
+                ),
+                now: start.addingTimeInterval(2)
+            )
+        )
+        XCTAssertEqual(
+            tracker.newAnnouncements(in: [secondFinal]),
+            ["Second answer."]
+        )
+        XCTAssertTrue(
+            tracker.newAnnouncements(in: [secondFinal]).isEmpty
+        )
+    }
+
+    private func voicePresentation(
+        text: String,
+        isFinal: Bool,
+        revision: UInt64
+    ) -> LiveVoicePresentation {
+        LiveVoicePresentation(
+            state: .speaking(muted: false),
+            userCaption: nil,
+            assistantCaption: LiveVoiceCaption(
+                role: .assistant,
+                text: text,
+                isFinal: isFinal,
+                wasTruncated: false,
+                revision: revision
+            )
+        )
+    }
 }

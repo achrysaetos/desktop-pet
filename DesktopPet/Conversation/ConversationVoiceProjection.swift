@@ -126,7 +126,11 @@ struct ConversationVoiceProjection {
         composer = .voice(text: "", status: nil)
 
         var message: ConversationDisplayMessage
-        if activeRole == .assistant, let existing = assistantMessage {
+        if
+            activeRole == .assistant,
+            let existing = assistantMessage,
+            existing.finalizedAt == nil
+        {
             message = existing
             message.text = caption.text
             message.finalizedAt = caption.isFinal ? now : nil

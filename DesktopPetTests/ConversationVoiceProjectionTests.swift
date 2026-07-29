@@ -259,6 +259,56 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         XCTAssertFalse(message.text.contains("(truncated)"))
     }
 
+    func testFreshAssistantRevisionAfterFinalStartsNewStableMessageIdentity() throws {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 40_000)
+        let firstFinal = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    assistant: caption(
+                        .assistant,
+                        "First answer.",
+                        isFinal: true,
+                        revision: 1
+                    )
+                ),
+                now: start
+            )
+        )
+
+        let secondStreaming = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    assistant: caption(
+                        .assistant,
+                        "Second",
+                        revision: 2
+                    )
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+        let secondFinal = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    assistant: caption(
+                        .assistant,
+                        "Second answer.",
+                        isFinal: true,
+                        revision: 3
+                    )
+                ),
+                now: start.addingTimeInterval(2)
+            )
+        )
+
+        XCTAssertNotEqual(secondStreaming.id, firstFinal.id)
+        XCTAssertEqual(secondFinal.id, secondStreaming.id)
+    }
+
     private func presentation(
         _ state: LiveVoiceState,
         user: LiveVoiceCaption? = nil,
