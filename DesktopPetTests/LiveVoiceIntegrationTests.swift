@@ -462,6 +462,20 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             )
         let rawOAIEvent = "private-raw-oai-event"
         let outputAudio = "private-output-audio"
+        let transportSecrets = [
+            LiveVoiceIntegrationFixture.offerSDP,
+            LiveVoiceIntegrationFixture.answerSDP,
+            realtimeID,
+            rawOAIEvent,
+            outputAudio,
+            "voice-private-error",
+        ]
+        let surface = ConversationSurfaceModel()
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         try await fixture.respond(id: start.id)
         try await fixture.notify(
             "thread/realtime/started",
@@ -471,12 +485,22 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "version": .string("v3"),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            [fixture.threadID] + transportSecrets,
+            surface: surface
+        )
         try await fixture.notify(
             "thread/realtime/sdp",
             [
                 "threadId": .string(fixture.threadID),
                 "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
             ]
+        )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
         )
         await fixture.eventually { host.applyAnswerCount == 1 }
         host.resolveAnswer(.success(()))
@@ -506,12 +530,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         let publishedUserPrefix = String(
             publishedUserCaption.text.prefix(24)
         )
-        let surface = ConversationSurfaceModel()
-        surface.consume(
-            fixture.session.presentationState,
-            responseText: { fixture.session.responseText }
-        )
-        surface.consumeVoice(fixture.session.liveVoice.presentation)
+        consumeCurrentPresentation(on: surface, from: fixture)
         XCTAssertEqual(
             surface.voiceComposer.displayText,
             publishedUserCaption.text
@@ -544,7 +563,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             publishedAssistantCaption.text.utf8.count,
             RealtimeLimits.captionBytes
         )
-        surface.consumeVoice(fixture.session.liveVoice.presentation)
+        consumeCurrentPresentation(on: surface, from: fixture)
         XCTAssertEqual(
             surface.messages.map(\.text),
             [publishedAssistantCaption.text]
@@ -564,6 +583,11 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "version": .string("v3"),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         try await fixture.notify(
             "thread/realtime/oai-events",
             [
@@ -571,12 +595,22 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "event": .string(rawOAIEvent),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         try await fixture.notify(
             "thread/realtime/outputAudio/delta",
             [
                 "threadId": .string(fixture.threadID),
                 "delta": .string(outputAudio),
             ]
+        )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
         )
 
         let delegatedTurnID = "ordinary-delegated-turn"
@@ -653,26 +687,15 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             publishedUserPrefix,
             publishedAssistantPrefix,
         ]
-        let transportSecrets = [
-            LiveVoiceIntegrationFixture.offerSDP,
-            LiveVoiceIntegrationFixture.answerSDP,
-            realtimeID,
-            rawOAIEvent,
-            outputAudio,
-            "voice-private-error",
-        ]
         assertSecretsAbsent(
             persistentCaptionSecrets,
             from: persistentProjections
         )
         assertSecretsAbsent(transportSecrets, from: persistentProjections)
-        assertSecretsAbsent(
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
             transportSecrets,
-            from: [
-                surface.voiceComposer.displayText,
-                String(describing: surface.messages),
-                String(describing: surface.liveStatus),
-            ]
+            surface: surface
         )
 
         let answer = Task { @MainActor in
@@ -733,6 +756,11 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "message": .string("voice-private-error"),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         try await fixture.respond(id: stop.id)
@@ -749,14 +777,14 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         }
         XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
         XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
-        surface.consumeVoice(fixture.session.liveVoice.presentation)
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         XCTAssertEqual(
             surface.voiceComposer.failureHint,
             "Live Voice ended. Continue typing or retry."
-        )
-        XCTAssertFalse(
-            String(describing: surface.voiceComposer)
-                .contains("voice-private-error")
         )
         XCTAssertEqual(
             surface.messages.map(\.text),
@@ -770,6 +798,35 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         )
         assertSecretsAbsent(transportSecrets, from: persistentProjections)
         try await fixture.shutdown()
+    }
+
+    private func consumeCurrentPresentation(
+        on surface: ConversationSurfaceModel,
+        from fixture: LiveVoiceIntegrationFixture
+    ) {
+        surface.consume(
+            fixture.session.presentationState,
+            responseText: { fixture.session.responseText }
+        )
+        surface.consumeVoice(fixture.session.liveVoice.presentation)
+    }
+
+    private func assertSecretsAbsentFromConversationSurface(
+        _ secrets: [String],
+        surface: ConversationSurfaceModel,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        assertSecretsAbsent(
+            secrets,
+            from: [
+                String(describing: surface.voiceComposer),
+                String(describing: surface.messages),
+                String(describing: surface.liveStatus),
+            ],
+            file: file,
+            line: line
+        )
     }
 
     private func persistentDesktopPetProjections(
