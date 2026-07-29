@@ -33,9 +33,13 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var messages: [ConversationDisplayMessage] = []
     @Published private(set) var liveStatus: ConversationDisplayMessage?
     @Published private(set) var isStopEnabled = false
+    @Published private(set) var voiceComposer:
+        ConversationVoiceComposerPresentation = .text(failureHint: nil)
 
     private let scheduler: any ConversationScheduling
     private var projection = ConversationHistoryProjection()
+    private var voiceProjection = ConversationVoiceProjection()
+    private var taskID: String?
     private var scheduledTransition: (any ConversationScheduleCancellation)?
     private var hasStopOwnership = false
     private var interruptSubmitted = false
@@ -50,11 +54,28 @@ final class ConversationSurfaceModel: ObservableObject {
         responseText: () -> String
     ) {
         guard !isDisposed else { return }
+        if taskID != presentation.taskID {
+            taskID = presentation.taskID
+            voiceProjection = ConversationVoiceProjection()
+            voiceComposer = voiceProjection.composer
+        }
         projection.consume(
             presentation,
             responseText: responseText,
             now: scheduler.now
         )
+        refresh()
+    }
+
+    func consumeVoice(_ presentation: LiveVoicePresentation) {
+        guard !isDisposed else { return }
+        if let reply = voiceProjection.consume(
+            presentation,
+            now: scheduler.now
+        ) {
+            projection.presentLatest(reply)
+        }
+        voiceComposer = voiceProjection.composer
         refresh()
     }
 
@@ -119,6 +140,9 @@ final class ConversationSurfaceModel: ObservableObject {
         scheduledTransition?.cancel()
         scheduledTransition = nil
         projection = ConversationHistoryProjection()
+        voiceProjection = ConversationVoiceProjection()
+        voiceComposer = voiceProjection.composer
+        taskID = nil
         messages = []
         liveStatus = nil
         resetStopState()

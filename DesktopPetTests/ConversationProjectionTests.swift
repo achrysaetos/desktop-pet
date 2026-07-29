@@ -434,6 +434,45 @@ final class ConversationProjectionTests: XCTestCase {
         )
     }
 
+    func testPresentedVoiceReplyUsesExistingDismissalAndTextReplacementLifecycle() throws {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 11_000)
+        let voice = ConversationDisplayMessage(
+            id: UUID(),
+            text: "Voice reply.",
+            createdAt: start,
+            finalizedAt: start,
+            opacity: 1
+        )
+
+        projection.presentLatest(voice)
+        XCTAssertEqual(
+            projection.visibleMessages(at: start).map(\.text),
+            ["Voice reply."]
+        )
+        XCTAssertTrue(projection.requestLatestDismissal(at: start))
+        XCTAssertNotNil(
+            projection.nextTransition(after: start)
+        )
+        XCTAssertTrue(projection.cancelLatestDismissal())
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "text-turn",
+                revision: 1
+            ),
+            responseText: { "New text reply." },
+            now: start.addingTimeInterval(1)
+        )
+        XCTAssertEqual(
+            projection.visibleMessages(
+                at: start.addingTimeInterval(1)
+            ).map(\.text),
+            ["New text reply."]
+        )
+    }
+
     private func state(
         taskID: String?,
         turnID: String?,

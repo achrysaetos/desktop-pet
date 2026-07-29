@@ -423,6 +423,86 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
     }
 
+    func testVoiceContentReplacesLatestReplyAndStopRetainsFinalVoiceReply() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_000)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "Old text reply." }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Question",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Old text reply."])
+        XCTAssertEqual(
+            model.voiceComposer,
+            .voice(text: "Question", status: nil)
+        )
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: "New voice reply.",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 1
+                )
+            )
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["New voice reply."])
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .idle,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.voiceComposer, .text(failureHint: nil))
+        XCTAssertEqual(model.messages.map(\.text), ["New voice reply."])
+
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "text-turn",
+                responseRevision: 2
+            ),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["New voice reply."])
+
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "text-turn",
+                responseRevision: 3
+            ),
+            responseText: { "Newest text reply." }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Newest text reply."])
+    }
+
     private func presentation(
         health: PetPresentationHealth,
         turnID: String?,

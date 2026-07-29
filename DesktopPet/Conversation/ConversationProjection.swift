@@ -95,6 +95,11 @@ struct ConversationHistoryProjection {
         }
     }
 
+    mutating func presentLatest(_ message: ConversationDisplayMessage) {
+        responseMessageID = nil
+        messages = [message]
+    }
+
     mutating func nextTransition(after now: Date) -> Date? {
         purgeExpiredResponses(at: now)
         return messages.compactMap { message -> Date? in
