@@ -1,0 +1,205 @@
+import XCTest
+@testable import DesktopPet
+
+final class ConversationVoiceProjectionTests: XCTestCase {
+    func testProjectsAlternatingVoiceTurnsIntoComposerAndStableReplyUpdates() throws {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 10_000)
+
+        XCTAssertNil(
+            projection.consume(presentation(.requestingPermission), now: start)
+        )
+        XCTAssertEqual(
+            projection.composer,
+            .voice(
+                text: "",
+                status: "Requesting microphone permission…"
+            )
+        )
+
+        let userDelta = caption(.user, "Can you", revision: 1)
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .listening(muted: false),
+                    user: userDelta
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+        XCTAssertEqual(
+            projection.composer,
+            .voice(text: "Can you", status: nil)
+        )
+
+        let assistantDelta = caption(.assistant, "Yes", revision: 1)
+        let firstReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(
+                        .user,
+                        "Can you help?",
+                        isFinal: true,
+                        revision: 2
+                    ),
+                    assistant: assistantDelta
+                ),
+                now: start.addingTimeInterval(2)
+            )
+        )
+        XCTAssertEqual(projection.composer, .voice(text: "", status: nil))
+        XCTAssertEqual(firstReply.text, "Yes")
+        XCTAssertNil(firstReply.finalizedAt)
+
+        let finalizedReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(
+                        .user,
+                        "Can you help?",
+                        isFinal: true,
+                        revision: 2
+                    ),
+                    assistant: caption(
+                        .assistant,
+                        "Yes, I can.",
+                        isFinal: true,
+                        revision: 2
+                    )
+                ),
+                now: start.addingTimeInterval(3)
+            )
+        )
+        XCTAssertEqual(finalizedReply.id, firstReply.id)
+        XCTAssertEqual(finalizedReply.text, "Yes, I can.")
+        XCTAssertEqual(
+            finalizedReply.finalizedAt,
+            start.addingTimeInterval(3)
+        )
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .listening(muted: false),
+                    user: caption(.user, "Next", revision: 3),
+                    assistant: caption(
+                        .assistant,
+                        "Yes, I can.",
+                        isFinal: true,
+                        revision: 2
+                    )
+                ),
+                now: start.addingTimeInterval(4)
+            )
+        )
+        XCTAssertEqual(
+            projection.composer,
+            .voice(text: "Next", status: nil)
+        )
+
+        let secondReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(.user, "Next", revision: 3),
+                    assistant: caption(
+                        .assistant,
+                        "Another answer",
+                        revision: 3
+                    )
+                ),
+                now: start.addingTimeInterval(5)
+            )
+        )
+        XCTAssertNotEqual(secondReply.id, firstReply.id)
+        XCTAssertEqual(secondReply.text, "Another answer")
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(.idle),
+                now: start.addingTimeInterval(6)
+            )
+        )
+        XCTAssertEqual(projection.composer, .text(failureHint: nil))
+    }
+
+    func testFailureUsesGenericHintAndNeverProjectsRawError() {
+        var projection = ConversationVoiceProjection()
+        let raw = "private transport failure 123"
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .failed(
+                        VoiceFailure(
+                            message: raw,
+                            retryGate: .allowed
+                        )
+                    )
+                ),
+                now: Date()
+            )
+        )
+
+        XCTAssertEqual(
+            projection.composer,
+            .text(
+                failureHint: "Live Voice ended. Continue typing or retry."
+            )
+        )
+        XCTAssertFalse(String(describing: projection.composer).contains(raw))
+    }
+
+    func testCaptionTextIsProjectedWithoutRoleOrTruncationFormatting() throws {
+        var projection = ConversationVoiceProjection()
+        let boundedText = "Bounded caption…"
+        let message = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    assistant: LiveVoiceCaption(
+                        role: .assistant,
+                        text: boundedText,
+                        isFinal: true,
+                        wasTruncated: true,
+                        revision: 1
+                    )
+                ),
+                now: Date()
+            )
+        )
+
+        XCTAssertEqual(message.text, boundedText)
+        XCTAssertFalse(message.text.contains("Desktop Pet"))
+        XCTAssertFalse(message.text.contains("(truncated)"))
+    }
+
+    private func presentation(
+        _ state: LiveVoiceState,
+        user: LiveVoiceCaption? = nil,
+        assistant: LiveVoiceCaption? = nil
+    ) -> LiveVoicePresentation {
+        LiveVoicePresentation(
+            state: state,
+            userCaption: user,
+            assistantCaption: assistant
+        )
+    }
+
+    private func caption(
+        _ role: RealtimeTranscriptRole,
+        _ text: String,
+        isFinal: Bool = false,
+        revision: UInt64
+    ) -> LiveVoiceCaption {
+        LiveVoiceCaption(
+            role: role,
+            text: text,
+            isFinal: isFinal,
+            wasTruncated: false,
+            revision: revision
+        )
+    }
+}
