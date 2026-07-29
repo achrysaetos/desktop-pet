@@ -77,6 +77,10 @@ connection epoch. `waitUntilStarted` validates the empty Start response.
 `admitStop` writes Stop only through the captured epoch and returns after that
 write is admitted.
 
+If the request deadline expires before writer admission is proven, the
+app-server fences and shuts down that connection epoch. After writer admission,
+the same deadline remains request-local and does not disconnect text traffic.
+
 An End received while Start admission is suspended leaves a protocol-cleanup
 task awaiting that admission without making terminal teardown wait past its
 deadline. If Start is admitted later, exactly one matching Stop follows it.
@@ -180,12 +184,14 @@ The existing split host operations remain:
 - `closeTransport()` closes the peer/data channel with a bounded operation;
 - `dispose()` removes handlers, navigation authority, and the WebView.
 
-The callback-based JavaScript wrapper remains because a suspended JavaScript
-promise must not retain the WebView. Cleanup continues to use the public
-`setMicrophoneCaptureState` API, a nonpersistent data store, one-shot
-main-frame microphone permission, exact content-world and document checks,
-structured SDP arguments, bounded bridge messages, and forced destruction
-after local-release failure.
+Native microphone shutdown requests `.none` directly through WebKit's
+completion-handler API, so a suspended mutation does not retain the disposable
+WebView past the cleanup deadline.
+
+Cleanup continues to use the public `setMicrophoneCaptureState` API, a
+nonpersistent data store, one-shot main-frame microphone permission, exact
+content-world and document checks, structured SDP arguments, bounded bridge
+messages, and forced destruction after local-release failure.
 
 ## Resource Packaging
 

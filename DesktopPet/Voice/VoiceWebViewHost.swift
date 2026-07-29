@@ -128,8 +128,18 @@ final class VoiceWebViewOperations: VoiceWebViewOperating {
     }
 
     func setMicrophoneCaptureState(_ state: WKMediaCaptureState) async {
-        guard let webView else { return }
-        await webView.setMicrophoneCaptureState(state)
+        await withCheckedContinuation { continuation in
+            guard let webView else {
+                continuation.resume()
+                return
+            }
+            webView.setMicrophoneCaptureState(
+                state,
+                completionHandler: {
+                    continuation.resume()
+                }
+            )
+        }
     }
 
     func callAsyncJavaScript(
@@ -788,7 +798,6 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
 
         Task { @MainActor [weak operations, weak attempt] in
             guard let operations, let attempt else { return }
-            await operations.setMicrophoneCaptureState(.muted)
             await operations.setMicrophoneCaptureState(.none)
             attempt.nativeMutationFinished()
         }
