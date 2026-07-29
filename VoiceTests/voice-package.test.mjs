@@ -196,6 +196,38 @@ test("page source must contain exactly one first-line bootstrap import", () => {
   }
 });
 
+test("unsafe or invalid module inputs fail before publication", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "voice-package-invalid-"));
+  try {
+    const runtime = path.join(root, "runtime.mjs");
+    const page = path.join(root, "page.mjs");
+    const validRuntime =
+      "export function createVoiceRuntime() { return {}; }\n";
+    const validPage = `${pageImport}\ncreateVoiceRuntime();\n`;
+    const cases = [
+      ["runtime-crlf", validRuntime.replaceAll("\n", "\r\n"), validPage, /LF-only source/],
+      ["page-crlf", validRuntime, validPage.replaceAll("\n", "\r\n"), /LF-only source/],
+      ["invalid-syntax", validRuntime, `${pageImport}\nconst broken = ;\n`, /invalid syntax/],
+    ];
+
+    for (const [name, runtimeContents, pageContents, errorPattern] of cases) {
+      const output = path.join(root, `${name}.html`);
+      writeFileSync(runtime, runtimeContents, "utf8");
+      writeFileSync(page, pageContents, "utf8");
+      const result = runGenerator({ runtime, page, output });
+      assert.notEqual(result.status, 0, name);
+      assert.match(result.stderr, errorPattern, name);
+      assert.equal(existsSync(output), false, name);
+    }
+    assert.deepEqual(
+      readdirSync(root).filter((name) => name.includes(".tmp")),
+      [],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("raw HTML script-end sentinels fail closed while safe forms pass", () => {
   const root = mkdtempSync(path.join(tmpdir(), "voice-package-sentinel-"));
   try {

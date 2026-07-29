@@ -41,6 +41,9 @@ function parseArguments(argumentsToParse) {
 }
 
 function makeInlineModule(runtimeSource, pageSource) {
+  if (runtimeSource.includes("\r") || pageSource.includes("\r")) {
+    throw new Error("Voice module inputs must use LF-only source.");
+  }
   if (!pageSource.startsWith(pageImport)) {
     throw new Error("voice-page.mjs must import the runtime on its first line.");
   }
