@@ -20,12 +20,13 @@ broaden the feature or address unrelated P2 work.
 - Add no media, networking, state-machine, build, or testing dependency.
 - Keep raw audio out of Desktop Pet native state and JSONL.
 - Keep SDP, captions, realtime identifiers, and voice errors out of Desktop
-  Pet persistence and logging.
+  Pet persistence and logging. Bounded captions may exist only in the
+  surface-owned, ephemeral conversation projection.
 - Preserve the versioned first-use disclosure about stock Codex SQLite
   retention.
-- Preserve Start, Retry, Mute, Unmute, End, captions, final-only
-  accessibility announcements, status-menu control, and semantic character
-  speaking projection.
+- Preserve Start Voice, Retry Voice, Microphone mute/unmute, Stop, captions,
+  final-only accessibility announcements, status-menu control, and semantic
+  character speaking projection.
 - Preserve the existing exact-version probe and launch identity checks.
 - Keep the current app-server FIFO writer and ordered event-delivery behavior
   in this pass.
@@ -43,11 +44,34 @@ broaden the feature or address unrelated P2 work.
    notification, applies the answer SDP, and waits for the peer connection.
 5. The WebView runtime captures local audio, plays remote audio, discards data
    channel payloads, and exposes track mute.
-6. End releases local media, orders Stop behind the admitted Start, observes a
-   terminal close or deadline, and then disposes the peer and WebView.
+6. Stop releases local media, orders the protocol Stop behind the admitted
+   Start, observes a terminal close or deadline, and then disposes the peer and
+   WebView.
 
 No second app-server, thread model, transcript store, or native WebRTC
 dependency is introduced.
+
+## Shared Conversation Presentation
+
+`ConversationSurfaceModel` owns the single ephemeral projection shown by the
+conversation surface. During voice, the ordinary composer is read-only and
+shows the bounded current user caption without copying it into
+`PetSession.composerText`. Assistant captions use the ordinary latest-reply
+bubble without role labels or voice-only formatting and never enter
+`PetSession.responseText`. The projection retains one latest reply only; it
+does not create history or persistence.
+
+When voice is inactive, the unified composer exposes Send and Start Voice.
+While voice is starting or active, those controls become Microphone and Stop.
+Microphone preserves the existing mute/unmute behavior, and Stop invokes the
+existing teardown path. A failure restores editable text and presents only the
+generic in-composer hint; raw transport errors remain outside the conversation
+projection.
+
+The ordinary finalized-message tracker is the single owner of assistant
+accessibility announcements for both text and voice replies. User speech is
+displayed in the read-only composer and is not echoed through a separate
+announcement path.
 
 ## Remote Admission Contract
 
@@ -81,7 +105,7 @@ If the request deadline expires before writer admission is proven, the
 app-server fences and shuts down that connection epoch. After writer admission,
 the same deadline remains request-local and does not disconnect text traffic.
 
-An End received while Start admission is suspended leaves a protocol-cleanup
+User Stop received while Start admission is suspended leaves a protocol-cleanup
 task awaiting that admission without making terminal teardown wait past its
 deadline. If Start is admitted later, exactly one matching Stop follows it.
 If Start is proved unsent, no Stop is required. Cancellation never infers wire
@@ -241,8 +265,9 @@ Retained contract coverage includes:
 - local-release-before-remote-stop ordering;
 - stop idempotence, deadline, reconnect, reset, and deinit behavior;
 - disclosure before microphone access;
-- bounded captions and final-only accessibility announcements;
-- mute and presentation behavior;
+- bounded UI-only captions and one-owner final assistant accessibility
+  announcements;
+- unified composer/reply projection and Microphone/Stop presentation behavior;
 - WebView permission, navigation, retention, and cleanup boundaries;
 - exact static resource packaging and production bootstrap;
 - text, delegation, approval, selection, lifecycle, and character continuity;
@@ -265,8 +290,9 @@ product tree.
 - Local microphone capture releases before remote Stop is admitted.
 - The peer and WebView remain alive only until remote settlement or deadline.
 - An old remote handle cannot affect a replacement connection.
-- Disclosure, captions, accessibility, controls, character projection, text
-  fallback, delegated work, and approvals remain unchanged.
+- Disclosure, bounded UI-only captions, one-owner accessibility, unified
+  controls, character projection, text fallback, delegated work, and approvals
+  remain intact.
 - The app build has no Node generation phase and bundles exactly two voice
   resources.
 - No third-party dependency is added.
