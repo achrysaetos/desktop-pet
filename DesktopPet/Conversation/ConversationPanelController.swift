@@ -85,6 +85,8 @@ struct ConversationPanelSurfaceSnapshot: Equatable {
     let state: ConversationSurfaceState
     let isStopEnabled: Bool
     let latestReplyIsDismissing: Bool
+    let showsComposerInteraction: Bool
+    let hasBubbleContent: Bool
 }
 
 @MainActor
@@ -138,7 +140,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         ConversationPanelSurfaceSnapshot(
             state: model.state,
             isStopEnabled: model.isStopEnabled,
-            latestReplyIsDismissing: model.messages.last?.dismissedAt != nil
+            latestReplyIsDismissing: model.messages.last?.dismissedAt != nil,
+            showsComposerInteraction: model.showsComposerInteraction,
+            hasBubbleContent: model.hasBubbleContent
         )
     }
 
@@ -326,14 +330,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
         model.$state
             .combineLatest(model.$messages)
-            .sink { [weak self] _, messages in
+            .sink { [weak self] state, messages in
                 guard let self, !self.disposed else { return }
                 for message in self.accessibilityAnnouncementTracker
                     .newAnnouncements(in: messages)
                 {
                     self.accessibilityAnnouncer.announce(message)
                 }
-                self.updatePanelPresentation()
+                self.updatePanelPresentation(for: state)
             }
             .store(in: &cancellables)
 
@@ -579,8 +583,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func updatePanelPresentation() {
+        updatePanelPresentation(for: model.state)
+    }
+
+    private func updatePanelPresentation(
+        for state: ConversationSurfaceState
+    ) {
         guard !disposed, panel != nil else { return }
-        switch model.state {
+        switch state {
         case .hidden:
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
@@ -590,7 +600,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
             refitAndPosition()
-            updatePassiveMouseEventHandling()
+            updatePassiveMouseEventHandling(for: state)
             panel.orderFrontRegardless()
         case .composing:
             panel.ignoresMouseEvents = false
@@ -609,8 +619,13 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         }
     }
 
-    private func updatePassiveMouseEventHandling() {
-        panel.ignoresMouseEvents = !hasScrollableReply
+    private func updatePassiveMouseEventHandling(
+        for state: ConversationSurfaceState? = nil
+    ) {
+        let state = state ?? model.state
+        panel.ignoresMouseEvents =
+            !hasScrollableReply
+            && !model.showsComposerInteraction(in: state)
     }
 
     private func setScrollableReply(_ hasOverflow: Bool) {

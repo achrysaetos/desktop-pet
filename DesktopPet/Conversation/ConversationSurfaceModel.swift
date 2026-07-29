@@ -48,6 +48,33 @@ final class ConversationSurfaceModel: ObservableObject {
         voiceComposer.isVoiceActive ? nil : liveStatus
     }
 
+    var showsComposerInteraction: Bool {
+        showsComposerInteraction(in: state)
+    }
+
+    func showsComposerInteraction(
+        in surfaceState: ConversationSurfaceState
+    ) -> Bool {
+        surfaceState == .composing
+            || (voiceComposer.isVoiceActive && surfaceState != .hidden)
+    }
+
+    var hasBubbleContent: Bool {
+        !messages.isEmpty
+            || (displayedLiveStatus != nil && state != .waiting)
+            || showsComposerInteraction
+            || state == .waiting
+    }
+
+    var voiceComposerAccessibilityLabel: String {
+        guard voiceComposer.isVoiceActive else {
+            return "Message Desktop Pet"
+        }
+        return voiceComposer.displayText.isEmpty && liveStatus != nil
+            ? "Desktop Pet task status"
+            : "Live Voice transcript"
+    }
+
     private let scheduler: any ConversationScheduling
     private var projection = ConversationHistoryProjection()
     private var voiceProjection = ConversationVoiceProjection()

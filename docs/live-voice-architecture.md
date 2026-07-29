@@ -280,8 +280,9 @@ This document and `docs/live-voice-release-checklist.md` are the maintained
 live-voice documentation.
 
 The four superseded live-voice design and implementation-plan files under
-`docs/superpowers/` are removed. No process-history plan remains in the final
-product tree.
+`docs/superpowers/` are removed. Maintained plans and specifications remain
+there as source documentation; disposable implementation logs and private
+working notes are not packaged as product runtime resources.
 
 ## Acceptance Criteria
 

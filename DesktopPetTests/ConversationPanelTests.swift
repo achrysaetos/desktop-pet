@@ -46,6 +46,29 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
 
+    func testCollapsedActiveVoiceTaskStatusShowsReadOnlyComposerInPassivePanel() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        fixture.controller.collapse()
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
+        XCTAssertFalse(fixture.controller.isVisible)
+
+        fixture.session.receive(
+            .turnStarted(threadId: "task", turnId: "voice-turn")
+        )
+        await waitForConversationMessageTransitionToSettle()
+        fixture.panel.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(fixture.controller.isVisible)
+        XCTAssertTrue(
+            fixture.controller.surfaceSnapshot.showsComposerInteraction
+        )
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.hasBubbleContent)
+        XCTAssertFalse(fixture.panel.ignoresMouseEvents)
+    }
+
     func testPanelKeyLossDoesNotEndConnectingLiveVoice() async throws {
         let fixture = try await makeLiveVoiceFixture()
         defer { fixture.controller.dispose() }
@@ -132,6 +155,7 @@ final class ConversationPanelTests: XCTestCase {
     }
 
     private func makeLiveVoiceFixture() async throws -> (
+        session: PetSession,
         voice: LiveVoiceCoordinator,
         controller: ConversationPanelController,
         panel: ConversationPanel
@@ -159,7 +183,7 @@ final class ConversationPanelTests: XCTestCase {
                 !existingPanels.contains(ObjectIdentifier($0))
             }
         )
-        return (voice, controller, panel)
+        return (session, voice, controller, panel)
     }
 
     func testConversationUsesSharedFloatingSurfaceMetrics() {

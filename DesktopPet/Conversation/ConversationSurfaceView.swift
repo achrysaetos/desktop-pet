@@ -80,7 +80,7 @@ struct ConversationSurfaceView: View {
             ForEach(
                 ConversationSurfaceLayout.sections(
                     for: panelState.side,
-                    hasBubbleContent: hasBubbleContent
+                    hasBubbleContent: model.hasBubbleContent
                 ),
                 id: \.self
             ) { section in
@@ -143,7 +143,7 @@ struct ConversationSurfaceView: View {
             }
 
         case .interaction:
-            if model.state == .composing {
+            if model.showsComposerInteraction {
                 composer
             } else if model.state == .waiting {
                 waiting
@@ -219,7 +219,8 @@ struct ConversationSurfaceView: View {
                         focusRequest: panelState.focusRequest,
                         canFocus: false,
                         isEditable: false,
-                        accessibilityLabel: "Live Voice transcript",
+                        accessibilityLabel:
+                            model.voiceComposerAccessibilityLabel,
                         onSubmit: {},
                         onCancel: onCollapse
                     )
@@ -337,13 +338,6 @@ struct ConversationSurfaceView: View {
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)
             .conversationBubble()
             .accessibilityElement(children: .contain)
-    }
-
-    private var hasBubbleContent: Bool {
-        !model.messages.isEmpty
-            || (model.displayedLiveStatus != nil && model.state != .waiting)
-            || model.state == .composing
-            || model.state == .waiting
     }
 
     private var composerAvailability: ConversationComposerAvailability {
