@@ -54,8 +54,8 @@ final class ConversationPanelTests: XCTestCase {
             name: NSWindow.didResignKeyNotification,
             object: fixture.panel
         )
-        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
-        XCTAssertFalse(fixture.controller.isVisible)
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .composing)
+        XCTAssertTrue(fixture.controller.isVisible)
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
@@ -68,8 +68,8 @@ final class ConversationPanelTests: XCTestCase {
             name: NSApplication.didResignActiveNotification,
             object: NSApp
         )
-        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
-        XCTAssertFalse(fixture.controller.isVisible)
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .composing)
+        XCTAssertTrue(fixture.controller.isVisible)
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
@@ -190,6 +190,35 @@ final class ConversationPanelTests: XCTestCase {
                 )
             )
         }
+    }
+
+    func testFocusLossCollapsesOnlyIdleTextComposition() {
+        XCTAssertTrue(
+            ConversationPanelFocusLossPolicy.shouldCollapse(
+                surfaceState: .composing,
+                voiceBlocksTyping: false
+            )
+        )
+
+        for state in [
+            ConversationSurfaceState.hidden,
+            .passive,
+            .waiting,
+        ] {
+            XCTAssertFalse(
+                ConversationPanelFocusLossPolicy.shouldCollapse(
+                    surfaceState: state,
+                    voiceBlocksTyping: false
+                )
+            )
+        }
+
+        XCTAssertFalse(
+            ConversationPanelFocusLossPolicy.shouldCollapse(
+                surfaceState: .composing,
+                voiceBlocksTyping: true
+            )
+        )
     }
 
     func testComposerFocusEligibilityRequiresCurrentTaskAndLiveKeyPanel() {
@@ -432,6 +461,61 @@ final class ConversationPanelTests: XCTestCase {
         )
 
         XCTAssertTrue(controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testFocusLossKeepsSubmittedTurnAndWaitingControlVisible() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "First turn"
+        let firstTurnStarted = await session.send()
+        XCTAssertTrue(firstTurnStarted)
+        await service.emit(
+            .agentDelta(
+                threadId: "task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "Previous reply."
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        let existingPanels = Set(
+            NSApp.windows.compactMap {
+                ($0 as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        controller.activateFromCharacter()
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        controller.activateFromCharacter()
+
+        session.composerText = "Keep working"
+        let secondTurnStarted = await session.send()
+        XCTAssertTrue(secondTurnStarted)
+        controller.activateFromCharacter()
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: panel
+        )
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertFalse(controller.surfaceSnapshot.latestReplyIsDismissing)
     }
 
     func testPersistenceOnPreventsFocusLossDismissal() async throws {

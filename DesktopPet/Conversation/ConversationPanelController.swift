@@ -72,6 +72,15 @@ enum ConversationPanelActivationPolicy {
     }
 }
 
+enum ConversationPanelFocusLossPolicy {
+    static func shouldCollapse(
+        surfaceState: ConversationSurfaceState,
+        voiceBlocksTyping: Bool
+    ) -> Bool {
+        surfaceState == .composing && !voiceBlocksTyping
+    }
+}
+
 struct ConversationPanelSurfaceSnapshot: Equatable {
     let state: ConversationSurfaceState
     let isStopEnabled: Bool
@@ -187,7 +196,10 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private func collapseFromFocusLoss() {
         guard
             !disposed,
-            model.state == .composing || model.state == .waiting
+            ConversationPanelFocusLossPolicy.shouldCollapse(
+                surfaceState: model.state,
+                voiceBlocksTyping: session.liveVoice.presentation.blocksTyping
+            )
         else { return }
         collapseSurface(resignKey: false)
         guard !session.keepsLatestReplyVisible else { return }
