@@ -14,7 +14,7 @@ final class CharacterPanelTests: XCTestCase {
         menu.delegate?.menuNeedsUpdate?(menu)
 
         XCTAssertNotNil(menu.items.first { $0.title == "Open Conversation" })
-        XCTAssertNil(menu.items.first { $0.title == "End Voice" })
+        XCTAssertNil(menu.items.first { $0.title == "Stop Voice" })
     }
 
     func testStatusMenuRendersAndPerformsLiveVoiceActionsDirectly() async throws {
@@ -28,12 +28,12 @@ final class CharacterPanelTests: XCTestCase {
 
         menu.delegate?.menuNeedsUpdate?(menu)
         XCTAssertEqual(fixture.voice.state, .requestingPermission)
-        XCTAssertTrue(try menuItem("End Voice", in: menu).isEnabled)
+        XCTAssertTrue(try menuItem("Stop Voice", in: menu).isEnabled)
 
         host.emit(.captureStarted(generation: host.generation))
         menu.delegate?.menuNeedsUpdate?(menu)
         XCTAssertEqual(fixture.voice.state, .connecting)
-        XCTAssertTrue(try menuItem("End Voice", in: menu).isEnabled)
+        XCTAssertTrue(try menuItem("Stop Voice", in: menu).isEnabled)
 
         fixture.voice.consume(
             .started(threadID: "task", sessionID: "task", version: .v3),
@@ -59,12 +59,12 @@ final class CharacterPanelTests: XCTestCase {
         menu.delegate?.menuNeedsUpdate?(menu)
         XCTAssertNotNil(menu.items.first { $0.title == "Unmute" })
         menu.performActionForItem(
-            at: try XCTUnwrap(menu.items.firstIndex { $0.title == "End Voice" })
+            at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Stop Voice" })
         )
         XCTAssertEqual(fixture.voice.state, .stopping)
 
         menu.delegate?.menuNeedsUpdate?(menu)
-        XCTAssertFalse(try menuItem("End Voice", in: menu).isEnabled)
+        XCTAssertFalse(try menuItem("Stop Voice", in: menu).isEnabled)
 
         fixture.voice.consume(
             .closed(threadID: "task", reason: .requested),
