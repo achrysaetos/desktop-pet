@@ -123,7 +123,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         let generation: UInt64
         let threadID: String
         let remote: any LiveVoiceRemoteServing
-        let host: any VoiceMediaHosting
+        var host: (any VoiceMediaHosting)?
 
         var remotePhase: RemotePhase = .none
         var startResponseAccepted = false
@@ -245,11 +245,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             )
             _ = await localStopTask.value
 
-            if let remoteStopTask = Self.beginOutlivingRemoteTeardown(
-                for: endingSession
-            ) {
-                await remoteStopTask.value
-            }
+            _ = Self.beginOutlivingRemoteTeardown(for: endingSession)
             Self.completeRemoteSettlement(
                 endingSession,
                 as: .settled
@@ -308,7 +304,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             currentMuted != muted,
             let session,
             session.muteTask == nil,
-            session.host.generation == session.generation
+            session.host?.generation == session.generation
         else { return false }
 
         session.pendingMutedValue = muted
@@ -1135,7 +1131,14 @@ final class LiveVoiceCoordinator: ObservableObject {
         if let task = session.localStopTask {
             return task
         }
-        let task = session.host.stopLocalMedia()
+        guard let host = session.host else {
+            let task = Task {
+                Result<Void, VoiceMediaHostError>.success(())
+            }
+            session.localStopTask = task
+            return task
+        }
+        let task = host.stopLocalMedia()
         session.localStopTask = task
         return task
     }
@@ -1206,11 +1209,15 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     private static func closeAndDisposeHost(for session: Session) async {
-        guard !session.hostDisposed else { return }
-        await session.host.closeTransport().value
-        guard !session.hostDisposed else { return }
-        session.host.dispose()
+        guard !session.hostDisposed, let host = session.host else { return }
+        await host.closeTransport().value
+        guard !session.hostDisposed else {
+            session.host = nil
+            return
+        }
+        host.dispose()
         session.hostDisposed = true
+        session.host = nil
     }
 
     private func retainLocalStopFailure(
@@ -1228,9 +1235,10 @@ final class LiveVoiceCoordinator: ObservableObject {
             ),
             retryGate: retryGate
         )
-        if !session.hostDisposed {
-            session.host.dispose()
+        if !session.hostDisposed, let host = session.host {
+            host.dispose()
             session.hostDisposed = true
+            session.host = nil
         }
     }
 
@@ -1311,17 +1319,11 @@ final class LiveVoiceCoordinator: ObservableObject {
         let task = Task {
             @MainActor [weak coordinator, weak session] in
             let admissionResult = await admission.value
-            guard let retainedSession = session else { return }
-            guard
-                !retainedSession.remoteIsSettled,
-                !Task.isCancelled
-            else {
-                retainedSession.remoteStopTask = nil
-                return
-            }
+            guard !Task.isCancelled else { return }
 
             switch admissionResult {
             case let .failure(error):
+                guard let retainedSession = session else { return }
                 retainedSession.remoteStopTask = nil
                 if
                     let coordinator,
@@ -1339,10 +1341,24 @@ final class LiveVoiceCoordinator: ObservableObject {
                 }
 
             case let .success(remoteSession):
-                cancelRemoteDeadlineTaskForOutlivingCleanup(
-                    retainedSession
-                )
-                retainedSession.remotePhase = .stopping(remoteSession)
+                if
+                    let retainedSession = session,
+                    !retainedSession.remoteIsSettled
+                {
+                    cancelRemoteDeadlineTaskForOutlivingCleanup(
+                        retainedSession
+                    )
+                    retainedSession.remotePhase = .stopping(remoteSession)
+                    if
+                        let coordinator,
+                        coordinator.session === retainedSession
+                    {
+                        coordinator.scheduleRemoteDeadline(
+                            duration: coordinator.stopTimeout,
+                            for: retainedSession
+                        )
+                    }
+                }
                 let result: AsyncResult<Void>
                 do {
                     try await remoteSession.admitStop()
@@ -1350,8 +1366,12 @@ final class LiveVoiceCoordinator: ObservableObject {
                 } catch {
                     result = .failure(error)
                 }
+                guard let retainedSession = session else { return }
                 retainedSession.remoteStopTask = nil
-                guard !Task.isCancelled else { return }
+                guard
+                    !Task.isCancelled,
+                    !retainedSession.remoteIsSettled
+                else { return }
                 if
                     let coordinator,
                     coordinator.session === retainedSession
@@ -1697,7 +1717,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             let session,
             session.teardownTask == nil,
             session.generation == eventGeneration,
-            session.host.generation == eventGeneration
+            session.host?.generation == eventGeneration
         else { return nil }
         return session
     }

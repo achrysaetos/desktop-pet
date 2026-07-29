@@ -917,6 +917,64 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
     }
 
 
+    func testDeinitDisposesHostWhileStartAdmissionRemainsSuspended() async {
+        let mount = FakeVoiceMediaMount()
+        let remote = FakeLiveVoiceRemote()
+        weak var weakCoordinator: LiveVoiceCoordinator?
+        weak var weakHost: FakeVoiceMediaHost?
+        var retainedHost: FakeVoiceMediaHost?
+        var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
+            hostFactory: { generation, mount, eventHandler in
+                let host = FakeVoiceMediaHost(
+                    generation: generation,
+                    mount: mount,
+                    eventHandler: eventHandler
+                )
+                retainedHost = host
+                weakHost = host
+                return host
+            }
+        )
+        coordinator?.installMediaMount(mount)
+        coordinator?.connectionDidReset(availability: .available)
+        weakCoordinator = coordinator
+
+        XCTAssertTrue(
+            coordinator?.start(
+                threadID: "thread-1",
+                remote: remote
+            ) == true
+        )
+        await eventually { retainedHost?.requestOfferCount == 1 }
+        retainedHost?.resolveOffer(.success("offer-secret"))
+        await eventually { remote.startRequests.count == 1 }
+
+        coordinator = nil
+        await eventually {
+            weakCoordinator == nil
+                && retainedHost?.stopLocalMediaInvocationCount == 1
+        }
+        retainedHost?.resolveLocalStop(.success(()))
+        await eventually {
+            retainedHost?.disposeEffectiveCount == 1
+                && mount.unmountedViews.count == 1
+        }
+        XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 1)
+        retainedHost = nil
+        await eventually { weakHost == nil }
+        XCTAssertNil(weakHost, "Suspended Start retained the disposed host")
+
+        remote.resolveStart(.success(()))
+        await eventually {
+            remote.stopRequests == ["thread-1"]
+        }
+        XCTAssertEqual(remote.stopRequests, ["thread-1"])
+        remote.resolveStop(.success(()))
+        await Task.yield()
+        XCTAssertEqual(remote.session.stopAdmissionCount, 1)
+        XCTAssertNil(weakHost)
+    }
+
     func testTranscriptDeltasAreRoleBoundThreadBoundAndActiveStateBound() async {
         let harness = VoiceCoordinatorHarness()
         XCTAssertTrue(
@@ -1583,14 +1641,14 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually {
             !harness.sleeper.activeDurations.contains(.seconds(20))
         }
-        XCTAssertFalse(
+        await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
-        )
+        }
         XCTAssertEqual(host.applyAnswerRequests, [])
         XCTAssertEqual(harness.coordinator.state, .stopping)
         harness.remote.resolveStop(.success(()))
         await eventually {
-            harness.sleeper.activeDurations.contains(.seconds(2))
+            harness.remote.session.stopAdmissionCompletionCount == 1
         }
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
@@ -1603,6 +1661,87 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.disposeEffectiveCount, 1)
     }
 
+
+    func testStopAdmissionSuspendedPastDeadlineReleasesMediaHost() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        harness.remote.resolveStart(.success(()))
+        await eventually {
+            harness.remote.startCompletionCount == 1
+        }
+
+        harness.coordinator.end(reason: .user)
+        host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        }
+        guard
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        else {
+            harness.remote.resolveStop(.success(()))
+            return
+        }
+
+        harness.sleeper.fireFirst(duration: .seconds(2))
+        await eventually {
+            guard case let .failed(failure) =
+                harness.coordinator.state
+            else {
+                return false
+            }
+            return failure.retryGate == .reconnectRequired
+                && host.closeTransportEffectiveCount == 1
+                && host.disposeEffectiveCount == 1
+        }
+        XCTAssertEqual(harness.remote.session.stopAdmissionCount, 1)
+        XCTAssertEqual(harness.remote.stopRequests, ["thread-1"])
+
+        harness.remote.resolveStop(.success(()))
+        await Task.yield()
+        XCTAssertEqual(harness.remote.session.stopAdmissionCount, 1)
+        XCTAssertEqual(host.disposeEffectiveCount, 1)
+    }
+
+    func testLateStartAdmissionAfterDeadlineSendsOneStopWithoutChangingTerminalPresentation() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+
+        harness.coordinator.end(reason: .selectionChange)
+        await eventually {
+            !harness.sleeper.activeDurations.contains(.seconds(20))
+        }
+        host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(20))
+        }
+        harness.sleeper.fireFirst(duration: .seconds(20))
+        await eventually {
+            guard case let .failed(failure) =
+                harness.coordinator.state
+            else {
+                return false
+            }
+            return failure.retryGate == .reconnectRequired
+                && host.disposeEffectiveCount == 1
+        }
+        let terminalPresentation = harness.coordinator.presentation
+
+        harness.remote.resolveStart(.success(()))
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
+        XCTAssertEqual(harness.remote.stopRequests, ["thread-1"])
+        XCTAssertEqual(harness.remote.session.stopAdmissionCount, 1)
+        XCTAssertEqual(harness.coordinator.presentation, terminalPresentation)
+
+        harness.remote.resolveStop(.success(()))
+        await Task.yield()
+        XCTAssertEqual(harness.remote.stopRequests, ["thread-1"])
+        XCTAssertEqual(harness.coordinator.presentation, terminalPresentation)
+    }
 
     func testOwnedTransportClosedSettlesWithoutDeadlineOrReconnect() async {
         let harness = VoiceCoordinatorHarness()
@@ -1667,10 +1806,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually {
             harness.remote.stopRequests == ["thread-1"]
         }
-        XCTAssertFalse(
+        await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
-        )
+        }
         harness.remote.resolveStop(.success(()))
+        await eventually {
+            harness.remote.session.stopAdmissionCompletionCount == 1
+        }
         await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
         }
@@ -1700,6 +1842,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             harness.remote.stopRequests == ["thread-1"]
         }
         harness.remote.resolveStop(.failure(.unavailable))
+        await eventually {
+            harness.remote.session.stopAdmissionCompletionCount == 1
+        }
         await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
         }
@@ -1733,10 +1878,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually {
             harness.remote.stopRequests == ["thread-1"]
         }
-        XCTAssertFalse(
+        await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
-        )
+        }
         harness.remote.resolveStop(.success(()))
+        await eventually {
+            harness.remote.session.stopAdmissionCompletionCount == 1
+        }
         await eventually {
             harness.sleeper.activeDurations.contains(.seconds(2))
                 && host.disposeEffectiveCount == 1
@@ -2482,6 +2630,7 @@ private final class FakeLiveVoiceRemoteSession:
     private(set) var startedWaitCount = 0
     private(set) var startedCompletionCount = 0
     private(set) var stopAdmissionCount = 0
+    private(set) var stopAdmissionCompletionCount = 0
     private(set) var stopRequests: [String] = []
 
     init(
@@ -2504,6 +2653,7 @@ private final class FakeLiveVoiceRemoteSession:
 
     func admitStop() async throws {
         stopAdmissionCount += 1
+        defer { stopAdmissionCompletionCount += 1 }
         if let threadID {
             stopRequests.append(threadID)
         }

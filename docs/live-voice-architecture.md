@@ -77,9 +77,10 @@ connection epoch. `waitUntilStarted` validates the empty Start response.
 `admitStop` writes Stop only through the captured epoch and returns after that
 write is admitted.
 
-An End received while Start admission is suspended retains and awaits that
-admission. If Start is admitted, exactly one matching Stop follows it. If
-Start is proved unsent, no Stop is required. Cancellation never infers wire
+An End received while Start admission is suspended leaves a protocol-cleanup
+task awaiting that admission without making terminal teardown wait past its
+deadline. If Start is admitted later, exactly one matching Stop follows it.
+If Start is proved unsent, no Stop is required. Cancellation never infers wire
 ordering.
 
 ## Session Ownership
@@ -114,7 +115,12 @@ enum RemotePhase {
 
 The phase becomes `stopping` synchronously before `admitStop` suspends.
 Therefore a causally valid close notification cannot overtake the local stop
-intent. An old handle cannot target a replacement app-server connection.
+intent. The full settlement deadline is armed at that transition, before the
+Stop write can suspend. Terminal uncertainty and its presentation are final,
+but an already-created protocol-cleanup task may continue long enough to admit
+one late matching Stop. It retains the epoch-bound wire obligation, not the
+media host or WebView. An old handle cannot target a replacement app-server
+connection.
 
 The session replaces `StartupContext`, `RemoteTeardownContext`,
 `HostTeardown`, generic task-owner tokens, three teardown barriers, and the
@@ -144,9 +150,12 @@ Teardown is idempotent and ordered:
 1. Publish stopping, invalidate active callbacks, and cancel presentation-only
    work.
 2. Call and await `stopLocalMedia`.
-3. Await pending remote Start admission when necessary.
-4. Change remote phase to `stopping` before awaiting `admitStop`.
-5. Start the full remote-settlement deadline.
+3. If Start admission is pending, let the protocol-cleanup task await it while
+   the negotiation deadline continues to bound terminal teardown.
+4. When Start admits, change remote phase to `stopping` and start the full
+   remote-settlement deadline before awaiting `admitStop`.
+5. Allow that one proof-bound Stop admission to finish after terminal
+   uncertainty without reopening or downgrading the terminal presentation.
 6. Treat `closed(requested)` and `closed(transport_closed)` as successful only
    after the owned stop intent is established.
 7. Treat connection reset as settlement.
@@ -160,7 +169,8 @@ matching remote Stop. A remote close received before owned stop intent remains
 an abnormal terminal event and follows the existing reconnect fence.
 
 The remote deadline begins after local release and stop intent, so WebKit
-cleanup cannot consume its two-second budget.
+cleanup cannot consume its two-second budget. Deadline expiry releases and
+disposes the media host even if Start or Stop admission remains suspended.
 
 ## Media Host
 
