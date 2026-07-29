@@ -137,8 +137,12 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
     }
 
     func testCaptionViewportIsBoundedAndLeavesVoiceControlsOutsideIt() {
-        XCTAssertLessThan(
-            ConversationLiveVoiceCaptionLayout.maximumViewportHeight,
+        let chromeHeight = 2 * ConversationBubbleMetrics.verticalInset
+            + ConversationBubbleMetrics.appKitLineHeight
+            + ConversationBubbleMetrics.controlSpacing
+
+        XCTAssertLessThanOrEqual(
+            ConversationLiveVoiceCaptionLayout.maximumViewportHeight + chromeHeight,
             ConversationPanelController.maximumHeight
         )
         XCTAssertGreaterThan(ConversationLiveVoiceCaptionLayout.maximumViewportHeight, 0)

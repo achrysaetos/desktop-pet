@@ -1,6 +1,6 @@
 # Character Interaction Hit Region Design
 
-**Date:** 2026-07-28
+**Date:** 2026-07-28  
 **Status:** Approved
 
 ## Context
