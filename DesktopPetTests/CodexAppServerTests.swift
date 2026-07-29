@@ -451,6 +451,77 @@ final class CodexAppServerTests: XCTestCase {
         }
     }
 
+    func testEarlyServerRequestReplyCompletesBeforeInitializeAfterTransportStartReturns() async throws {
+        let startController = TestStartController()
+        await startController.suspendNextStart()
+        let sendController = TestSendController()
+        await sendController.suspendNextSend()
+        let transport = TestRPCTransport(
+            startController: startController,
+            sendController: sendController
+        )
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let connect = Task { try await server.connect { _ in } }
+        await startController.waitUntilStartIsSuspended()
+
+        let earlyCallback = Task {
+            await transport.receive(
+                try! RPCWireEncoder.request(
+                    id: .string("early-server-request"),
+                    method: "future/request",
+                    params: .object([:])
+                )
+            )
+        }
+        let suspendedReplyData = await sendController.waitForSuspendedData()
+        guard case let .failure(suspendedReplyID, suspendedReplyError) =
+            try RPCMessageCodec.decode(suspendedReplyData)
+        else {
+            return XCTFail("Expected the suspended method-not-supported reply")
+        }
+        XCTAssertEqual(suspendedReplyID, .string("early-server-request"))
+        XCTAssertEqual(suspendedReplyError.code, -32601)
+
+        await startController.releaseSuspendedStart()
+        await sendController.resumeSuspendedSends()
+
+        let completedReplyValue = await outgoing.next()
+        let completedReplyData = try XCTUnwrap(completedReplyValue)
+        XCTAssertEqual(
+            try RPCMessageCodec.decode(completedReplyData),
+            try RPCMessageCodec.decode(suspendedReplyData)
+        )
+        await earlyCallback.value
+
+        let initializeValue = await outgoing.next()
+        let initializeData = try XCTUnwrap(initializeValue)
+        guard case let .request(initializeID, initializeMethod, _) =
+            try RPCMessageCodec.decode(initializeData)
+        else {
+            return XCTFail("Expected initialize after the early reply")
+        }
+        XCTAssertEqual(initializeMethod, "initialize")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: initializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        let initializedValue = await outgoing.next()
+        XCTAssertEqual(
+            try RPCMessageCodec.decode(try XCTUnwrap(initializedValue)),
+            .notification(method: "initialized", params: .object([:]))
+        )
+        _ = try await connect.value
+        await server.disconnect()
+    }
+
     func testReconnectWaitsForOldWriterAndFencesItsQueuedBytesFromTheNewGeneration() async throws {
         let sendController = TestSendController()
         let transport = TestRPCTransport(
@@ -608,6 +679,84 @@ final class CodexAppServerTests: XCTestCase {
             }
         }
 
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        await server.disconnect()
+    }
+
+    func testPaginatedRequestPageTwoCannotEnterReplacementConnectionAfterShutdown() async throws {
+        let sendController = TestSendController()
+        let transport = TestRPCTransport(sendController: sendController)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let retiredList = Task { try await server.listModels() }
+        let pageOneValue = await outgoing.next()
+        let pageOneData = try XCTUnwrap(pageOneValue)
+        guard case let .request(pageOneID, pageOneMethod, _) =
+            try RPCMessageCodec.decode(pageOneData)
+        else {
+            return XCTFail("Expected first model page request")
+        }
+        XCTAssertEqual(pageOneMethod, "model/list")
+
+        await sendController.suspendNextSend()
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: pageOneID,
+                result: .object([
+                    "data": .array([
+                        modelObject(id: "model-a", model: "gpt-a", isDefault: true),
+                    ]),
+                    "nextCursor": .string("page-2"),
+                ])
+            )
+        )
+        let suspendedPageTwoData = await sendController.waitForSuspendedData()
+        guard case let .request(_, pageTwoMethod, pageTwoParams) =
+            try RPCMessageCodec.decode(suspendedPageTwoData)
+        else {
+            return XCTFail("Expected suspended second model page request")
+        }
+        XCTAssertEqual(pageTwoMethod, "model/list")
+        XCTAssertEqual(
+            pageTwoParams,
+            .object([
+                "cursor": .string("page-2"),
+                "includeHidden": .bool(false),
+            ])
+        )
+
+        await server.disconnect()
+
+        let replacementConnect = Task { try await server.connect { _ in } }
+        let replacementInitializeValue = await outgoing.next()
+        let replacementInitializeData = try XCTUnwrap(replacementInitializeValue)
+        guard case let .request(replacementInitializeID, replacementMethod, _) =
+            try RPCMessageCodec.decode(replacementInitializeData)
+        else {
+            return XCTFail("Expected replacement initialize, not an old page")
+        }
+        XCTAssertEqual(replacementMethod, "initialize")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: replacementInitializeID,
+                result: .object([
+                    "codexHome": .string("/Users/test/.codex"),
+                    "platformFamily": .string("unix"),
+                    "platformOs": .string("macos"),
+                    "userAgent": .string("codex-app-server/0.144.4"),
+                ])
+            )
+        )
+        _ = await outgoing.next()
+        _ = try await replacementConnect.value
+
+        await assertTransportClosed(retiredList)
         try await assertModelListStillWorks(
             server: server,
             transport: transport,
