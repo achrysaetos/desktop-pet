@@ -26,6 +26,17 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
+    func testConversationSurfaceTailDiametersMirrorAroundInteraction() {
+        XCTAssertEqual(
+            ConversationSurfaceLayout.tailDiameters(for: .above),
+            [8, 5]
+        )
+        XCTAssertEqual(
+            ConversationSurfaceLayout.tailDiameters(for: .below),
+            [5, 8]
+        )
+    }
+
     func testConversationUsesSharedFloatingSurfaceMetrics() {
         XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)

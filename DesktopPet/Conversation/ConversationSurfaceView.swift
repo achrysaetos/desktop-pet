@@ -30,6 +30,15 @@ enum ConversationSurfaceSection: Hashable {
 }
 
 enum ConversationSurfaceLayout {
+    static func tailDiameters(for side: CharacterConversationSide) -> [CGFloat] {
+        switch side {
+        case .above:
+            [8, 5]
+        case .below:
+            [5, 8]
+        }
+    }
+
     static func sections(
         for side: CharacterConversationSide,
         hasBubbleContent: Bool
@@ -162,8 +171,9 @@ struct ConversationSurfaceView: View {
 
     private var thoughtTail: some View {
         VStack(spacing: 3) {
-            Circle().frame(width: 8, height: 8)
-            Circle().frame(width: 5, height: 5)
+            ForEach(ConversationSurfaceLayout.tailDiameters(for: panelState.side), id: \.self) { diameter in
+                Circle().frame(width: diameter, height: diameter)
+            }
         }
         .foregroundStyle(.primary.opacity(0.1))
         .accessibilityHidden(true)
