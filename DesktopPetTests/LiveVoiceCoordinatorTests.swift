@@ -379,7 +379,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(failure.retryGate, .allowed)
     }
 
-    func testEndIsIdempotentAndRequestedCloseReturnsToIdle() async {
+    func testEndIsIdempotentAndRequestedCloseAfterStopAdmissionReturnsToIdle() async {
         let effects = VoiceEffects()
         let harness = VoiceHarness(offerSDP: "offer", effects: effects)
         _ = await enterListening(harness)
@@ -471,54 +471,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.remote.session.stopCount, 0)
     }
 
-    func testTeardownDeadlineSettlesWhenRemoteStopHangs() async {
-        let remoteStopStarted = expectation(description: "remote stop started")
-        let stopDeadlineScheduled = expectation(
-            description: "stop deadline scheduled"
-        )
-        let harness = VoiceHarness(
-            offerSDP: "offer",
-            remoteStopIsPending: true
-        )
-        _ = await enterListening(harness)
-        harness.sleeper.onSleep = { duration in
-            if duration == .seconds(2) {
-                stopDeadlineScheduled.fulfill()
-            }
-        }
-        harness.remote.session.onStop = { remoteStopStarted.fulfill() }
-
-        harness.coordinator.end(reason: .user)
-        await fulfillment(of: [remoteStopStarted], timeout: 1)
-        await fulfillment(of: [stopDeadlineScheduled], timeout: 1)
-
-        guard harness.sleeper.activeDurations.contains(.seconds(2)) else {
-            XCTFail("The remote stop call was not bounded")
-            harness.remote.session.stopped.succeed(())
-            harness.coordinator.consume(
-                .closed(threadID: "thread-1", reason: .requested),
-                selectedThreadID: "thread-1"
-            )
-            await harness.coordinator.waitForRemoteTeardown()
-            return
-        }
-
-        XCTAssertTrue(harness.sleeper.fireFirst(duration: .seconds(2)))
-        await harness.coordinator.waitForRemoteTeardown()
-
-        guard case let .failed(failure) = harness.coordinator.state else {
-            return XCTFail("Expected unknown remote-state failure")
-        }
-        XCTAssertEqual(failure.retryGate, .reconnectRequired)
-        XCTAssertEqual(harness.hosts[0].stopLocalMediaCount, 1)
-        XCTAssertEqual(harness.hosts[0].disposeCount, 1)
-        XCTAssertEqual(harness.remote.session.stopCount, 1)
-
-        harness.remote.session.stopped.succeed(())
-        XCTAssertEqual(harness.remote.session.stopCount, 1)
-        XCTAssertEqual(harness.coordinator.state, .failed(failure))
-    }
-
     func testStopDeadlineReleasesHostWhileLateAdmissionStillGetsOneStop() async {
         let admissionEntered = expectation(description: "admission entered")
         let startupDeadlineScheduled = expectation(description: "startup deadline")
@@ -545,6 +497,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         weak var releasedHost = harness.hosts[0]
         harness.releaseHosts()
         XCTAssertNil(releasedHost)
+        releasedHost = nil
 
         harness.remote.admission.succeed(())
         await fulfillment(of: [lateStop], timeout: 1)
@@ -873,7 +826,6 @@ private final class VoiceHarness {
         admissionIsPending: Bool = false,
         startResponseIsPending: Bool = false,
         remoteStopAdmissionIsPending: Bool = false,
-        remoteStopIsPending: Bool = false,
         localStopIsPending: Bool = false,
         effects: VoiceEffects? = nil
     ) {
@@ -884,7 +836,6 @@ private final class VoiceHarness {
             admissionIsPending: admissionIsPending,
             startResponseIsPending: startResponseIsPending,
             remoteStopAdmissionIsPending: remoteStopAdmissionIsPending,
-            remoteStopIsPending: remoteStopIsPending,
             effects: effects
         )
     }
@@ -1043,13 +994,11 @@ private final class TestLiveVoiceRemote: LiveVoiceRemoteServing {
         admissionIsPending: Bool,
         startResponseIsPending: Bool,
         remoteStopAdmissionIsPending: Bool,
-        remoteStopIsPending: Bool,
         effects: VoiceEffects?
     ) {
         session = TestLiveVoiceRemoteSession(
             startResponseIsPending: startResponseIsPending,
             remoteStopAdmissionIsPending: remoteStopAdmissionIsPending,
-            remoteStopIsPending: remoteStopIsPending,
             effects: effects
         )
         if !admissionIsPending {
@@ -1072,7 +1021,6 @@ private final class TestLiveVoiceRemote: LiveVoiceRemoteServing {
 private final class TestLiveVoiceRemoteSession: LiveVoiceRemoteSession {
     let started = AsyncGate<Void>()
     let stopAdmission = AsyncGate<Void>()
-    let stopped = AsyncGate<Void>()
     var onStop: (() -> Void)?
     var onStopAttempt: (() -> Void)?
     private let effects: VoiceEffects?
@@ -1081,7 +1029,6 @@ private final class TestLiveVoiceRemoteSession: LiveVoiceRemoteSession {
     init(
         startResponseIsPending: Bool,
         remoteStopAdmissionIsPending: Bool,
-        remoteStopIsPending: Bool,
         effects: VoiceEffects?
     ) {
         self.effects = effects
@@ -1090,9 +1037,6 @@ private final class TestLiveVoiceRemoteSession: LiveVoiceRemoteSession {
         }
         if !remoteStopAdmissionIsPending {
             stopAdmission.succeed(())
-        }
-        if !remoteStopIsPending {
-            stopped.succeed(())
         }
     }
 
@@ -1106,7 +1050,6 @@ private final class TestLiveVoiceRemoteSession: LiveVoiceRemoteSession {
         stopCount += 1
         effects?.record(.remoteStop)
         onStop?()
-        try await stopped.wait()
     }
 }
 

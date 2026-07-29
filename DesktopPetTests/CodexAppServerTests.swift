@@ -236,7 +236,7 @@ final class CodexAppServerTests: XCTestCase {
         let stop = Task { try await realtimeSession.admitStop() }
         let stopValue = await outgoing.next()
         let stopData = try XCTUnwrap(stopValue)
-        guard case let .request(stopID, stopMethod, stopParams) =
+        guard case let .request(_, stopMethod, stopParams) =
             try RPCMessageCodec.decode(stopData)
         else {
             return XCTFail("Expected realtime stop request")
@@ -699,7 +699,7 @@ final class CodexAppServerTests: XCTestCase {
         let stopData = try XCTUnwrap(stopValue)
         guard
             case let .request(startID, startMethod, _) = try RPCMessageCodec.decode(startData),
-            case let .request(stopID, stopMethod, _) = try RPCMessageCodec.decode(stopData)
+            case let .request(_, stopMethod, _) = try RPCMessageCodec.decode(stopData)
         else {
             return XCTFail("Expected realtime start and stop requests")
         }
