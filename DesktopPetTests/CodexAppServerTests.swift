@@ -405,6 +405,51 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
+    func testRealtimeHandleWaitsForStartWriteAdmission() async throws {
+        let sendController = TestSendController()
+        let transport = TestRPCTransport(
+            startInfo: Self.realtimeStartInfo,
+            sendController: sendController
+        )
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+
+        await sendController.suspendNextSend()
+        let completion = CompletionState()
+        let open = Task {
+            let session = try await server.openRealtime(
+                threadID: "thread-stalled",
+                offerSDP: "offer"
+            )
+            await completion.markComplete()
+            return session
+        }
+        let data = await sendController.waitForSuspendedData()
+        guard case let .request(id, method, _) =
+            try RPCMessageCodec.decode(data)
+        else {
+            return XCTFail("Expected suspended realtime start request")
+        }
+        XCTAssertEqual(method, "thread/realtime/start")
+        let completedBeforeAdmission = await completion.isComplete
+        XCTAssertFalse(completedBeforeAdmission)
+
+        await sendController.resumeSuspendedSends()
+        let session = try await open.value
+        let completedAfterAdmission = await completion.isComplete
+        XCTAssertTrue(completedAfterAdmission)
+        await transport.receive(
+            try RPCWireEncoder.response(id: id, result: .object([:]))
+        )
+        try await session.waitUntilStarted()
+        await server.disconnect()
+    }
+
 
     func testEarlyServerRequestReplyCompletesBeforeInitializeAfterTransportStartReturns() async throws {
         let startController = TestStartController()
@@ -1037,6 +1082,91 @@ final class CodexAppServerTests: XCTestCase {
             "older-completed",
             "disconnected",
         ])
+    }
+
+    func testReentrantDisconnectReturnsInsideTerminalHandler() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let handlerGate = AsyncEventGate()
+        let disconnectReturned = expectation(
+            description: "same-server reentrant disconnect returned"
+        )
+
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { event in
+                guard case .disconnected = event else { return }
+                Task {
+                    await server.disconnect()
+                    disconnectReturned.fulfill()
+                }
+                await handlerGate.wait()
+            }
+        )
+
+        let termination = Task {
+            await transport.terminate(exitCode: 7, stderr: "closed")
+        }
+        await handlerGate.waitUntilEntered()
+        await fulfillment(of: [disconnectReturned], timeout: 0.2)
+        await handlerGate.open()
+        await termination.value
+    }
+
+    func testCrossServerDisconnectWaitsForThatServersShutdown() async throws {
+        let firstTransport = TestRPCTransport()
+        let secondStopGate = AsyncStopGate()
+        let secondTransport = TestRPCTransport(stopGate: secondStopGate)
+        var firstOutgoing = firstTransport.outgoing.makeAsyncIterator()
+        var secondOutgoing = secondTransport.outgoing.makeAsyncIterator()
+        let firstServer = CodexAppServer(transport: firstTransport)
+        let secondServer = CodexAppServer(transport: secondTransport)
+        let disconnectReturned = expectation(
+            description: "cross-server disconnect returned"
+        )
+        disconnectReturned.isInverted = true
+        let handlerFinished = AsyncEventGate()
+
+        try await completeHandshake(
+            server: secondServer,
+            transport: secondTransport,
+            outgoing: &secondOutgoing
+        )
+        try await completeHandshake(
+            server: firstServer,
+            transport: firstTransport,
+            outgoing: &firstOutgoing,
+            eventHandler: { event in
+                guard case .agentDelta = event else { return }
+                await secondServer.disconnect()
+                disconnectReturned.fulfill()
+                await handlerFinished.signalEntry()
+            }
+        )
+
+        let delivery = Task {
+            await firstTransport.receive(
+                try! RPCWireEncoder.notification(
+                    method: "item/agentMessage/delta",
+                    params: .object([
+                        "threadId": .string("thread"),
+                        "turnId": .string("turn"),
+                        "itemId": .string("item"),
+                        "delta": .string("first"),
+                    ])
+                )
+            )
+        }
+        await secondStopGate.waitUntilEntered()
+        await fulfillment(of: [disconnectReturned], timeout: 0.1)
+
+        await secondStopGate.open()
+        await handlerFinished.waitUntilEntered()
+        await delivery.value
+        await firstServer.disconnect()
     }
 
 
