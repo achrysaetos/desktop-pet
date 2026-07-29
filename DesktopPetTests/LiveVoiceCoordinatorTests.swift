@@ -1791,7 +1791,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.closeTransportEffectiveCount, 1)
     }
 
-    func testEndWhileStartResponseIsStalledRetainsTwentySecondBarrierAndDiscardsLateEvents() async {
+    func testEndWhileStartResponseIsStalledUsesLocalFirstDeadlinesAndDiscardsLateEvents() async {
         let harness = VoiceCoordinatorHarness()
         let host = await beginRemoteRequest(harness)
         XCTAssertTrue(
@@ -1801,9 +1801,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         harness.coordinator.end(reason: .selectionChange)
         XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
         XCTAssertEqual(harness.remote.stopRequests, [])
-        XCTAssertTrue(
-            harness.sleeper.activeDurations.contains(.seconds(20))
-        )
+        await eventually {
+            !harness.sleeper.activeDurations.contains(.seconds(20))
+        }
         XCTAssertFalse(
             harness.sleeper.activeDurations.contains(.seconds(2))
         )
@@ -1817,14 +1817,23 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             selectedThreadID: "thread-1"
         )
         host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(20))
+        }
         harness.remote.resolveStart(.success(()))
         await eventually { harness.remote.stopRequests == ["thread-1"] }
         await eventually {
-            harness.sleeper.activeDurations.contains(.seconds(2))
+            !harness.sleeper.activeDurations.contains(.seconds(20))
         }
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        )
         XCTAssertEqual(host.applyAnswerRequests, [])
         XCTAssertEqual(harness.coordinator.state, .stopping)
         harness.remote.resolveStop(.success(()))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        }
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
             guard case let .failed(failure) = harness.coordinator.state else {
@@ -1911,9 +1920,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
         await Task.yield()
         harness.coordinator.end(reason: .user)
-        await eventually {
+        XCTAssertFalse(
             harness.sleeper.activeDurations.contains(.seconds(2))
-        }
+        )
         XCTAssertEqual(harness.remote.stopRequests, [])
 
         harness.coordinator.consume(
@@ -1931,7 +1940,13 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually {
             harness.remote.stopRequests == ["thread-1"]
         }
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        )
         harness.remote.resolveStop(.success(()))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        }
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
             guard case let .failed(failure) =
@@ -1944,7 +1959,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
-    func testStopFailureAfterDeadlineCannotDowngradeReconnectGate() async {
+    func testStopFailureBeforeDeadlineIsUpgradedToReconnectRequired() async {
         let harness = VoiceCoordinatorHarness(defersTransportClose: true)
         let host = await beginRemoteRequest(harness)
         harness.remote.resolveStart(.success(()))
@@ -1953,15 +1968,22 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
         await Task.yield()
         harness.coordinator.end(reason: .user)
-        await eventually {
+        XCTAssertFalse(
             harness.sleeper.activeDurations.contains(.seconds(2))
-        }
+        )
         XCTAssertEqual(harness.remote.stopRequests, [])
         host.resolveLocalStop(.success(()))
         await eventually {
             harness.remote.stopRequests == ["thread-1"]
         }
 
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        )
+        harness.remote.resolveStop(.failure(.unavailable))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        }
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually { host.closeTransportEffectiveCount == 1 }
         var terminalDisposalFinished = false
@@ -1971,79 +1993,61 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
         await Task.yield()
         XCTAssertFalse(terminalDisposalFinished)
-        harness.remote.resolveStop(.failure(.unavailable))
-        await Task.yield()
         host.resolveTransportClose()
 
         await eventually {
             guard case let .failed(failure) = harness.coordinator.state else {
                 return false
             }
-            return failure.message.contains("remote state")
+            return failure.message == "Live Voice is unavailable."
                 && failure.retryGate == .reconnectRequired
                 && terminalDisposalFinished
         }
     }
 
     func testLocalReleaseFailureCannotDowngradeRemoteDeadline() async {
-        enum Ordering: CaseIterable {
-            case localThenDeadline
-            case deadlineThenLocal
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        harness.remote.resolveStart(.success(()))
+        await eventually {
+            harness.remote.startCompletionCount == 1
         }
+        await Task.yield()
+        harness.coordinator.end(reason: .user)
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        )
+        XCTAssertEqual(harness.remote.stopRequests, [])
 
-        for ordering in Ordering.allCases {
-            let harness = VoiceCoordinatorHarness()
-            let host = await beginRemoteRequest(harness)
-            harness.remote.resolveStart(.success(()))
-            await eventually {
-                harness.remote.startCompletionCount == 1
-            }
-            await Task.yield()
-            harness.coordinator.end(reason: .user)
-            await eventually {
-                harness.sleeper.activeDurations.contains(.seconds(2))
-            }
-            XCTAssertEqual(harness.remote.stopRequests, [])
+        host.resolveLocalStop(.failure(.captureDidNotRelease))
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        )
+        harness.remote.resolveStop(.success(()))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(2))
+                && host.disposeEffectiveCount == 1
+        }
+        XCTAssertEqual(harness.coordinator.state, .stopping)
+        harness.sleeper.fireFirst(duration: .seconds(2))
 
-            switch ordering {
-            case .localThenDeadline:
-                host.resolveLocalStop(.failure(.captureDidNotRelease))
-                await eventually {
-                    harness.remote.stopRequests == ["thread-1"]
-                }
-                harness.remote.resolveStop(.success(()))
-                await eventually { host.disposeEffectiveCount == 1 }
-                XCTAssertEqual(harness.coordinator.state, .stopping)
-                harness.sleeper.fireFirst(duration: .seconds(2))
-
-            case .deadlineThenLocal:
-                var remoteTeardownFinished = false
-                Task { @MainActor in
-                    await harness.coordinator.waitForRemoteTeardown()
-                    remoteTeardownFinished = true
-                }
-                harness.sleeper.fireFirst(duration: .seconds(2))
-                await eventually { remoteTeardownFinished }
-                XCTAssertEqual(harness.coordinator.state, .stopping)
-                host.resolveLocalStop(.failure(.captureDidNotRelease))
-                XCTAssertEqual(harness.remote.stopRequests, [])
+        await eventually {
+            guard case let .failed(failure) = harness.coordinator.state else {
+                return false
             }
-
-            await eventually {
-                guard case let .failed(failure) = harness.coordinator.state else {
-                    return false
-                }
-                return failure.message.contains("did not release")
-                    && failure.retryGate == .reconnectRequired
-            }
-            XCTAssertFalse(
-                harness.coordinator.start(
-                    threadID: "thread-1",
-                    remote: harness.remote
-                )
+            return failure.message.contains("did not release")
+                && failure.retryGate == .reconnectRequired
+        }
+        XCTAssertFalse(
+            harness.coordinator.start(
+                threadID: "thread-1",
+                remote: harness.remote
             )
-            XCTAssertEqual(harness.hosts.count, 1)
-        }
+        )
+        XCTAssertEqual(harness.hosts.count, 1)
     }
 
     func testConnectionResetSealsOutLateRemoteDiagnostics() async {
@@ -2251,6 +2255,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         host.resolveLocalStop(.success(()))
         await eventually { harness.remote.stopRequests == ["thread-1"] }
         harness.remote.resolveStop(.success(()))
+        await eventually {
+            harness.sleeper.activeDurations.contains(.seconds(2))
+        }
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
             guard case let .failed(failure) = harness.coordinator.state else {

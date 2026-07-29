@@ -337,6 +337,14 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         }
 
         fixture.session.endVoice()
+        try await fixture.notify(
+            "thread/realtime/closed",
+            [
+                "threadId": .string(fixture.threadID),
+                "reason": .string("transport_closed"),
+            ]
+        )
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         XCTAssertEqual(
             stop.params,
@@ -349,14 +357,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             ["thread/realtime/start", "thread/realtime/stop"]
         )
         try await fixture.respond(id: stop.id)
-        try await fixture.notify(
-            "thread/realtime/closed",
-            [
-                "threadId": .string(fixture.threadID),
-                "reason": .string("transport_closed"),
-            ]
-        )
-        host.resolveLocalStop(.success(()))
         await fixture.eventually {
             fixture.session.liveVoice.state == .stopping
         }
@@ -419,6 +419,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         }
 
         fixture.session.endVoice()
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         await fixture.eventually {
             host.inFlightAnswerSDP == nil
@@ -426,7 +427,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         XCTAssertNil(host.inFlightAnswerSDP)
 
         try await fixture.respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await fixture.notify(
             "thread/realtime/closed",
             [
@@ -613,6 +613,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             await callbackProbe.markCompleted()
         }
 
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         await fixture.eventually {
             await fixture.transport.isInboundCompletionBlocked()
@@ -642,7 +643,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         let receivedModels = try await models.value
         XCTAssertEqual(receivedModels, [])
 
-        host.resolveLocalStop(.success(()))
         try await fixture.notify(
             "thread/realtime/closed",
             [
@@ -728,9 +728,9 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         let (host, start) = try await fixture.beginRemoteVoice()
         try await fixture.respond(id: start.id)
         fixture.session.endVoice()
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         try await fixture.respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         await fixture.eventually {
             fixture.voice.sleeper.activeDurations.contains(.seconds(2))
         }
@@ -1005,9 +1005,9 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "message": .string("voice-private-error"),
             ]
         )
+        host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         try await fixture.respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await fixture.notify(
             "thread/realtime/closed",
             [
@@ -1630,9 +1630,9 @@ private final class LiveVoiceIntegrationFixture {
             return
         }
 
+        host.resolveLocalStop(.success(()))
         let stop = try await nextRequest("thread/realtime/stop")
         try await respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await notify(
             "thread/realtime/closed",
             [
@@ -1724,9 +1724,9 @@ private final class LiveVoiceIntegrationFixture {
             throw LiveVoiceIntegrationTestError.missingHost
         }
         session.endVoice()
+        host.resolveLocalStop(.success(()))
         let stop = try await nextRequest("thread/realtime/stop")
         try await respond(id: stop.id)
-        host.resolveLocalStop(.success(()))
         try await notify(
             "thread/realtime/closed",
             [

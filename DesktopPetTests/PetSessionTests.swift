@@ -1126,6 +1126,9 @@ final class PetSessionTests: XCTestCase {
 
         XCTAssertEqual(folderSession.threadInfo?.id, "folder-thread")
         XCTAssertEqual(folderHarness.hosts.count, 1)
+        await eventually {
+            folderSession.liveVoice.state == .idle
+        }
         XCTAssertEqual(folderSession.liveVoice.state, .idle)
         let folderLocalStopIndex = try XCTUnwrap(
             folderLog.entries.firstIndex(of: "local.stop")
@@ -1207,6 +1210,9 @@ final class PetSessionTests: XCTestCase {
 
         XCTAssertEqual(recentSession.threadInfo?.id, "recent-thread")
         XCTAssertEqual(recentHarness.hosts.count, 1)
+        await eventually {
+            recentSession.liveVoice.state == .idle
+        }
         XCTAssertEqual(recentSession.liveVoice.state, .idle)
         let recentLocalStopIndex = try XCTUnwrap(
             recentLog.entries.firstIndex(of: "local.stop")
@@ -1368,9 +1374,15 @@ final class PetSessionTests: XCTestCase {
                 service: service,
                 harness: harness
             )
+            let expectedStopCount =
+                await service.realtimeStopRequests.count + 1
             session.liveVoice.end(reason: reason)
 
             XCTAssertEqual(session.liveVoice.state, .stopping)
+            await eventually {
+                await service.realtimeStopRequests.count
+                    == expectedStopCount
+            }
             await service.emit(
                 .realtime(
                     .closed(
@@ -1411,6 +1423,9 @@ final class PetSessionTests: XCTestCase {
         await emission.value
 
         XCTAssertEqual(session.connectionState, .disconnected)
+        await eventually {
+            session.liveVoice.state == .unavailable(.notConnected)
+        }
         XCTAssertEqual(
             session.liveVoice.state,
             .unavailable(.notConnected)
