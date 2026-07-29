@@ -18,8 +18,8 @@ or protocol request is added.
 ## Goals
 
 - Show the most useful current Codex activity instead of a generic busy state.
-- Prefer Codex-authored commentary, reasoning summaries, and the current plan
-  step when those user-facing fields are available.
+- Prefer Codex-authored commentary and reasoning summaries when those
+  user-facing fields are available.
 - Give each existing Codex item type a stable, plain-language fallback.
 - Use the same activity note in the normal text composer and the unified voice
   composer.
@@ -69,11 +69,10 @@ activity. Completing it removes it and reveals the newest remaining active
 item. Turn completion, task changes, disconnects, and terminal session states
 clear the projection.
 
-Only three event sources may supply dynamic text:
+Only two event sources may supply dynamic text:
 
 1. commentary-phase agent messages;
-2. user-facing reasoning summaries;
-3. the current in-progress plan step.
+2. user-facing reasoning summaries.
 
 All other item data maps to fixed application-owned phrases. This preserves the
 useful detail Codex intentionally exposes while avoiding a general-purpose
@@ -98,33 +97,33 @@ The current 250 ms presentation coalescing remains the only update throttle.
 | Hook prompt | No activity note |
 | Agent commentary | Bounded commentary text |
 | Final or unclassified agent message | `Responding…` |
-| Plan | Current in-progress step, otherwise `Planning the work…` |
+| Plan | `Planning work…` |
 | Reasoning | User-facing summary, otherwise `Analyzing the task…` |
 | Command execution: read | `Reading files…` |
 | Command execution: list | `Listing files…` |
-| Command execution: search | `Searching the codebase…` |
-| Command execution: recognized mixed action | `Inspecting the codebase…` |
-| Command execution: unknown action | `Running a command…` |
-| File change | `Editing a file…` or `Editing N files…` |
-| MCP tool call | `Using <app name>…` when a bounded app name is supplied, otherwise `Using a connected tool…` |
-| Dynamic tool call | `Using a tool…` |
-| Collaboration: spawn | `Starting a subagent…` |
-| Collaboration: send input | `Updating a subagent…` |
-| Collaboration: resume | `Resuming a subagent…` |
+| Command execution: search | `Searching codebase…` |
+| Command execution: recognized mixed action | `Inspecting codebase…` |
+| Command execution: unknown action | `Running command…` |
+| File change | `Editing file…` |
+| MCP tool call | `Using tool…` |
+| Dynamic tool call | `Using tool…` |
+| Collaboration: spawn | `Starting subagent…` |
+| Collaboration: send input | `Updating subagent…` |
+| Collaboration: resume | `Resuming subagent…` |
 | Collaboration: wait | `Waiting for subagents…` |
-| Collaboration: close | `Closing a subagent…` |
-| Subagent started | `A subagent started working…` |
-| Subagent interacted | `Coordinating with a subagent…` |
-| Subagent interrupted | `A subagent was interrupted…` |
-| Web search | `Searching the web…` |
-| Open web page | `Reading a web page…` |
-| Find in web page | `Searching within a web page…` |
-| Other web action | `Browsing the web…` |
-| Image view | `Inspecting an image…` |
+| Collaboration: close | `Closing subagent…` |
+| Subagent started | `Subagent started working…` |
+| Subagent interacted | `Coordinating with subagent…` |
+| Subagent interrupted | `Subagent interrupted…` |
+| Web search | `Searching web…` |
+| Open web page | `Reading web page…` |
+| Find in web page | `Searching within web page…` |
+| Other web action | `Browsing web…` |
+| Image view | `Inspecting image…` |
 | Sleep | `Waiting…` |
-| Image generation | `Generating an image…` |
-| Enter review mode | `Starting a review…` |
-| Exit review mode | `Finishing the review…` |
+| Image generation | `Generating image…` |
+| Enter review mode | `Starting review…` |
+| Exit review mode | `Finishing review…` |
 | Context compaction | `Summarizing conversation context…` |
 | Unknown active item | `Working…` |
 | Active turn without an item | `Thinking…` |
@@ -135,8 +134,8 @@ command note is sufficient.
 
 ## Narrative Text Rules
 
-Commentary, reasoning summaries, plan steps, and MCP app names pass through one
-small display-text normalizer:
+Commentary and reasoning summaries pass through one small display-text
+normalizer:
 
 - collapse line breaks and repeated whitespace into one compact line;
 - discard empty output;
@@ -177,7 +176,7 @@ use the normal status slot exactly as it does for text.
 
 Focused unit tests cover:
 
-1. each fixed item mapping and the three approved dynamic-text sources;
+1. each fixed item mapping and the two approved dynamic-text sources;
 2. newest-active selection, item completion, and lifecycle reset;
 3. unknown-item and quiet-turn fallbacks;
 4. whitespace normalization, byte bounds, and rejection of raw payload fields;
