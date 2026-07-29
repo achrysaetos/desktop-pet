@@ -784,6 +784,59 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
+    func testStaleRealtimeSessionCannotStopReplacementConnection() async throws {
+        let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .milliseconds(20)
+        )
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+
+        let opening = Task {
+            try await server.openRealtime(
+                threadID: "old-thread",
+                offerSDP: "offer"
+            )
+        }
+        let startValue = await outgoing.next()
+        let startData = try XCTUnwrap(startValue)
+        guard case let .request(startID, startMethod, _) =
+            try RPCMessageCodec.decode(startData)
+        else {
+            return XCTFail("Expected realtime start request")
+        }
+        XCTAssertEqual(startMethod, "thread/realtime/start")
+        let oldSession = try await opening.value
+        await transport.receive(
+            try RPCWireEncoder.response(id: startID, result: .object([:]))
+        )
+        try await oldSession.waitUntilStarted()
+
+        await server.disconnect()
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let attemptedBeforeStaleStop = await transport.attemptedMessages
+
+        do {
+            try await oldSession.stop()
+            XCTFail("Expected the stale session stop to be rejected")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(error, .notConnected)
+        }
+
+        let attemptedAfterStaleStop = await transport.attemptedMessages
+        XCTAssertEqual(attemptedAfterStaleStop, attemptedBeforeStaleStop)
+        await server.disconnect()
+    }
+
     func testTransportCallbacksAwaitEventDelivery() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
