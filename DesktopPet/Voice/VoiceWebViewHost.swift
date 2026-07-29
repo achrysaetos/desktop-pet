@@ -237,7 +237,7 @@ enum VoiceBridgeMessageDecodeResult: Equatable {
 }
 
 enum VoiceBridgeMessageDecoder {
-    private static let maximumMessageBytes = 272 * 1024
+    static let maximumBridgeMessageBytes = 16 * 1024
     private static let maximumControlTextBytes = 8 * 1024
 
     static func decode(
@@ -249,7 +249,7 @@ enum VoiceBridgeMessageDecoder {
             "generation": 20,
             "type": 128,
             "state": 128,
-            "message": maximumMessageBytes,
+            "message": maximumControlTextBytes,
             "operation": 128,
             "name": 128
         ]
@@ -268,7 +268,9 @@ enum VoiceBridgeMessageDecoder {
             JSONSerialization.isValidJSONObject(dictionary),
             let encoded = try? JSONSerialization.data(withJSONObject: dictionary)
         else { return .invalid }
-        guard encoded.count <= maximumMessageBytes else { return .oversized }
+        guard encoded.count <= maximumBridgeMessageBytes else {
+            return .oversized
+        }
         guard
             let generationString = dictionary["generation"] as? String,
             isCanonicalGeneration(generationString),
@@ -406,21 +408,12 @@ enum VoiceJavaScriptCommand {
                   });
                 }
                 const voice = globalThis.desktopPetVoice;
-                const devices = navigator.mediaDevices;
-                const descriptor = devices
-                  ? Object.getOwnPropertyDescriptor(devices, "getDisplayMedia")
-                  : undefined;
                 return !!voice
                   && typeof voice.start === "function"
                   && typeof voice.applyAnswer === "function"
                   && typeof voice.setMuted === "function"
                   && typeof voice.stopMedia === "function"
-                  && typeof voice.closeTransport === "function"
-                  && !!devices
-                  && Object.prototype.hasOwnProperty.call(devices, "getDisplayMedia")
-                  && descriptor?.value === undefined
-                  && descriptor?.writable === false
-                  && descriptor?.configurable === false;
+                  && typeof voice.closeTransport === "function";
                 """,
                 arguments: [:]
             )
@@ -481,29 +474,8 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     private var localStopTask: Task<Result<Void, VoiceMediaHostError>, Never>?
     private var closeTask: Task<Void, Never>?
     private var disposeTask: Task<Void, Never>?
-    private var downloads: Set<WKDownload> = []
     private var startInvoked = false
-    private var ending = false
-    private var closeCompleted = false
     private var disposeRequested = false
-    private var destroyed = false
-
-    static var displayCaptureGuardSource: String {
-        """
-        (() => {
-          const devices = navigator.mediaDevices;
-          if (!devices) return;
-          try {
-            Object.defineProperty(devices, "getDisplayMedia", {
-              value: undefined,
-              writable: false,
-              configurable: false,
-              enumerable: false,
-            });
-          } catch {}
-        })();
-        """
-    }
 
     init?(
         generation: UInt64,
@@ -581,14 +553,6 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.preferences.isTextInteractionEnabled = false
         configuration.preferences.isElementFullscreenEnabled = false
-        userContentController.addUserScript(
-            WKUserScript(
-                source: displayCaptureGuardSource,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: .page
-            )
-        )
         return configuration
     }
 
@@ -634,13 +598,13 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
             result = try await execute(start)
         } catch {
             permissionGate.disarm()
-            if ending || destroyed || disposeRequested {
+            if localStopTask != nil || webView == nil || disposeRequested {
                 throw VoiceMediaHostError.pageUnavailable
             }
             throw VoiceMediaHostError.javascript(operation: "start")
         }
         permissionGate.disarm()
-        guard !ending, !destroyed, !disposeRequested else {
+        guard localStopTask == nil, webView != nil, !disposeRequested else {
             throw VoiceMediaHostError.staleGeneration
         }
         guard
@@ -666,7 +630,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         do {
             _ = try await execute(invocation)
         } catch {
-            if ending || destroyed || disposeRequested {
+            if localStopTask != nil || webView == nil || disposeRequested {
                 throw VoiceMediaHostError.staleGeneration
             }
             throw VoiceMediaHostError.javascript(operation: "applyAnswer")
@@ -683,7 +647,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         do {
             _ = try await execute(invocation)
         } catch {
-            if ending || destroyed || disposeRequested {
+            if localStopTask != nil || webView == nil || disposeRequested {
                 throw VoiceMediaHostError.staleGeneration
             }
             throw VoiceMediaHostError.javascript(operation: "setMuted")
@@ -694,7 +658,6 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     func stopLocalMedia() -> Task<Result<Void, VoiceMediaHostError>, Never> {
         if let localStopTask { return localStopTask }
 
-        ending = true
         permissionGate.disarm()
         readiness.fail(VoiceMediaHostError.pageUnavailable)
         cancelPendingOperations(with: .pageUnavailable)
@@ -714,8 +677,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
 
     func closeTransport() -> Task<Void, Never> {
         if let closeTask { return closeTask }
-        guard startInvoked, webView != nil, !destroyed else {
-            closeCompleted = true
+        guard startInvoked, webView != nil else {
             let task = Task<Void, Never> {}
             closeTask = task
             return task
@@ -743,7 +705,6 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
             self.pendingOperations.removeValue(
                 forKey: ObjectIdentifier(operation)
             )
-            self.closeCompleted = true
             if self.disposeRequested {
                 self.finishDisposal()
             }
@@ -758,7 +719,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         permissionGate.disarm()
         readiness.fail(VoiceMediaHostError.pageUnavailable)
         let close = closeTransport()
-        if closeCompleted || !startInvoked || webView == nil {
+        if !startInvoked || webView == nil {
             finishDisposal()
             return
         }
@@ -771,7 +732,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     private func performLocalRelease(
         requiresScriptAcknowledgement: Bool
     ) async -> Result<Void, VoiceMediaHostError> {
-        guard !destroyed else { return .success(()) }
+        guard webView != nil else { return .success(()) }
         let attempt = VoiceLocalReleaseAttempt(
             operations: operations,
             requiresScriptAcknowledgement: requiresScriptAcknowledgement
@@ -819,7 +780,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     private func execute(
         _ invocation: VoiceJavaScriptInvocation
     ) async throws -> Any? {
-        guard !destroyed, webView != nil else {
+        guard webView != nil else {
             throw VoiceMediaHostError.pageUnavailable
         }
         let operation = begin(invocation)
@@ -869,8 +830,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     private func ensureMayStart() throws {
         guard
             !startInvoked,
-            !ending,
-            !destroyed,
+            localStopTask == nil,
             !disposeRequested,
             webView != nil
         else { throw VoiceMediaHostError.staleGeneration }
@@ -879,8 +839,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     private func ensureActive() throws {
         guard
             startInvoked,
-            !ending,
-            !destroyed,
+            localStopTask == nil,
             !disposeRequested,
             webView != nil
         else { throw VoiceMediaHostError.staleGeneration }
@@ -895,7 +854,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
     }
 
     private func forceDestroyWebView() {
-        guard !destroyed else { return }
+        guard webView != nil else { return }
         localReleaseAttempt?.contentProcessReleased()
         cancelPendingOperations(with: .pageUnavailable)
         finishWebViewTeardown()
@@ -903,10 +862,9 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
 
     private func finishWebViewTeardown() {
         guard let webView else {
-            destroyed = true
             return
         }
-        destroyed = true
+        self.webView = nil
         currentNavigation = nil
         navigationAuthorizationAvailable = false
         webView.stopLoading()
@@ -918,13 +876,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         )
         scriptMessageHandler?.owner = nil
         scriptMessageHandler = nil
-        for download in downloads {
-            download.delegate = nil
-            download.cancel(nil)
-        }
-        downloads.removeAll()
         mount?.unmountVoiceMediaView(webView)
-        self.webView = nil
     }
 
     func receive(
@@ -932,8 +884,8 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         generation callbackGeneration: UInt64
     ) {
         guard
-            !ending,
-            !destroyed,
+            localStopTask == nil,
+            webView != nil,
             !disposeRequested,
             callbackGeneration == generation,
             message.webView === webView,
@@ -1018,7 +970,6 @@ extension VoiceWebViewHost: WKNavigationDelegate {
             self.webView === webView,
             navigation === currentNavigation,
             webView.url?.standardizedFileURL == documentURL,
-            !destroyed,
             !disposeRequested
         else { return }
         readiness.succeed()
@@ -1040,39 +991,12 @@ extension VoiceWebViewHost: WKNavigationDelegate {
         handleNavigationFailure(webView, navigation: navigation)
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @MainActor @Sendable (
-            URLSession.AuthChallengeDisposition,
-            URLCredential?
-        ) -> Void
-    ) {
-        completionHandler(.cancelAuthenticationChallenge, nil)
-    }
-
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard self.webView === webView, !destroyed else { return }
+        guard self.webView === webView else { return }
         eventHandler?(.contentProcessTerminated(generation: generation))
         readiness.fail(VoiceMediaHostError.pageUnavailable)
         localReleaseAttempt?.contentProcessReleased()
         forceDestroyWebView()
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        navigationAction: WKNavigationAction,
-        didBecome download: WKDownload
-    ) {
-        cancel(download)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        navigationResponse: WKNavigationResponse,
-        didBecome download: WKDownload
-    ) {
-        cancel(download)
     }
 
     private func handleNavigationFailure(
@@ -1081,23 +1005,11 @@ extension VoiceWebViewHost: WKNavigationDelegate {
     ) {
         guard
             self.webView === webView,
-            navigation === currentNavigation,
-            !destroyed
+            navigation === currentNavigation
         else { return }
         readiness.fail(VoiceMediaHostError.pageUnavailable)
-        ending = true
         permissionGate.disarm()
-        cancelPendingOperations(with: .pageUnavailable)
-    }
-
-    private func cancel(_ download: WKDownload) {
-        downloads.insert(download)
-        download.delegate = self
-        download.cancel { @MainActor [weak self, weak download] _ in
-            guard let self, let download else { return }
-            download.delegate = nil
-            self.downloads.remove(download)
-        }
+        forceDestroyWebView()
     }
 }
 
@@ -1109,15 +1021,6 @@ extension VoiceWebViewHost: WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         nil
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runOpenPanelWith parameters: WKOpenPanelParameters,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
-    ) {
-        completionHandler(nil)
     }
 
     func webView(
@@ -1138,83 +1041,6 @@ extension VoiceWebViewHost: WKUIDelegate {
                 captureType: type
             )
         )
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable () -> Void
-    ) {
-        completionHandler()
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptConfirmPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
-    ) {
-        completionHandler(false)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptTextInputPanelWithPrompt prompt: String,
-        defaultText: String?,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable (String?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
-extension VoiceWebViewHost: WKDownloadDelegate {
-    func download(
-        _ download: WKDownload,
-        decideDestinationUsing response: URLResponse,
-        suggestedFilename: String,
-        completionHandler: @escaping @MainActor @Sendable (URL?) -> Void
-    ) {
-        completionHandler(nil)
-        download.delegate = nil
-        downloads.remove(download)
-    }
-
-    func download(
-        _ download: WKDownload,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        decisionHandler: @escaping @MainActor @Sendable (
-            WKDownload.RedirectPolicy
-        ) -> Void
-    ) {
-        decisionHandler(.cancel)
-    }
-
-    func download(
-        _ download: WKDownload,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @MainActor @Sendable (
-            URLSession.AuthChallengeDisposition,
-            URLCredential?
-        ) -> Void
-    ) {
-        completionHandler(.cancelAuthenticationChallenge, nil)
-    }
-
-    func download(
-        _ download: WKDownload,
-        didFailWithError error: any Error,
-        resumeData: Data?
-    ) {
-        download.delegate = nil
-        downloads.remove(download)
-    }
-
-    func downloadDidFinish(_ download: WKDownload) {
-        download.delegate = nil
-        downloads.remove(download)
     }
 }
 
@@ -1305,9 +1131,7 @@ private final class VoicePageReadiness {
     }
 
     private var state = State.pending
-    private var continuations: [
-        UUID: CheckedContinuation<Void, any Error>
-    ] = [:]
+    private var continuation: CheckedContinuation<Void, any Error>?
 
     func wait() async throws {
         switch state {
@@ -1318,7 +1142,6 @@ private final class VoicePageReadiness {
         case .pending:
             break
         }
-        let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 switch state {
@@ -1327,12 +1150,18 @@ private final class VoicePageReadiness {
                 case let .failed(error):
                     continuation.resume(throwing: error)
                 case .pending:
-                    continuations[id] = continuation
+                    guard self.continuation == nil else {
+                        continuation.resume(
+                            throwing: VoiceMediaHostError.staleGeneration
+                        )
+                        return
+                    }
+                    self.continuation = continuation
                 }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancel(id)
+                self?.cancel()
             }
         }
     }
@@ -1348,24 +1177,23 @@ private final class VoicePageReadiness {
     private func settle(_ state: State) {
         guard case .pending = self.state else { return }
         self.state = state
-        let pending = continuations.values
-        continuations.removeAll()
-        for continuation in pending {
-            switch state {
-            case .ready:
-                continuation.resume()
-            case let .failed(error):
-                continuation.resume(throwing: error)
-            case .pending:
-                break
-            }
+        let continuation = self.continuation
+        self.continuation = nil
+        switch state {
+        case .ready:
+            continuation?.resume()
+        case let .failed(error):
+            continuation?.resume(throwing: error)
+        case .pending:
+            break
         }
     }
 
-    private func cancel(_ id: UUID) {
-        continuations.removeValue(forKey: id)?.resume(
+    private func cancel() {
+        continuation?.resume(
             throwing: CancellationError()
         )
+        continuation = nil
     }
 }
 
