@@ -121,12 +121,8 @@ struct ConversationComposerInputs: Equatable, Sendable {
     var isSwitchingTask: Bool
     var isSubmitting: Bool
     var isTurnActive: Bool
-    var voiceBlocksTyping: Bool = false
 
     var availability: ConversationComposerAvailability {
-        if voiceBlocksTyping {
-            return .unavailable("End Live Voice to type.")
-        }
         guard isConnected else {
             return .unavailable("Desktop Pet is not connected.")
         }
@@ -148,8 +144,30 @@ struct ConversationComposerTextView: NSViewRepresentable {
     @Binding var height: CGFloat
     let focusRequest: Int
     let canFocus: Bool
+    let isEditable: Bool
+    let accessibilityLabel: String
     let onSubmit: () -> Void
     let onCancel: () -> Void
+
+    init(
+        text: Binding<String>,
+        height: Binding<CGFloat>,
+        focusRequest: Int,
+        canFocus: Bool,
+        isEditable: Bool = true,
+        accessibilityLabel: String = "Message Desktop Pet",
+        onSubmit: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        _text = text
+        _height = height
+        self.focusRequest = focusRequest
+        self.canFocus = canFocus
+        self.isEditable = isEditable
+        self.accessibilityLabel = accessibilityLabel
+        self.onSubmit = onSubmit
+        self.onCancel = onCancel
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -183,7 +201,9 @@ struct ConversationComposerTextView: NSViewRepresentable {
             width: 0,
             height: CGFloat.greatestFiniteMagnitude
         )
-        textView.setAccessibilityLabel("Message Desktop Pet")
+        textView.isEditable = isEditable
+        textView.isSelectable = isEditable
+        textView.setAccessibilityLabel(accessibilityLabel)
         scrollView.documentView = textView
         return scrollView
     }
@@ -193,6 +213,9 @@ struct ConversationComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         textView.onSubmit = onSubmit
         textView.onCancel = onCancel
+        textView.isEditable = isEditable
+        textView.isSelectable = isEditable
+        textView.setAccessibilityLabel(accessibilityLabel)
         if textView.string != text {
             textView.string = text
         }
@@ -226,10 +249,11 @@ struct ConversationComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            updateHeight(for: textView)
+            guard parent.isEditable else { return }
             if parent.text != textView.string {
                 parent.text = textView.string
             }
-            updateHeight(for: textView)
         }
 
         func updateHeight(for textView: NSTextView) {

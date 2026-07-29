@@ -101,7 +101,7 @@ struct ConversationSurfaceView: View {
         .onChange(of: model.messages) { _, _ in onContentSizeChange() }
         .onChange(of: model.liveStatus) { _, _ in onContentSizeChange() }
         .onChange(of: model.state) { _, _ in onContentSizeChange() }
-        .onChange(of: liveVoice.presentation) { _, _ in onContentSizeChange() }
+        .onChange(of: model.voiceComposer) { _, _ in onContentSizeChange() }
         .alert(
             "Before Live Voice Starts",
             isPresented: $showsVoiceDisclosure
@@ -140,17 +140,10 @@ struct ConversationSurfaceView: View {
             }
 
         case .interaction:
-            if liveVoice.presentation.blocksTyping {
-                liveVoiceSurface
-            } else {
-                if liveVoiceFailureMessage != nil {
-                    liveVoiceFailureSurface
-                }
-                if model.state == .composing {
-                    composer
-                } else if model.state == .waiting {
-                    waiting
-                }
+            if model.state == .composing {
+                composer
+            } else if model.state == .waiting {
+                waiting
             }
 
         case .tail:
@@ -204,113 +197,38 @@ struct ConversationSurfaceView: View {
     }
 
     private var composer: some View {
-        Group {
-            switch composerAvailability {
-            case let .enabled(action):
+        VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
+            if
+                let failureHint = model.voiceComposer.failureHint,
+                trimmedDraft.isEmpty
+            {
+                Text(failureHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if model.voiceComposer.isVoiceActive {
                 HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
                     ConversationComposerTextView(
-                        text: $session.composerText,
+                        text: voiceComposerText,
                         height: $composerHeight,
                         focusRequest: panelState.focusRequest,
-                        canFocus: panelState.canFocusComposer,
-                        onSubmit: { submit(action) },
+                        canFocus: false,
+                        isEditable: false,
+                        accessibilityLabel: "Live Voice transcript",
+                        onSubmit: {},
                         onCancel: onCollapse
                     )
                     .frame(maxWidth: .infinity)
                     .frame(height: composerHeight)
 
-                    Button {
-                        submit(action)
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(
-                                width: ConversationBubbleMetrics.iconSize,
-                                height: ConversationBubbleMetrics.iconSize
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(trimmedDraft.isEmpty)
-                    .accessibilityLabel("Send message")
-
-                    if showsComposerMicrophone {
-                        voiceControlButton(microphoneControl)
+                    ForEach(composerVoiceControls, id: \.label) { control in
+                        voiceControlButton(control)
                     }
                 }
-                .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
-                .padding(.vertical, ConversationBubbleMetrics.verticalInset)
-                .conversationBubble()
-
-            case let .unavailable(explanation):
-                HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                    Label(explanation, systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if showsComposerMicrophone {
-                        voiceControlButton(microphoneControl)
-                    }
-                }
-                .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
-                .padding(.vertical, ConversationBubbleMetrics.verticalInset)
-                .conversationBubble()
-            }
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var liveVoiceSurface: some View {
-        VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-                    if let caption = liveVoice.presentation.userCaption {
-                        captionRow(caption)
-                    }
-                    if let caption = liveVoice.presentation.assistantCaption {
-                        captionRow(caption)
-                    }
-                    if
-                        liveVoice.presentation.userCaption == nil
-                            && liveVoice.presentation.assistantCaption == nil
-                    {
-                        Text(liveVoiceStatus)
-                            .font(ConversationBubbleMetrics.swiftUIFont)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: ConversationLiveVoiceCaptionLayout.maximumViewportHeight)
-            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(voiceControls, id: \.label) { control in
-                    voiceControlButton(control)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
-        .padding(.vertical, ConversationBubbleMetrics.verticalInset)
-        .conversationBubble()
-        .accessibilityElement(children: .contain)
-    }
-
-    private var liveVoiceFailureSurface: some View {
-        VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            if let failureMessage = liveVoiceFailureMessage {
-                ScrollView(.vertical, showsIndicators: true) {
-                    Label(failureMessage, systemImage: "exclamationmark.triangle")
-                        .font(ConversationBubbleMetrics.swiftUIFont)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Live Voice error")
-                        .accessibilityValue(failureMessage)
-                }
-                .frame(maxHeight: ConversationLiveVoiceFailureLayout.maximumViewportHeight)
-            }
-            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(voiceControls, id: \.label) { control in
-                    voiceControlButton(control)
-                }
+            } else {
+                inactiveComposer
             }
         }
         .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
@@ -319,29 +237,60 @@ struct ConversationSurfaceView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func captionRow(_ caption: LiveVoiceCaption) -> some View {
-        let label = ConversationLiveVoicePresentationFormatting.captionLabel(
-            for: caption
-        )
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(
-                ConversationLiveVoicePresentationFormatting.visibleCaptionText(
-                    for: caption
+    @ViewBuilder
+    private var inactiveComposer: some View {
+        switch composerAvailability {
+        case let .enabled(action):
+            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                ConversationComposerTextView(
+                    text: $session.composerText,
+                    height: $composerHeight,
+                    focusRequest: panelState.focusRequest,
+                    canFocus: panelState.canFocusComposer,
+                    onSubmit: { submit(action) },
+                    onCancel: onCollapse
                 )
-            )
-                .font(ConversationBubbleMetrics.swiftUIFont)
-                .lineSpacing(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .frame(height: composerHeight)
+
+                Button {
+                    submit(action)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(
+                            width: ConversationBubbleMetrics.iconSize,
+                            height: ConversationBubbleMetrics.iconSize
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(trimmedDraft.isEmpty)
+                .accessibilityLabel("Send message")
+
+                ForEach(composerVoiceControls, id: \.label) { control in
+                    voiceControlButton(control)
+                }
+            }
+
+        case let .unavailable(explanation):
+            HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
+                Label(explanation, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ForEach(composerVoiceControls, id: \.label) { control in
+                    voiceControlButton(control)
+                }
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(label)
-        .accessibilityValue(
-            ConversationLiveVoicePresentationFormatting.captionAccessibilityValue(
-                for: caption
-            )
+    }
+
+    private var voiceComposerText: Binding<String> {
+        Binding(
+            get: { model.voiceComposer.displayText },
+            set: { _ in }
         )
     }
 
@@ -392,7 +341,6 @@ struct ConversationSurfaceView: View {
             || (model.liveStatus != nil && model.state != .waiting)
             || model.state == .composing
             || model.state == .waiting
-            || liveVoice.presentation.blocksTyping
     }
 
     private var composerAvailability: ConversationComposerAvailability {
@@ -401,42 +349,15 @@ struct ConversationSurfaceView: View {
             hasTask: session.threadInfo != nil,
             isSwitchingTask: session.isSwitchingThread,
             isSubmitting: session.isSubmittingInput,
-            isTurnActive: session.isTurnActive,
-            voiceBlocksTyping: liveVoice.presentation.blocksTyping
+            isTurnActive: session.isTurnActive
         ).availability
     }
 
-    private var microphoneControl: ConversationLiveVoiceControl {
-        ConversationLiveVoiceControlPolicy.microphone(
+    private var composerVoiceControls: [ConversationLiveVoiceControl] {
+        ConversationLiveVoiceControlPolicy.composerControls(
             presentation: liveVoice.presentation,
             eligibility: session.voiceStartEligibility
         )
-    }
-
-    private var voiceControls: [ConversationLiveVoiceControl] {
-        ConversationLiveVoiceControlPolicy.activeControls(
-            presentation: liveVoice.presentation,
-            eligibility: session.voiceStartEligibility
-        )
-    }
-
-    private var liveVoiceFailureMessage: String? {
-        ConversationLiveVoicePresentationFormatting.failureMessage(
-            in: liveVoice.presentation
-        )
-    }
-
-    private var showsComposerMicrophone: Bool {
-        !voiceControls.contains { $0.action == .retry }
-    }
-
-    private var liveVoiceStatus: String {
-        switch liveVoice.presentation.state {
-        case .requestingPermission: "Requesting microphone permission…"
-        case .connecting: "Connecting Live Voice…"
-        case .stopping: "Stopping Live Voice…"
-        case .listening, .speaking, .unavailable, .idle, .failed: "Live Voice"
-        }
     }
 
     private var trimmedDraft: String {

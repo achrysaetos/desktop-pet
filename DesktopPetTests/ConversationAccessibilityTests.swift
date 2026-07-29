@@ -77,59 +77,49 @@ final class ConversationAccessibilityTests: XCTestCase {
         )
     }
 
-    func testLiveVoiceAnnouncesOnlyNewFinalCaptionRevisions() {
-        var tracker = LiveVoiceCaptionAnnouncementTracker()
-        let delta = LiveVoicePresentation(
-            state: .listening(muted: false),
-            userCaption: LiveVoiceCaption(
-                role: .user, text: "What changed", isFinal: false,
-                wasTruncated: false, revision: 1
-            ),
-            assistantCaption: nil
-        )
-        XCTAssertTrue(tracker.newAnnouncements(in: delta).isEmpty)
-        XCTAssertTrue(tracker.newAnnouncements(in: delta).isEmpty)
+    func testFinalVoiceReplyUsesOrdinaryMessageAnnouncementExactlyOnce() throws {
+        var voice = ConversationVoiceProjection()
+        var tracker = ConversationAccessibilityAnnouncementTracker()
+        let now = Date(timeIntervalSinceReferenceDate: 13_000)
 
-        let userFinal = LiveVoicePresentation(
-            state: .listening(muted: false),
-            userCaption: LiveVoiceCaption(
-                role: .user, text: "What changed?", isFinal: true,
-                wasTruncated: false, revision: 2
-            ),
-            assistantCaption: nil
+        let streaming = try XCTUnwrap(
+            voice.consume(
+                LiveVoicePresentation(
+                    state: .speaking(muted: false),
+                    userCaption: nil,
+                    assistantCaption: LiveVoiceCaption(
+                        role: .assistant,
+                        text: "Streaming",
+                        isFinal: false,
+                        wasTruncated: false,
+                        revision: 1
+                    )
+                ),
+                now: now
+            )
         )
-        XCTAssertEqual(
-            tracker.newAnnouncements(in: userFinal),
-            [LiveVoiceCaptionAnnouncement(role: .user, text: "What changed?")]
-        )
-        XCTAssertTrue(tracker.newAnnouncements(in: userFinal).isEmpty)
+        XCTAssertTrue(tracker.newAnnouncements(in: [streaming]).isEmpty)
 
-        let assistantFinal = LiveVoicePresentation(
-            state: .speaking(muted: false),
-            userCaption: userFinal.userCaption,
-            assistantCaption: LiveVoiceCaption(
-                role: .assistant, text: "I updated the parser.", isFinal: true,
-                wasTruncated: false, revision: 1
+        let final = try XCTUnwrap(
+            voice.consume(
+                LiveVoicePresentation(
+                    state: .speaking(muted: false),
+                    userCaption: nil,
+                    assistantCaption: LiveVoiceCaption(
+                        role: .assistant,
+                        text: "Streaming complete.",
+                        isFinal: true,
+                        wasTruncated: false,
+                        revision: 2
+                    )
+                ),
+                now: now.addingTimeInterval(1)
             )
         )
         XCTAssertEqual(
-            tracker.newAnnouncements(in: assistantFinal),
-            [LiveVoiceCaptionAnnouncement(role: .assistant, text: "I updated the parser.")]
+            tracker.newAnnouncements(in: [final]),
+            ["Streaming complete."]
         )
-    }
-
-    func testLiveVoiceAnnouncementUsesRoleCorrectShortForms() {
-        XCTAssertEqual(
-            SystemConversationAccessibilityAnnouncementText.notification(
-                for: LiveVoiceCaptionAnnouncement(role: .user, text: "What changed?")
-            ),
-            "You said: What changed?"
-        )
-        XCTAssertEqual(
-            SystemConversationAccessibilityAnnouncementText.notification(
-                for: LiveVoiceCaptionAnnouncement(role: .assistant, text: "I updated the parser.")
-            ),
-            "Desktop Pet said: I updated the parser."
-        )
+        XCTAssertTrue(tracker.newAnnouncements(in: [final]).isEmpty)
     }
 }

@@ -1,8 +1,36 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import DesktopPet
 
 final class ConversationComposerTests: XCTestCase {
+    @MainActor
+    func testReadOnlyComposerDisplaysVoiceTextWithoutAcceptingEdits() throws {
+        let view = ConversationComposerTextView(
+            text: .constant("Recognized speech"),
+            height: .constant(ConversationBubbleMetrics.appKitLineHeight),
+            focusRequest: 0,
+            canFocus: false,
+            isEditable: false,
+            accessibilityLabel: "Live Voice transcript",
+            onSubmit: { XCTFail("Read-only voice text must not submit.") },
+            onCancel: {}
+        )
+        let host = NSHostingView(rootView: view)
+        host.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(
+            firstDescendant(of: NSTextView.self, in: host)
+        )
+
+        XCTAssertEqual(textView.string, "Recognized speech")
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertFalse(textView.isSelectable)
+        XCTAssertEqual(
+            textView.accessibilityLabel(),
+            "Live Voice transcript"
+        )
+    }
+
     func testReturnAndKeypadEnterSubmit() {
         for characters in ["\r", "\u{3}"] {
             XCTAssertEqual(
@@ -168,27 +196,16 @@ final class ConversationComposerTests: XCTestCase {
         )
     }
 
-    func testLiveVoiceAlwaysBlocksTypingWhilePresentationRequiresIt() {
-        for state in [
-            LiveVoiceState.requestingPermission,
-            .connecting,
-            .listening(muted: false),
-            .speaking(muted: true),
-            .stopping,
-        ] {
-            let inputs = ConversationComposerInputs(
-                isConnected: true,
-                hasTask: true,
-                isSwitchingTask: false,
-                isSubmitting: false,
-                isTurnActive: false,
-                voiceBlocksTyping: LiveVoicePresentation(
-                    state: state,
-                    userCaption: nil,
-                    assistantCaption: nil
-                ).blocksTyping
-            )
-            XCTAssertEqual(inputs.availability, .unavailable("End Live Voice to type."))
-        }
+}
+
+@MainActor
+private func firstDescendant<View: NSView>(
+    of type: View.Type,
+    in root: NSView
+) -> View? {
+    if let match = root as? View { return match }
+    for subview in root.subviews {
+        if let match = firstDescendant(of: type, in: subview) { return match }
     }
+    return nil
 }

@@ -98,8 +98,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private let panelState = ConversationPanelViewState()
     private var accessibilityAnnouncementTracker =
         ConversationAccessibilityAnnouncementTracker()
-    private var liveVoiceCaptionAnnouncementTracker =
-        LiveVoiceCaptionAnnouncementTracker()
 
     private var panel: ConversationPanel!
     private var hostingController: NSHostingController<ConversationSurfaceView>!
@@ -132,6 +130,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         model.consume(session.presentationState, responseText: { [weak session] in
             session?.responseText ?? ""
         })
+        model.consumeVoice(session.liveVoice.presentation)
         updatePanelPresentation()
     }
 
@@ -355,11 +354,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         session.liveVoice.$presentation
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
-                for caption in self.liveVoiceCaptionAnnouncementTracker
-                    .newAnnouncements(in: presentation)
-                {
-                    self.accessibilityAnnouncer.announceVoice(caption)
-                }
+                self.model.consumeVoice(presentation)
                 self.updatePanelPresentation()
                 self.refitAndPosition()
             }

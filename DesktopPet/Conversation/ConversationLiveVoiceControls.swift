@@ -16,40 +16,24 @@ struct ConversationLiveVoiceControl: Equatable, Sendable {
     let help: String
 }
 
-enum ConversationLiveVoiceCaptionLayout {
-    static let maximumViewportHeight: CGFloat = 160
-}
-
-enum ConversationLiveVoiceFailureLayout {
-    static let maximumViewportHeight: CGFloat = 96
-}
-
-enum ConversationLiveVoicePresentationFormatting {
-    static func captionLabel(for caption: LiveVoiceCaption) -> String {
-        caption.role == .user ? "You" : "Desktop Pet"
-    }
-
-    static func visibleCaptionText(for caption: LiveVoiceCaption) -> String {
-        caption.wasTruncated ? "\(caption.text) (truncated)" : caption.text
-    }
-
-    static func captionAccessibilityValue(
-        for caption: LiveVoiceCaption
-    ) -> String {
-        caption.wasTruncated ? "\(caption.text), truncated" : caption.text
-    }
-
-    static func failureMessage(
-        in presentation: LiveVoicePresentation
-    ) -> String? {
-        guard case let .failed(failure) = presentation.state else {
-            return nil
-        }
-        return failure.message
-    }
-}
-
 enum ConversationLiveVoiceControlPolicy {
+    static func composerControls(
+        presentation: LiveVoicePresentation,
+        eligibility: VoiceStartEligibility
+    ) -> [ConversationLiveVoiceControl] {
+        presentation.blocksTyping
+            ? activeControls(
+                presentation: presentation,
+                eligibility: eligibility
+            )
+            : [
+                microphone(
+                    presentation: presentation,
+                    eligibility: eligibility
+                ),
+            ]
+    }
+
     static func microphone(
         presentation: LiveVoicePresentation,
         eligibility: VoiceStartEligibility
@@ -59,21 +43,23 @@ enum ConversationLiveVoiceControlPolicy {
             return startControl(for: eligibility)
         case .idle:
             return startControl(for: eligibility)
-        case .requestingPermission, .connecting:
-            return endControl(enabled: true)
+        case .requestingPermission:
+            return pendingMicrophoneControl(
+                help: "Waiting for microphone permission."
+            )
+        case .connecting:
+            return pendingMicrophoneControl(
+                help: "Live Voice is connecting."
+            )
         case let .listening(muted), let .speaking(muted):
             return muted ? unmuteControl() : muteControl()
         case .stopping:
-            return ConversationLiveVoiceControl(
-                action: .end,
-                label: "Stopping",
-                systemImage: "stop.circle.fill",
-                isEnabled: false,
+            return pendingMicrophoneControl(
                 help: "Live Voice is stopping."
             )
         case let .failed(failure):
             guard failure.retryGate == .allowed else {
-                return startControl(
+                return retryControl(
                     enabled: false,
                     help: "Reconnect to Codex before starting Live Voice again."
                 )
@@ -87,15 +73,39 @@ enum ConversationLiveVoiceControlPolicy {
         eligibility: VoiceStartEligibility
     ) -> [ConversationLiveVoiceControl] {
         switch presentation.state {
-        case .requestingPermission, .connecting:
-            return [endControl(enabled: true)]
+        case .requestingPermission:
+            return [
+                pendingMicrophoneControl(
+                    help: "Waiting for microphone permission."
+                ),
+                stopControl(enabled: true),
+            ]
+        case .connecting:
+            return [
+                pendingMicrophoneControl(
+                    help: "Live Voice is connecting."
+                ),
+                stopControl(enabled: true),
+            ]
         case let .listening(muted), let .speaking(muted):
-            return [muted ? unmuteControl() : muteControl(), endControl(enabled: true)]
+            return [
+                muted ? unmuteControl() : muteControl(),
+                stopControl(enabled: true),
+            ]
         case .stopping:
-            return [endControl(enabled: false)]
-        case let .failed(failure):
-            guard failure.retryGate == .allowed else { return [] }
-            return [retryControl(for: eligibility)]
+            return [
+                pendingMicrophoneControl(
+                    help: "Live Voice is stopping."
+                ),
+                stopControl(enabled: false),
+            ]
+        case .failed:
+            return [
+                microphone(
+                    presentation: presentation,
+                    eligibility: eligibility
+                ),
+            ]
         case .unavailable, .idle:
             return []
         }
@@ -128,12 +138,19 @@ enum ConversationLiveVoiceControlPolicy {
             eligibility,
             eligibleHelp: "Retry the live voice connection."
         )
-        return ConversationLiveVoiceControl(
+        return retryControl(enabled: result.isEnabled, help: result.help)
+    }
+
+    private static func retryControl(
+        enabled: Bool,
+        help: String
+    ) -> ConversationLiveVoiceControl {
+        ConversationLiveVoiceControl(
             action: .retry,
             label: "Retry Voice",
             systemImage: "arrow.clockwise",
-            isEnabled: result.isEnabled,
-            help: result.help
+            isEnabled: enabled,
+            help: help
         )
     }
 
@@ -171,13 +188,25 @@ enum ConversationLiveVoiceControlPolicy {
         )
     }
 
-    private static func endControl(enabled: Bool) -> ConversationLiveVoiceControl {
+    private static func pendingMicrophoneControl(
+        help: String
+    ) -> ConversationLiveVoiceControl {
+        ConversationLiveVoiceControl(
+            action: .mute,
+            label: "Microphone",
+            systemImage: "mic.fill",
+            isEnabled: false,
+            help: help
+        )
+    }
+
+    private static func stopControl(enabled: Bool) -> ConversationLiveVoiceControl {
         ConversationLiveVoiceControl(
             action: .end,
-            label: "End Voice",
+            label: "Stop Voice",
             systemImage: "stop.circle.fill",
             isEnabled: enabled,
-            help: enabled ? "End the live voice conversation." : "Live Voice is stopping."
+            help: enabled ? "Stop the live voice conversation." : "Live Voice is stopping."
         )
     }
 }
