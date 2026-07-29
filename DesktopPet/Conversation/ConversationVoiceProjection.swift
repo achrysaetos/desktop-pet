@@ -62,13 +62,16 @@ struct ConversationVoiceProjection {
             observed: &observedAssistantRevision
         )
 
+        if userChanged, let caption = presentation.userCaption {
+            activeRole = .user
+            composer = .voice(text: caption.text, status: nil)
+        }
+
         if assistantChanged, let caption = presentation.assistantCaption {
             return consumeAssistant(caption, now: now)
         }
 
-        if userChanged, let caption = presentation.userCaption {
-            activeRole = .user
-            composer = .voice(text: caption.text, status: nil)
+        if userChanged {
             return nil
         }
 

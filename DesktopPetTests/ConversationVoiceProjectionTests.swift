@@ -152,6 +152,89 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         XCTAssertFalse(String(describing: projection.composer).contains(raw))
     }
 
+    func testCoalescedNewUserAndAssistantCaptionsStartReplyWithNewIdentity() throws {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 20_000)
+        let priorReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(.user, "First question", revision: 1),
+                    assistant: caption(
+                        .assistant,
+                        "First answer",
+                        isFinal: true,
+                        revision: 1
+                    )
+                ),
+                now: start
+            )
+        )
+
+        let nextReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(.user, "Second question", revision: 2),
+                    assistant: caption(.assistant, "Second answer", revision: 2)
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+
+        XCTAssertNotEqual(nextReply.id, priorReply.id)
+        XCTAssertEqual(nextReply.text, "Second answer")
+    }
+
+    func testEmptyCoalescedAssistantRevisionRetainsPriorReplyUntilNewContentArrives() throws {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 30_000)
+        let priorReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(.user, "First question", revision: 1),
+                    assistant: caption(
+                        .assistant,
+                        "First answer",
+                        isFinal: true,
+                        revision: 1
+                    )
+                ),
+                now: start
+            )
+        )
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .listening(muted: false),
+                    user: caption(.user, "Second question", revision: 2),
+                    assistant: caption(.assistant, "", revision: 2)
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+        XCTAssertEqual(
+            projection.composer,
+            .voice(text: "Second question", status: nil)
+        )
+
+        let nextReply = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    user: caption(.user, "Second question", revision: 2),
+                    assistant: caption(.assistant, "Second answer", revision: 3)
+                ),
+                now: start.addingTimeInterval(2)
+            )
+        )
+
+        XCTAssertNotEqual(nextReply.id, priorReply.id)
+        XCTAssertEqual(nextReply.text, "Second answer")
+    }
+
     func testCaptionTextIsProjectedWithoutRoleOrTruncationFormatting() throws {
         var projection = ConversationVoiceProjection()
         let boundedText = "Bounded caption…"
