@@ -1,0 +1,177 @@
+# Live Voice Architecture
+
+Status: approved for consolidation on 2026-07-28
+
+## Goal
+
+Provide live voice for the selected Codex thread through the Codex 0.145.0
+V3 realtime protocol while keeping the implementation small, auditable, and
+safe around microphone ownership and remote-session teardown.
+
+The first consolidation pass fixes release-blocking lifecycle and memory
+risks. Optional P2 work, including caption removal, character animation
+changes, distribution signing, and broader UX changes, remains deferred.
+
+## Considered approaches
+
+### 1. Patch the existing coordinator
+
+Add another ordering flag, another startup timer, and a queue limit to the
+current implementation.
+
+This is the smallest immediate diff, but it preserves the same task-owner and
+barrier structure that caused the ordering and watchdog gaps. It is rejected
+because each fix increases the future audit surface.
+
+### 2. Consolidate lifecycle ownership
+
+Keep the proven protocol and WebKit boundaries, but represent one call as one
+session-owned lifecycle. Give remote signaling an explicit ordered admission
+contract, apply one absolute startup deadline, and make event delivery
+bounded.
+
+This is the selected approach. It fixes the release blockers at the boundaries
+where they originate and permits mechanical deletion of overlapping state.
+
+### 3. Reduce immediately to a bare voice MVP
+
+In addition to approach 2, remove captions, speaking animation, retry UX,
+generated resource machinery, and most existing tests in the same pass.
+
+This would produce the smallest final feature but combines correctness work
+with several user-visible changes. It is deferred until the lifecycle
+consolidation is stable.
+
+## Architecture
+
+The selected thread and existing `CodexAppServer` remain authoritative.
+Starting voice creates one session context that owns:
+
+- its generation and thread identifier;
+- the disposable media WebView host;
+- the single structured startup/lifecycle task;
+- whether the matching remote start was admitted;
+- the retained terminal failure and reconnect requirement; and
+- one idempotent teardown task.
+
+The data flow remains:
+
+1. The conversation requests Start for the selected thread.
+2. The media host obtains microphone permission and creates a WebRTC offer.
+3. The app-server admits and writes `thread/realtime/start`.
+4. The coordinator validates the started notification and answer SDP.
+5. The media host applies the answer and plays the remote audio track.
+6. End first destroys local capture, then orders the matching remote stop
+   after start admission.
+
+No second app-server, thread model, transcript store, or native WebRTC
+dependency is introduced.
+
+## Required invariants
+
+### Remote ordering
+
+Every start attempt has an identity. A stop for that attempt cannot reach the
+wire before its start has either been admitted or proved unsent. Cancellation
+does not remove a write that has already been admitted.
+
+The app-server boundary exposes start admission separately from remote request
+completion, or equivalently buffers an early stop by attempt identity. The
+coordinator does not infer wire ordering from Swift task scheduling.
+
+### Startup deadline
+
+One absolute deadline begins when Start is accepted. It covers page readiness,
+JavaScript bootstrap, microphone acquisition, offer creation, remote start,
+answer application, and peer connection.
+
+Expiry always initiates authoritative local teardown. A later negotiation
+milestone may improve the displayed diagnostic but does not replace the
+absolute deadline.
+
+### Event delivery
+
+Mapped Codex events cannot accumulate without limit. Replaceable realtime
+transcript deltas may be coalesced or dropped under pressure. Terminal,
+approval, request-completion, and connection-control events are non-droppable.
+Delivery uses bounded storage with constant-time removal.
+
+### Teardown
+
+Teardown is idempotent and local-first:
+
+1. Stop tracks and destroy or release the media WebView.
+2. If remote start was admitted, enqueue the matching stop after it.
+3. Await the requested-close notification within a bounded interval.
+4. Require app-server reconnect if the close identity is ambiguous or teardown
+   cannot be proven.
+
+Codex 0.145.0's close notification has no per-session identifier, so the
+requested-close/reconnect fence remains necessary.
+
+## Media boundary
+
+The dedicated WebView remains nonpersistent and local-file-only. It retains:
+
+- a one-shot, main-frame, microphone-only permission gate;
+- CSP and navigation confinement;
+- exact frame, content-world, origin, and generation checks;
+- bounded SDP and control messages;
+- argument-bound SDP rather than JavaScript interpolation; and
+- a bounded forced-disposal fallback.
+
+The host uses typed public WebKit async APIs. Bridge messages use a small fixed
+schema with a control-message-sized bound. Cleanup is exposed as one
+idempotent stop-and-dispose operation rather than several public proof paths.
+
+## App-server boundary
+
+Voice adds only:
+
+- experimental initialization capability fields;
+- exact audited Codex 0.145.0 gating;
+- realtime start and stop operations with ordered admission;
+- typed realtime event mapping and bounded payloads; and
+- bounded event delivery.
+
+Generic reconnect, writer-generation, and shutdown behavior that is not needed
+for these contracts should return to the simpler pre-feature implementation
+or be isolated as a separate concern.
+
+## Testing
+
+Tests are behavior-first and deterministic:
+
+- A deliberately adversarial remote double holds start admission, accepts End,
+  then releases start; observed wire order must remain start then stop.
+- A controllable clock covers never-ready, never-bootstrapped, and
+  microphone-acquired-but-no-event startup hangs.
+- Event floods prove bounded memory behavior and preservation of non-droppable
+  events.
+- Existing protocol-shape, permission, local-first teardown, reconnect fence,
+  and one end-to-end signaling suite remain.
+
+Scheduler repetition, `Task.yield()` loops, source-text parsers, and tests of
+test fakes are not substitutes for these behavioral contracts.
+
+## Privacy and release scope
+
+The app does not add its own voice logging or persistence. Stock Codex may
+retain realtime diagnostics in its own storage, so the UI and documentation
+must not promise ephemeral local data.
+
+This pass remains scoped to the local-development distribution described by
+the README. Developer ID signing, Hardened Runtime, first-use retention
+acknowledgement, display-sleep policy, stderr redaction, and executable
+identity pinning are tracked as later release work.
+
+## Acceptance criteria
+
+- Stop can never be written before the matching admitted start.
+- Every accepted Start reaches connected, a terminal error, or bounded
+  teardown without relying on a browser bridge milestone to arm its deadline.
+- Event buffering has a fixed upper bound and preserves non-droppable events.
+- Local microphone capture is released before remote teardown is awaited.
+- Text-mode behavior and fallback remain unchanged.
+- Production and test code are materially smaller or simpler after the
+  consolidation; no new parallel lifecycle mechanism is added.
