@@ -364,11 +364,10 @@ private actor PanelTestService: CodexServing {
 
     func interrupt(threadId: String, turnId: String) async throws {}
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {
-        throw RealtimeRequestError.unavailable
-    }
-
-    func stopRealtime(threadID: String) async throws {
+    func openRealtime(
+        threadID _: String,
+        offerSDP _: String
+    ) async throws -> any LiveVoiceRemoteSession {
         throw RealtimeRequestError.unavailable
     }
 

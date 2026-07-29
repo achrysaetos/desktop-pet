@@ -361,7 +361,7 @@ struct ConversationSurfaceView: View {
         case .requestingPermission: "Requesting microphone permission…"
         case .connecting: "Connecting Live Voice…"
         case .stopping: "Stopping Live Voice…"
-        case .listening, .speaking, .unavailable, .idle, .failed: "Live Voice"
+        case .listening, .unavailable, .idle, .failed: "Live Voice"
         }
     }
 

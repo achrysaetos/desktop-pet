@@ -193,8 +193,6 @@ final class PetSession: ObservableObject {
         stopVoiceForLifecycle(.reconnect)
         await liveVoice.waitForLocalMediaStop()
         guard isCurrentConnectionTransition(transactionGeneration) else { return }
-        await Task.yield()
-        guard isCurrentConnectionTransition(transactionGeneration) else { return }
         selectionGeneration &+= 1
         let selectionSnapshot = selectionGeneration
         bufferedSelectionEvents = []
@@ -363,8 +361,6 @@ final class PetSession: ObservableObject {
         selectionGeneration &+= 1
         stopVoiceForLifecycle(.applicationTermination)
         await liveVoice.waitForLocalMediaStop()
-        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
-        await Task.yield()
         guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         bufferedSelectionEvents = []
         clearPendingRequests()

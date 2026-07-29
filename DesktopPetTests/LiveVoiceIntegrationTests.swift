@@ -227,6 +227,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         await fixture.eventually {
             fixture.session.liveVoice.state == .listening(muted: false)
         }
+        let listeningPresentation = fixture.session.liveVoice.presentation
 
         let overLimitCaption = String(
             repeating: "🔐é",
@@ -248,29 +249,9 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "text": .string(overLimitCaption),
             ]
         )
-        await fixture.eventually {
-            fixture.session.liveVoice.presentation.assistantCaption?
-                .wasTruncated == true
-        }
-        let userCaption = try XCTUnwrap(
-            fixture.session.liveVoice.presentation.userCaption
-        )
-        let assistantCaption = try XCTUnwrap(
-            fixture.session.liveVoice.presentation.assistantCaption
-        )
-        XCTAssertTrue(userCaption.wasTruncated)
-        XCTAssertTrue(assistantCaption.wasTruncated)
-        XCTAssertTrue(userCaption.text.hasSuffix("…"))
-        XCTAssertTrue(assistantCaption.text.hasSuffix("…"))
-        XCTAssertNotNil(userCaption.text.data(using: .utf8))
-        XCTAssertNotNil(assistantCaption.text.data(using: .utf8))
-        XCTAssertLessThanOrEqual(
-            userCaption.text.utf8.count,
-            RealtimeLimits.captionBytes
-        )
-        XCTAssertLessThanOrEqual(
-            assistantCaption.text.utf8.count,
-            RealtimeLimits.captionBytes
+        XCTAssertEqual(
+            fixture.session.liveVoice.presentation,
+            listeningPresentation
         )
 
         let approvalID = RPCID.string("native-approval")
@@ -372,8 +353,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         await fixture.eventually {
             fixture.session.liveVoice.state == .idle
         }
-        XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
-        XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
         XCTAssertTrue(fixture.session.startVoice())
         let retryHost = try XCTUnwrap(fixture.voice.hosts.last)
         fixture.session.endVoice()
@@ -810,31 +789,9 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "text": .string(assistantCaptionSource),
             ]
         )
-        await fixture.eventually {
-            fixture.session.liveVoice.presentation.userCaption?
-                .wasTruncated == true
-                && fixture.session.liveVoice.presentation.assistantCaption?
-                    .wasTruncated == true
-        }
-        let publishedUserCaption = try XCTUnwrap(
-            fixture.session.liveVoice.presentation.userCaption
-        )
-        let publishedAssistantCaption = try XCTUnwrap(
-            fixture.session.liveVoice.presentation.assistantCaption
-        )
-        let publishedUserPrefix = String(
-            publishedUserCaption.text.prefix(24)
-        )
-        let publishedAssistantPrefix = String(
-            publishedAssistantCaption.text.prefix(24)
-        )
-        XCTAssertLessThanOrEqual(
-            publishedUserCaption.text.utf8.count,
-            RealtimeLimits.captionBytes
-        )
-        XCTAssertLessThanOrEqual(
-            publishedAssistantCaption.text.utf8.count,
-            RealtimeLimits.captionBytes
+        XCTAssertEqual(
+            fixture.session.liveVoice.presentation,
+            LiveVoicePresentation(state: .listening(muted: false))
         )
 
         // This is a protocol-valid started event for a different task. It
@@ -935,8 +892,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             LiveVoiceIntegrationFixture.answerSDP,
             userCaptionSource,
             assistantCaptionSource,
-            publishedUserPrefix,
-            publishedAssistantPrefix,
             realtimeID,
             rawOAIEvent,
             outputAudio,
@@ -1016,8 +971,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             if case .failed = fixture.session.liveVoice.state { return true }
             return false
         }
-        XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
-        XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
         ownedProjections += try desktopPetOwnedProjections(fixture)
         assertSecretsAbsent(prohibited, from: ownedProjections)
         try await fixture.shutdown()

@@ -89,7 +89,7 @@ enum ConversationLiveVoiceControlPolicy {
             return startControl(enabled: isEligible(inputs), help: eligibilityHelp(for: inputs))
         case .requestingPermission, .connecting:
             return endControl(enabled: true)
-        case let .listening(muted), let .speaking(muted):
+        case let .listening(muted):
             return muted ? unmuteControl() : muteControl()
         case .stopping:
             return ConversationLiveVoiceControl(
@@ -116,7 +116,7 @@ enum ConversationLiveVoiceControlPolicy {
         switch inputs.presentation.state {
         case .requestingPermission, .connecting:
             return [endControl(enabled: true)]
-        case let .listening(muted), let .speaking(muted):
+        case let .listening(muted):
             return [muted ? unmuteControl() : muteControl(), endControl(enabled: true)]
         case .stopping:
             return [endControl(enabled: false)]

@@ -387,10 +387,11 @@ final class PetSessionTests: XCTestCase {
         await eventually {
             session.liveVoice.state == .listening(muted: false)
         }
+        let currentVoicePresentation = session.liveVoice.presentation
 
         await staleCaptionGate.open()
         await staleCaption.value
-        XCTAssertNil(session.liveVoice.presentation.assistantCaption)
+        XCTAssertEqual(session.liveVoice.presentation, currentVoicePresentation)
 
         await staleCloseGate.open()
         await staleClose.value
@@ -426,10 +427,7 @@ final class PetSessionTests: XCTestCase {
                 )
             )
         )
-        XCTAssertEqual(
-            session.liveVoice.presentation.assistantCaption?.text,
-            "current caption"
-        )
+        XCTAssertEqual(session.liveVoice.presentation, currentVoicePresentation)
 
         let afterShutdownGate = ResponseGate()
         let afterShutdown = Task {
@@ -580,7 +578,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertNil(session.lastError)
     }
 
-    func testRealtimeCaptionsAndVoiceFailureStayOutOfSessionAndPreferences() async {
+    func testRealtimeTranscriptsAndVoiceFailureStayOutOfSessionAndPreferences() async {
         let store = InMemoryPetPreferencesStore(
             preferences: PetPreferences(
                 selectedFolderPath: "/tmp",
@@ -622,6 +620,7 @@ final class PetSessionTests: XCTestCase {
         let preferences = store.load()
         let lastError = session.lastError
         let operationalError = session.operationalError
+        let voicePresentation = session.liveVoice.presentation
 
         session.receive(
             .realtime(
@@ -647,14 +646,7 @@ final class PetSessionTests: XCTestCase {
                 )
             )
         )
-        XCTAssertEqual(
-            session.liveVoice.presentation.userCaption?.text,
-            "private user caption"
-        )
-        XCTAssertEqual(
-            session.liveVoice.presentation.assistantCaption?.text,
-            "private assistant caption"
-        )
+        XCTAssertEqual(session.liveVoice.presentation, voicePresentation)
         session.receive(
             .realtime(
                 .error(
@@ -723,13 +715,13 @@ final class PetSessionTests: XCTestCase {
                 )
             )
         )
-        XCTAssertEqual(session.liveVoice.state, .speaking(muted: false))
+        XCTAssertEqual(session.liveVoice.state, .listening(muted: false))
         let speakingDidSend = await session.send()
         XCTAssertFalse(speakingDidSend)
 
         session.toggleVoiceMute()
         await eventually {
-            session.liveVoice.state == .speaking(muted: true)
+            session.liveVoice.state == .listening(muted: true)
         }
         let mutedDidSend = await session.send()
         XCTAssertFalse(mutedDidSend)
@@ -821,8 +813,8 @@ final class PetSessionTests: XCTestCase {
             log.entries.contains("remote.stop")
         }
         XCTAssertEqual(
-            Array(log.entries.prefix(2)),
-            ["local.stop", "remote.stop"]
+            Array(log.entries.prefix(4)),
+            ["local.stop", "host.dispose", "host.close", "remote.stop"]
         )
         XCTAssertFalse(log.entries.contains("service.startThread.2"))
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
@@ -1067,7 +1059,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertLessThan(reconnectRemoteIndex, reconnectDisconnectIndex)
     }
 
-    func testShutdownWaitsForTerminalHostDisposalBeforeReturning() async throws {
+    func testShutdownDisposesLocallyThenWaitsForTerminalTransportClose() async throws {
         let actionLog = SessionVoiceActionLog()
         let transportCloseGate = ResponseGate()
         let service = FakeCodexService(
@@ -1098,19 +1090,23 @@ final class PetSessionTests: XCTestCase {
             actionLog.entries.contains("host.close")
         }
 
-        XCTAssertFalse(actionLog.entries.contains("host.dispose"))
+        XCTAssertTrue(actionLog.entries.contains("host.dispose"))
         XCTAssertFalse(actionLog.entries.contains("session.shutdown.returned"))
 
         await transportCloseGate.open()
         await shutdown.value
 
+        let localStopIndex = try XCTUnwrap(
+            actionLog.entries.firstIndex(of: "local.stop")
+        )
         let closeIndex = try XCTUnwrap(actionLog.entries.firstIndex(of: "host.close"))
         let disposeIndex = try XCTUnwrap(actionLog.entries.firstIndex(of: "host.dispose"))
         let returnIndex = try XCTUnwrap(
             actionLog.entries.firstIndex(of: "session.shutdown.returned")
         )
-        XCTAssertLessThan(closeIndex, disposeIndex)
-        XCTAssertLessThan(disposeIndex, returnIndex)
+        XCTAssertLessThan(localStopIndex, disposeIndex)
+        XCTAssertLessThan(disposeIndex, closeIndex)
+        XCTAssertLessThan(closeIndex, returnIndex)
     }
 
     func testSleepAndLockLifecycleEndDoNotRestartVoiceOnTheirOwn() async {
@@ -3842,11 +3838,18 @@ private actor FakeCodexService: CodexServing {
         }
     }
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
         await actionLog?.record("remote.start")
         realtimeStartRequests.append(
             RealtimeStartRequest(threadID: threadID, offerSDP: offerSDP)
         )
+        return FakeRealtimeRemoteSession(service: self, threadID: threadID)
+    }
+
+    fileprivate func waitUntilRealtimeStarted() async throws {
         if let startRealtimeGate {
             await startRealtimeGate.wait()
         }
@@ -3855,7 +3858,7 @@ private actor FakeCodexService: CodexServing {
         }
     }
 
-    func stopRealtime(threadID: String) async throws {
+    fileprivate func stopRealtimeSession(threadID: String) async throws {
         await actionLog?.record("remote.stop")
         realtimeStopRequests.append(threadID)
         if let stopRealtimeGate {
@@ -3902,6 +3905,19 @@ private actor FakeCodexService: CodexServing {
             approvalPolicy: approvalPolicy,
             approvalsReviewer: "user"
         )
+    }
+}
+
+private struct FakeRealtimeRemoteSession: LiveVoiceRemoteSession {
+    let service: FakeCodexService
+    let threadID: String
+
+    func waitUntilStarted() async throws {
+        try await service.waitUntilRealtimeStarted()
+    }
+
+    func stop() async throws {
+        try await service.stopRealtimeSession(threadID: threadID)
     }
 }
 

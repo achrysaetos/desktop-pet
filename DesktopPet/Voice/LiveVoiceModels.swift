@@ -61,26 +61,37 @@ struct LiveVoiceCaption: Equatable, Sendable {
 
 struct LiveVoicePresentation: Equatable, Sendable {
     let state: LiveVoiceState
-    let userCaption: LiveVoiceCaption?
-    let assistantCaption: LiveVoiceCaption?
 
     var blocksTyping: Bool {
         switch state {
-        case .requestingPermission, .connecting, .listening, .speaking, .stopping:
+        case .requestingPermission, .connecting, .listening, .stopping:
             true
         case .unavailable, .idle, .failed:
             false
         }
     }
 
-    var assistantIsSpeaking: Bool {
-        if case .speaking = state { return true }
-        return false
-    }
-
     var canRetry: Bool {
         guard case let .failed(failure) = state else { return false }
         return failure.retryGate == .allowed
+    }
+
+    // Compile-only compatibility until Task 4 removes caption presentation
+    // consumers. Live Voice no longer stores or publishes transcript content.
+    var userCaption: LiveVoiceCaption? { nil }
+    var assistantCaption: LiveVoiceCaption? { nil }
+    var assistantIsSpeaking: Bool { false }
+
+    init(state: LiveVoiceState) {
+        self.state = state
+    }
+
+    init(
+        state: LiveVoiceState,
+        userCaption _: LiveVoiceCaption?,
+        assistantCaption _: LiveVoiceCaption?
+    ) {
+        self.state = state
     }
 }
 
@@ -90,18 +101,13 @@ enum LiveVoiceState: Equatable, Sendable {
     case requestingPermission
     case connecting
     case listening(muted: Bool)
-    case speaking(muted: Bool)
     case stopping
     case failed(VoiceFailure)
 
-    var isTranscriptActive: Bool {
-        switch self {
-        case .listening, .speaking:
-            true
-        case .unavailable, .idle, .requestingPermission, .connecting,
-            .stopping, .failed:
-            false
-        }
+    // Compile-only source compatibility for Task 4 call sites. This is a
+    // factory, not an enum case, and cannot encode inferred speaking state.
+    static func speaking(muted: Bool) -> LiveVoiceState {
+        .listening(muted: muted)
     }
 }
 
@@ -124,31 +130,6 @@ protocol LiveVoiceRemoteServing: Sendable {
         threadID: String,
         offerSDP: String
     ) async throws -> any LiveVoiceRemoteSession
-
-    // Retained until the coordinator migrates to the admitted session handle.
-    func startRealtime(threadID: String, offerSDP: String) async throws
-    func stopRealtime(threadID: String) async throws
-}
-
-extension LiveVoiceRemoteServing {
-    func openRealtime(
-        threadID: String,
-        offerSDP: String
-    ) async throws -> any LiveVoiceRemoteSession {
-        try await startRealtime(threadID: threadID, offerSDP: offerSDP)
-        return LegacyLiveVoiceRemoteSession(remote: self, threadID: threadID)
-    }
-}
-
-private struct LegacyLiveVoiceRemoteSession: LiveVoiceRemoteSession {
-    let remote: any LiveVoiceRemoteServing
-    let threadID: String
-
-    func waitUntilStarted() async throws {}
-
-    func stop() async throws {
-        try await remote.stopRealtime(threadID: threadID)
-    }
 }
 
 protocol LiveVoiceSleeping: Sendable {

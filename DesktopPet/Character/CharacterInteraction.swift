@@ -88,7 +88,7 @@ enum CharacterStatusMenuPolicy {
             [.openPanel, .quit]
         case .requestingPermission, .connecting, .stopping:
             [.openPanel, .endVoice, .quit]
-        case let .listening(muted), let .speaking(muted):
+        case let .listening(muted):
             [
                 .openPanel,
                 muted ? .unmuteVoice : .muteVoice,
