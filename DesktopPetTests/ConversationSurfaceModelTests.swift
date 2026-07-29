@@ -210,7 +210,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.isStopEnabled)
     }
 
-    func testLiveStatusTemporarilyOccupiesTheSingleMessageSlot() {
+    func testStatusRetainsLatestReplyUntilNewResponseContentReplacesIt() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_000)
         )
@@ -221,25 +221,42 @@ final class ConversationSurfaceModelTests: XCTestCase {
             responseText: { "Response A." }
         )
         model.consume(
-            presentation(health: .ready, turnID: nil, responseRevision: 1, turnStatus: .completed),
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
             responseText: { "" }
         )
+
         model.consume(
-            presentation(health: .needsApproval, turnID: nil, responseRevision: 1),
+            presentation(health: .working, turnID: "b", responseRevision: 2),
             responseText: { "" }
         )
-        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(model.messages.map(\.text), ["Response A."])
+        XCTAssertEqual(model.liveStatus?.text, "Thinking…")
+
+        model.consume(
+            presentation(health: .working, turnID: "b", responseRevision: 3),
+            responseText: { "Response B." }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Response B."])
+        XCTAssertNil(model.liveStatus)
+
+        model.consume(
+            presentation(
+                health: .needsApproval,
+                turnID: nil,
+                responseRevision: 3
+            ),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.messages.map(\.text), ["Response B."])
         XCTAssertEqual(
             model.liveStatus?.text,
             "Approval needed in the attention panel."
         )
-
-        model.consume(
-            presentation(health: .ready, turnID: nil, responseRevision: 1, turnStatus: .completed),
-            responseText: { "" }
-        )
-        XCTAssertEqual(model.messages.map(\.text), ["Response A."])
-        XCTAssertNil(model.liveStatus)
     }
 
     func testLongReplyUsesACompactBoundedSurfaceHeight() {

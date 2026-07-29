@@ -126,15 +126,9 @@ final class ConversationSurfaceModel: ObservableObject {
     }
 
     private func refresh() {
-        let visibleMessages = projection.visibleMessages(at: scheduler.now)
-        let refreshedStatus = projection.liveStatus
-        if refreshedStatus != nil {
-            messages = []
-            liveStatus = refreshedStatus
-        } else {
-            liveStatus = nil
-            messages = visibleMessages
-        }
+        messages = projection.visibleMessages(at: scheduler.now)
+        liveStatus = projection.liveStatus
+
         if state != .composing, state != .waiting {
             state = hasVisibleContent ? .passive : .hidden
         }
