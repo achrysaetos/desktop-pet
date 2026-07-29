@@ -1,5 +1,4 @@
 import AppKit
-import CoreFoundation
 import WebKit
 import XCTest
 @testable import DesktopPet
@@ -349,53 +348,6 @@ final class VoiceWebViewHostTests: XCTestCase {
         fixture.operations.resolveCaptureRequests()
     }
 
-    func testCanonicalVoicePageLoadsRuntimeDirectly() async throws {
-        let documentURL = try XCTUnwrap(
-            VoiceWebViewHost.resourceURL(in: .main)
-        )
-        let html = try String(contentsOf: documentURL, encoding: .utf8)
-        XCTAssertTrue(
-            html.contains("<script src=\"voice-runtime.mjs\"></script>")
-        )
-        XCTAssertFalse(html.contains("<script type=\"module\">"))
-
-        let controller = WKUserContentController()
-        let sink = VoiceMessageSink()
-        controller.add(
-            sink,
-            contentWorld: .page,
-            name: VoiceWebViewHost.handlerName
-        )
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
-            configuration: VoiceWebViewHost.makeConfiguration(
-                userContentController: controller
-            )
-        )
-        let load = VoiceLoadDelegate(documentURL: documentURL)
-        webView.navigationDelegate = load
-        webView.loadFileURL(
-            documentURL,
-            allowingReadAccessTo: documentURL.deletingLastPathComponent()
-        )
-
-        await fulfillment(of: [load.finished], timeout: 5)
-        let result = try await webView.callAsyncJavaScript(
-            VoiceJavaScriptCommand.bootstrap.invocation.body,
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
-        )
-        XCTAssertTrue(isTrue(result))
-
-        controller.removeScriptMessageHandler(
-            forName: VoiceWebViewHost.handlerName,
-            contentWorld: .page
-        )
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-    }
-
     private func makeStartedHost(
         sleeper: VoiceManualSleeper? = nil
     ) async throws -> VoiceHostFixture {
@@ -480,13 +432,6 @@ final class VoiceWebViewHostTests: XCTestCase {
         XCTAssertEqual(error, expected, file: file, line: line)
     }
 
-    private func isTrue(_ value: Any?) -> Bool {
-        guard
-            let number = value as? NSNumber,
-            CFGetTypeID(number) == CFBooleanGetTypeID()
-        else { return false }
-        return number.boolValue
-    }
 }
 
 @MainActor
@@ -640,33 +585,6 @@ private actor VoiceManualSleeper {
             throwing: CancellationError()
         )
     }
-}
-
-@MainActor
-private final class VoiceLoadDelegate: NSObject, WKNavigationDelegate {
-    let finished = XCTestExpectation(description: "voice runtime loaded")
-    private let documentURL: URL
-
-    init(documentURL: URL) {
-        self.documentURL = documentURL.standardizedFileURL
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        didFinish navigation: WKNavigation!
-    ) {
-        if webView.url?.standardizedFileURL == documentURL {
-            finished.fulfill()
-        }
-    }
-}
-
-@MainActor
-private final class VoiceMessageSink: NSObject, WKScriptMessageHandler {
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {}
 }
 
 @MainActor

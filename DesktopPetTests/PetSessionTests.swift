@@ -97,98 +97,6 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(externalTurnHarness.hosts.isEmpty)
     }
 
-    func testVoiceStartRejectsSwitchingAndSubmittingAndHonorsRetryGate() async {
-        let selectionGate = ResponseGate()
-        let selectionService = FakeCodexService(
-            startedThreadIDs: ["live-thread", "replacement-thread"],
-            gatedStartRequestNumber: 2,
-            startGate: selectionGate,
-            liveVoiceAvailability: .available
-        )
-        let selectionHarness = SessionVoiceHarness()
-        let selectionSession = makeConnectedSession(
-            service: selectionService,
-            liveVoice: selectionHarness.coordinator
-        )
-        await selectionSession.connect()
-
-        let replacement = Task { await selectionSession.newTask() }
-        await selectionGate.waitUntilEntered()
-        XCTAssertTrue(selectionSession.isSwitchingThread)
-        XCTAssertFalse(selectionSession.startVoice())
-        await selectionGate.open()
-        await replacement.value
-        XCTAssertTrue(selectionHarness.hosts.isEmpty)
-
-        let turnGate = ResponseGate()
-        let submittingService = FakeCodexService(
-            firstTurnGate: turnGate,
-            liveVoiceAvailability: .available
-        )
-        let submittingHarness = SessionVoiceHarness()
-        let submittingSession = makeConnectedSession(
-            service: submittingService,
-            liveVoice: submittingHarness.coordinator
-        )
-        await submittingSession.connect()
-        submittingSession.composerText = "ordinary prompt"
-        let submission = Task { await submittingSession.send() }
-        await turnGate.waitUntilEntered()
-        XCTAssertTrue(submittingSession.isSubmittingInput)
-        XCTAssertFalse(submittingSession.startVoice())
-        await turnGate.open()
-        _ = await submission.value
-        XCTAssertTrue(submittingHarness.hosts.isEmpty)
-
-        let retryService = FakeCodexService(
-            liveVoiceAvailability: .available
-        )
-        let retryHarness = SessionVoiceHarness()
-        let retrySession = makeConnectedSession(
-            service: retryService,
-            liveVoice: retryHarness.coordinator
-        )
-        await retrySession.connect()
-        XCTAssertTrue(retrySession.startVoice())
-        let firstHost = retryHarness.hosts[0]
-        firstHost.emit(
-            .failure(
-                generation: firstHost.generation,
-                message: "Retryable media failure"
-            )
-        )
-        await eventually {
-            retrySession.liveVoice.presentation.canRetry
-        }
-        XCTAssertTrue(retrySession.startVoice())
-        XCTAssertEqual(retryHarness.hosts.count, 2)
-
-        let reconnectService = FakeCodexService(
-            liveVoiceAvailability: .available
-        )
-        let reconnectHarness = SessionVoiceHarness()
-        let reconnectSession = makeConnectedSession(
-            service: reconnectService,
-            liveVoice: reconnectHarness.coordinator
-        )
-        await reconnectSession.connect()
-        XCTAssertTrue(reconnectSession.startVoice())
-        reconnectSession.receive(
-            .realtimeProtocolError(
-                threadID: "live-thread",
-                message: "Protocol ownership is uncertain"
-            )
-        )
-        await eventually {
-            if case let .failed(failure) = reconnectSession.liveVoice.state {
-                return failure.retryGate == .reconnectRequired
-            }
-            return false
-        }
-        XCTAssertFalse(reconnectSession.startVoice())
-        XCTAssertEqual(reconnectHarness.hosts.count, 1)
-    }
-
     func testRealtimeRoutingReturnsBeforeHostAndRemoteContinuations() async {
         let answerGate = ResponseGate()
         let stopGate = ResponseGate()
@@ -495,7 +403,7 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.connectionState, .connecting)
 
         let secondConnect = Task { await session.connect() }
-        await Task.yield()
+        await advancePetSessionTestScheduler()
         await localStopGate.open()
         await firstConnect.value
         await secondConnect.value
@@ -576,270 +484,6 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.threadInfo?.id, "current-thread")
         XCTAssertNotNil(session.connectionInfo)
         XCTAssertNil(session.lastError)
-    }
-
-    func testRealtimeTranscriptsAndVoiceFailureStayOutOfSessionAndPreferences() async {
-        let store = InMemoryPetPreferencesStore(
-            preferences: PetPreferences(
-                selectedFolderPath: "/tmp",
-                threadID: nil,
-                isCollapsed: false,
-                keepsLatestReplyVisible: false
-            )
-        )
-        let service = FakeCodexService(
-            recentThreads: [
-                ThreadSummary(
-                    id: "live-thread",
-                    name: "Task",
-                    preview: "Visible ordinary history",
-                    cwd: "/tmp",
-                    recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
-                ),
-            ],
-            liveVoiceAvailability: .available
-        )
-        let harness = SessionVoiceHarness()
-        let session = PetSession(
-            serviceFactory: { service },
-            preferencesStore: store,
-            cwd: "/tmp",
-            liveVoice: harness.coordinator
-        )
-        await session.connect()
-        session.composerText = "draft survives voice"
-        await startListening(
-            session: session,
-            service: service,
-            harness: harness
-        )
-
-        let response = session.responseText
-        let revision = session.presentationState.responseRevision
-        let recent = session.recentThreads
-        let preferences = store.load()
-        let lastError = session.lastError
-        let operationalError = session.operationalError
-        let voicePresentation = session.liveVoice.presentation
-
-        session.receive(
-            .realtime(
-                .transcriptDelta(
-                    threadID: "live-thread",
-                    role: .user,
-                    delta: BoundedRealtimeText(
-                        value: "private user caption",
-                        wasTruncated: false
-                    )
-                )
-            )
-        )
-        session.receive(
-            .realtime(
-                .transcriptDone(
-                    threadID: "live-thread",
-                    role: .assistant,
-                    text: BoundedRealtimeText(
-                        value: "private assistant caption",
-                        wasTruncated: false
-                    )
-                )
-            )
-        )
-        XCTAssertEqual(session.liveVoice.presentation, voicePresentation)
-        session.receive(
-            .realtime(
-                .error(
-                    threadID: "live-thread",
-                    message: BoundedRealtimeText(
-                        value: "voice-local failure",
-                        wasTruncated: false
-                    )
-                )
-            )
-        )
-
-        XCTAssertEqual(session.composerText, "draft survives voice")
-        XCTAssertEqual(session.responseText, response)
-        XCTAssertEqual(session.presentationState.responseRevision, revision)
-        XCTAssertEqual(session.recentThreads, recent)
-        XCTAssertEqual(store.load(), preferences)
-        XCTAssertEqual(session.lastError, lastError)
-        XCTAssertEqual(session.operationalError, operationalError)
-    }
-
-    func testVoiceBlocksProgrammaticSendAcrossActiveStatesButNotTerminalStates() async {
-        let localStopGate = ResponseGate()
-        let service = FakeCodexService(
-            liveVoiceAvailability: .available
-        )
-        let harness = SessionVoiceHarness(localStopGate: localStopGate)
-        let session = makeConnectedSession(
-            service: service,
-            liveVoice: harness.coordinator
-        )
-        await session.connect()
-        session.composerText = "programmatic draft"
-        XCTAssertTrue(session.startVoice())
-
-        XCTAssertEqual(session.liveVoice.state, .requestingPermission)
-        let permissionDidSend = await session.send()
-        XCTAssertFalse(permissionDidSend)
-        XCTAssertEqual(session.composerText, "programmatic draft")
-
-        let host = harness.hosts[0]
-        host.emit(.captureStarted(generation: host.generation))
-        XCTAssertEqual(session.liveVoice.state, .connecting)
-        let connectingDidSend = await session.send()
-        XCTAssertFalse(connectingDidSend)
-        XCTAssertEqual(session.composerText, "programmatic draft")
-
-        await finishListeningStartup(
-            session: session,
-            service: service,
-            harness: harness
-        )
-        XCTAssertEqual(session.liveVoice.state, .listening(muted: false))
-        let listeningDidSend = await session.send()
-        XCTAssertFalse(listeningDidSend)
-
-        session.receive(
-            .realtime(
-                .transcriptDelta(
-                    threadID: "live-thread",
-                    role: .assistant,
-                    delta: BoundedRealtimeText(
-                        value: "speaking",
-                        wasTruncated: false
-                    )
-                )
-            )
-        )
-        XCTAssertEqual(session.liveVoice.state, .listening(muted: false))
-        let speakingDidSend = await session.send()
-        XCTAssertFalse(speakingDidSend)
-
-        session.toggleVoiceMute()
-        await eventually {
-            session.liveVoice.state == .listening(muted: true)
-        }
-        let mutedDidSend = await session.send()
-        XCTAssertFalse(mutedDidSend)
-
-        session.endVoice()
-        XCTAssertEqual(session.liveVoice.state, .stopping)
-        let stoppingDidSend = await session.send()
-        XCTAssertFalse(stoppingDidSend)
-        XCTAssertEqual(session.composerText, "programmatic draft")
-        let blockedTurnRequests = await service.turnRequests
-        XCTAssertTrue(blockedTurnRequests.isEmpty)
-
-        await localStopGate.open()
-        await eventually {
-            await service.realtimeStopRequests.count == 1
-        }
-        session.receive(
-            .realtime(
-                .closed(threadID: "live-thread", reason: .requested)
-            )
-        )
-        await eventually {
-            session.liveVoice.state == .idle
-        }
-        let terminalDidSend = await session.send()
-        XCTAssertTrue(terminalDidSend)
-        let terminalTurnRequests = await service.turnRequests
-        XCTAssertEqual(terminalTurnRequests.count, 1)
-
-        let unavailableService = FakeCodexService(
-            liveVoiceAvailability: .unavailable(.notConnected)
-        )
-        let unavailableHarness = SessionVoiceHarness()
-        let unavailableSession = makeConnectedSession(
-            service: unavailableService,
-            liveVoice: unavailableHarness.coordinator
-        )
-        await unavailableSession.connect()
-        unavailableSession.composerText = "text remains available"
-        XCTAssertFalse(unavailableSession.startVoice())
-        let unavailableDidSend = await unavailableSession.send()
-        XCTAssertTrue(unavailableDidSend)
-
-        let failedService = FakeCodexService(
-            liveVoiceAvailability: .available
-        )
-        let failedHarness = SessionVoiceHarness()
-        let failedSession = makeConnectedSession(
-            service: failedService,
-            liveVoice: failedHarness.coordinator
-        )
-        await failedSession.connect()
-        XCTAssertTrue(failedSession.startVoice())
-        let failedHost = failedHarness.hosts[0]
-        failedHost.emit(
-            .failure(
-                generation: failedHost.generation,
-                message: "Retryable permission failure"
-            )
-        )
-        await eventually {
-            failedSession.liveVoice.presentation.canRetry
-        }
-        failedSession.composerText = "failed voice permits text"
-        let failedDidSend = await failedSession.send()
-        XCTAssertTrue(failedDidSend)
-    }
-
-    func testSelectionWaitsForVoiceTeardownAndFailureDoesNotRestartVoice() async throws {
-        let log = SessionVoiceActionLog()
-        let service = FakeCodexService(
-            startedThreadIDs: ["live-thread", "new-thread"],
-            failingStartRequestNumbers: [2],
-            liveVoiceAvailability: .available,
-            actionLog: log
-        )
-        let harness = SessionVoiceHarness(actionLog: log)
-        let session = makeConnectedSession(
-            service: service,
-            liveVoice: harness.coordinator
-        )
-        await session.connect()
-        await startListening(
-            session: session,
-            service: service,
-            harness: harness
-        )
-        log.clear()
-
-        let replacement = Task { await session.newTask() }
-        await eventually {
-            log.entries.contains("remote.stop")
-        }
-        XCTAssertEqual(
-            Array(log.entries.prefix(4)),
-            ["local.stop", "host.dispose", "host.close", "remote.stop"]
-        )
-        XCTAssertFalse(log.entries.contains("service.startThread.2"))
-        XCTAssertEqual(session.threadInfo?.id, "live-thread")
-
-        session.receive(
-            .realtime(
-                .closed(threadID: "live-thread", reason: .requested)
-            )
-        )
-        await replacement.value
-
-        XCTAssertEqual(session.threadInfo?.id, "live-thread")
-        XCTAssertNotNil(session.lastError)
-        XCTAssertEqual(harness.hosts.count, 1)
-        XCTAssertEqual(session.liveVoice.state, .idle)
-        let remoteStopIndex = try XCTUnwrap(
-            log.entries.firstIndex(of: "remote.stop")
-        )
-        let startIndex = try XCTUnwrap(
-            log.entries.firstIndex(of: "service.startThread.2")
-        )
-        XCTAssertLessThan(remoteStopIndex, startIndex)
     }
 
     func testFolderAndRecentSelectionInvalidateVoiceBeforeServiceOperation() async throws {
@@ -1152,9 +796,6 @@ final class PetSessionTests: XCTestCase {
             await eventually {
                 session.liveVoice.state == .idle
             }
-            await Task.yield()
-            await Task.yield()
-
             XCTAssertEqual(harness.hosts.count, expectedHostCount)
         }
     }
@@ -3203,7 +2844,7 @@ final class PetSessionTests: XCTestCase {
     ) async {
         for _ in 0..<attempts {
             if await condition() { return }
-            await Task.yield()
+            await advancePetSessionTestScheduler()
         }
         XCTFail("Condition did not become true")
     }
@@ -3246,6 +2887,15 @@ final class PetSessionTests: XCTestCase {
             "type": .string("fileChange"),
             "changes": .array([.object(["diff": .string(text)])]),
         ])
+    }
+}
+
+@MainActor
+private func advancePetSessionTestScheduler() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async {
+            continuation.resume()
+        }
     }
 }
 

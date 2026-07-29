@@ -1079,7 +1079,11 @@ private func eventuallyConversationPanel(
 ) async {
     for _ in 0..<attempts {
         if condition() { return }
-        await Task.yield()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
     }
     XCTFail("Conversation panel condition did not become true")
 }
