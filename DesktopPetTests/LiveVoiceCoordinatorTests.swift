@@ -1595,6 +1595,9 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             .closed(threadID: "thread-1", reason: .requested),
             selectedThreadID: "thread-1"
         )
+        await Task.yield()
+        XCTAssertEqual(harness.coordinator.state, .stopping)
+
         harness.remote.session.resolveStopAdmission(.success(()))
 
         await eventually {
@@ -1762,8 +1765,12 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             selectedThreadID: "thread-1"
         )
         await Task.yield()
-        XCTAssertEqual(host.closeTransportEffectiveCount, 1)
+        XCTAssertEqual(host.closeTransportEffectiveCount, 0)
         XCTAssertEqual(host.disposeEffectiveCount, 0)
+        harness.remote.resolveStop(.success(()))
+        await eventually {
+            host.closeTransportEffectiveCount == 1
+        }
 
         XCTAssertEqual(harness.coordinator.state, .stopping)
         XCTAssertEqual(host.disposeEffectiveCount, 0)
@@ -2790,6 +2797,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             host.resolveLocalStop(.success(()))
             if action != .connectionReset {
                 await eventually { harness.remote.stopRequests.count == 1 }
+                harness.remote.resolveStop(.success(()))
                 harness.coordinator.consume(
                     .closed(threadID: "thread-1", reason: .requested),
                     selectedThreadID: "thread-1"

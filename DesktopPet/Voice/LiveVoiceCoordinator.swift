@@ -1476,6 +1476,9 @@ final class LiveVoiceCoordinator: ObservableObject {
                 retryGate: .allowed
             )
         }
+        if remoteTeardown?.terminalCloseSeen == true {
+            settleRemoteBarrier(generation: stoppedGeneration)
+        }
     }
 
     private func recordRemoteErrorAndTeardown(
@@ -1514,7 +1517,9 @@ final class LiveVoiceCoordinator: ObservableObject {
                 teardown.terminalFailure = nil
             }
             remoteTeardown = teardown
-            settleRemoteBarrier(generation: teardown.generation)
+            if remoteStopTask == nil {
+                settleRemoteBarrier(generation: teardown.generation)
+            }
             return
         }
 
