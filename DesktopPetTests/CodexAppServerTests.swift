@@ -201,8 +201,8 @@ final class CodexAppServerTests: XCTestCase {
             outgoing: &outgoing
         )
 
-        let start = Task {
-            try await server.startRealtime(
+        let open = Task {
+            try await server.openRealtime(
                 threadID: "thread-voice",
                 offerSDP: "v=0\r\no=desktop-pet"
             )
@@ -230,10 +230,11 @@ final class CodexAppServerTests: XCTestCase {
         await transport.receive(
             try RPCWireEncoder.response(id: startID, result: .object([:]))
         )
-        try await start.value
+        let session = try await open.value
+        try await session.waitUntilStarted()
 
         let stop = Task {
-            try await server.stopRealtime(threadID: "thread-voice")
+            try await session.admitStop()
         }
         let stopValue = await outgoing.next()
         let stopData = try XCTUnwrap(stopValue)
@@ -268,8 +269,8 @@ final class CodexAppServerTests: XCTestCase {
             JSONValue.array([]),
             .object(["accepted": .bool(true)]),
         ] {
-            let start = Task {
-                try await server.startRealtime(
+            let open = Task {
+                try await server.openRealtime(
                     threadID: "thread-invalid",
                     offerSDP: "offer"
                 )
@@ -283,8 +284,9 @@ final class CodexAppServerTests: XCTestCase {
             await transport.receive(
                 try RPCWireEncoder.response(id: id, result: invalidResult)
             )
+            let session = try await open.value
             do {
-                try await start.value
+                try await session.waitUntilStarted()
                 XCTFail("Expected invalid realtime start response")
             } catch let error as RealtimeRequestError {
                 XCTAssertEqual(error, .invalidStartResponse)
@@ -838,7 +840,7 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
-    func testRealtimeStartThenStopAreWrittenInFIFOOrderWhileStartResponseIsPending() async throws {
+    func testRealtimeHandleAdmitsStopBehindStartBeforeStartResponse() async throws {
         let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(transport: transport)
@@ -848,35 +850,83 @@ final class CodexAppServerTests: XCTestCase {
             outgoing: &outgoing
         )
 
-        let start = Task {
-            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
+        let open = Task {
+            try await server.openRealtime(
+                threadID: "thread",
+                offerSDP: "offer"
+            )
         }
         let startValue = await outgoing.next()
         let startData = try XCTUnwrap(startValue)
+        let session = try await open.value
+
         let stop = Task {
-            try await server.stopRealtime(threadID: "thread")
+            try await session.admitStop()
         }
         let stopValue = await outgoing.next()
         let stopData = try XCTUnwrap(stopValue)
-        guard
-            case let .request(startID, startMethod, _) = try RPCMessageCodec.decode(startData),
-            case let .request(stopID, stopMethod, _) = try RPCMessageCodec.decode(stopData)
-        else {
-            return XCTFail("Expected realtime start and stop requests")
-        }
-        XCTAssertEqual([startMethod, stopMethod], [
-            "thread/realtime/start",
-            "thread/realtime/stop",
-        ])
 
-        await transport.receive(
-            try RPCWireEncoder.response(id: stopID, result: .object([:]))
+        guard
+            case let .request(startID, startMethod, _) =
+                try RPCMessageCodec.decode(startData),
+            case let .request(stopID, stopMethod, _) =
+                try RPCMessageCodec.decode(stopData)
+        else {
+            return XCTFail("Expected realtime Start and Stop requests")
+        }
+        XCTAssertEqual(
+            [startMethod, stopMethod],
+            ["thread/realtime/start", "thread/realtime/stop"]
         )
+
+        try await stop.value
         await transport.receive(
             try RPCWireEncoder.response(id: startID, result: .object([:]))
         )
-        try await stop.value
-        try await start.value
+        try await session.waitUntilStarted()
+        await transport.receive(
+            try RPCWireEncoder.response(id: stopID, result: .object([:]))
+        )
+        await server.disconnect()
+    }
+
+    func testRealtimeHandleCannotStopAReplacementConnection() async throws {
+        let transport = TestRPCTransport(startInfo: Self.realtimeStartInfo)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+
+        let open = Task {
+            try await server.openRealtime(
+                threadID: "old-thread",
+                offerSDP: "offer"
+            )
+        }
+        let startValue = await outgoing.next()
+        _ = try XCTUnwrap(startValue)
+        let staleSession = try await open.value
+
+        await server.disconnect()
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+
+        let staleStop = Task {
+            try await staleSession.admitStop()
+        }
+        await assertTransportClosed(staleStop)
+
+        let attemptedMethods = await transport.attemptedMessages
+            .map(\.methodName)
+        XCTAssertFalse(
+            attemptedMethods.contains("thread/realtime/stop")
+        )
         await server.disconnect()
     }
 

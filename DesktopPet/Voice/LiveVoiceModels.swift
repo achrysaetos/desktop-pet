@@ -120,6 +120,11 @@ protocol LiveVoiceRemoteServing: Sendable {
     func stopRealtime(threadID: String) async throws
 }
 
+protocol LiveVoiceRemoteSession: Sendable {
+    func waitUntilStarted() async throws
+    func admitStop() async throws
+}
+
 protocol LiveVoiceSleeping: Sendable {
     func sleep(for duration: Duration) async throws
 }

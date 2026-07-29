@@ -29,6 +29,12 @@ enum CodexBridgeError: Error, Equatable, LocalizedError, Sendable {
 actor CodexAppServer {
     @TaskLocal private static var applicationDeliveryOrigin: ApplicationDeliveryOrigin?
 
+    fileprivate struct AdmittedRequest: Sendable {
+        let id: RPCID
+        let connectionEpoch: UInt64
+        let result: AsyncOneShot<JSONValue>
+    }
+
     private let transport: any RPCTransport
     private let requestTimeout: Duration
     private let applicationServerID = UUID()
@@ -280,6 +286,29 @@ actor CodexAppServer {
         }
     }
 
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        let connectionEpoch = try requireConnection()
+        guard realtimeAvailable else {
+            throw RealtimeRequestError.unavailable
+        }
+        let request = try await admitRealtimeRequest(
+            method: "thread/realtime/start",
+            params: try CodexRequestFactory.startRealtimeParams(
+                threadID: threadID,
+                offerSDP: offerSDP
+            ),
+            connectionEpoch: connectionEpoch
+        )
+        return RealtimeRemoteSession(
+            server: self,
+            threadID: threadID,
+            startRequest: request
+        )
+    }
+
     func stopRealtime(threadID: String) async throws {
         let connectionEpoch = try requireConnection()
         _ = try await request(
@@ -326,23 +355,10 @@ actor CodexAppServer {
         nextRequestID += 1
         let result = AsyncOneShot<JSONValue>()
         let data = try RPCWireEncoder.request(id: id, method: method, params: params)
-        let timeout = requestTimeout
-        let timeoutTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await self?.timeOutRequest(
-                id: id,
-                method: method,
-                connectionEpoch: connectionEpoch
-            )
-        }
-        pending[id] = PendingRequest(
+        installPendingRequest(
+            id: id,
+            method: method,
             result: result,
-            timeoutTask: timeoutTask,
             timeoutPolicy: timeoutPolicy,
             connectionEpoch: connectionEpoch
         )
@@ -368,6 +384,103 @@ actor CodexAppServer {
         }
         try requireRequestAdmission(connectionEpoch: connectionEpoch)
         return value
+    }
+
+    private func installPendingRequest(
+        id: RPCID,
+        method: String,
+        result: AsyncOneShot<JSONValue>,
+        timeoutPolicy: RequestTimeoutPolicy,
+        connectionEpoch: UInt64
+    ) {
+        let timeout = requestTimeout
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.timeOutRequest(
+                id: id,
+                method: method,
+                connectionEpoch: connectionEpoch
+            )
+        }
+        pending[id] = PendingRequest(
+            result: result,
+            timeoutTask: timeoutTask,
+            timeoutPolicy: timeoutPolicy,
+            connectionEpoch: connectionEpoch
+        )
+    }
+
+    private func admitRealtimeRequest(
+        method: String,
+        params: JSONValue,
+        connectionEpoch: UInt64
+    ) async throws -> AdmittedRequest {
+        try requireRequestAdmission(connectionEpoch: connectionEpoch)
+
+        let id = RPCID.integer(nextRequestID)
+        nextRequestID += 1
+        let result = AsyncOneShot<JSONValue>()
+        let writeCompletion = AsyncOneShot<Void>()
+        let data = try RPCWireEncoder.request(
+            id: id,
+            method: method,
+            params: params
+        )
+
+        installPendingRequest(
+            id: id,
+            method: method,
+            result: result,
+            timeoutPolicy: .requestOnly,
+            connectionEpoch: connectionEpoch
+        )
+        enqueueWrite(
+            QueuedWrite(
+                writerGeneration: writerGeneration,
+                requestID: id,
+                data: data,
+                completion: writeCompletion
+            )
+        )
+
+        try await writeCompletion.wait()
+        try requireRequestAdmission(connectionEpoch: connectionEpoch)
+        return AdmittedRequest(
+            id: id,
+            connectionEpoch: connectionEpoch,
+            result: result
+        )
+    }
+
+    fileprivate func waitUntilRealtimeStarted(
+        _ request: AdmittedRequest
+    ) async throws {
+        let result = try await request.result.wait()
+        try requireRequestAdmission(connectionEpoch: request.connectionEpoch)
+        guard result == .object([:]) else {
+            throw RealtimeRequestError.invalidStartResponse
+        }
+    }
+
+    fileprivate func admitRealtimeStop(
+        threadID: String,
+        connectionEpoch: UInt64
+    ) async throws {
+        guard connectionPhase.epoch == connectionEpoch else {
+            throw CodexBridgeError.transportClosed(
+                "Realtime session connection was replaced."
+            )
+        }
+        _ = try await admitRealtimeRequest(
+            method: "thread/realtime/stop",
+            params: CodexRequestFactory.stopRealtimeParams(threadID: threadID),
+            connectionEpoch: connectionEpoch
+        )
     }
 
     private func sendQueued(
@@ -973,6 +1086,36 @@ actor CodexAppServer {
         }
         guard initializedVersion != expected || !launchAndInitializeAgree else { return nil }
         return "Verified with Codex \(expected); detected \(initializedVersion)."
+    }
+}
+
+private actor RealtimeRemoteSession: LiveVoiceRemoteSession {
+    private let server: CodexAppServer
+    private let threadID: String
+    private let startRequest: CodexAppServer.AdmittedRequest
+    private var stopAttempted = false
+
+    init(
+        server: CodexAppServer,
+        threadID: String,
+        startRequest: CodexAppServer.AdmittedRequest
+    ) {
+        self.server = server
+        self.threadID = threadID
+        self.startRequest = startRequest
+    }
+
+    func waitUntilStarted() async throws {
+        try await server.waitUntilRealtimeStarted(startRequest)
+    }
+
+    func admitStop() async throws {
+        guard !stopAttempted else { return }
+        stopAttempted = true
+        try await server.admitRealtimeStop(
+            threadID: threadID,
+            connectionEpoch: startRequest.connectionEpoch
+        )
     }
 }
 
