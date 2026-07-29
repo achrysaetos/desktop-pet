@@ -28,8 +28,8 @@ because each fix increases the future audit surface.
 
 Keep the proven protocol and WebKit boundaries, but represent one call as one
 session-owned lifecycle. Give remote signaling an explicit ordered admission
-contract, apply one absolute startup deadline, and make event delivery
-bounded. Retain only the user-visible behavior needed for a reliable voice
+contract, apply one absolute startup deadline, and deliver mapped events with
+direct backpressure. Retain only the user-visible behavior needed for a reliable voice
 call.
 
 This is the selected approach. It fixes the release blockers at the boundaries
@@ -98,10 +98,10 @@ absolute deadline.
 
 ### Event delivery
 
-Mapped Codex events cannot accumulate without limit. Replaceable realtime
-transcript deltas may be coalesced or dropped under pressure. Terminal,
-approval, request-completion, and connection-control events are non-droppable.
-Delivery uses bounded storage with constant-time removal.
+The app-server reader awaits each mapped-event handler before reading the next
+event, so there is no application-level event queue. The bounded operating-system
+pipe and capped JSON framing provide producer backpressure; transcript
+notifications are ignored.
 
 ### Teardown
 
@@ -142,7 +142,7 @@ Voice adds only:
 - exact audited Codex 0.145.0 gating;
 - realtime start and stop operations with ordered admission;
 - typed realtime event mapping and bounded payloads; and
-- bounded event delivery.
+- direct awaited mapped-event delivery.
 
 Generic reconnect, writer-generation, and shutdown behavior that is not needed
 for these contracts should return to the simpler pre-feature implementation
@@ -156,8 +156,8 @@ Tests are behavior-first and deterministic:
   then releases start; observed wire order must remain start then stop.
 - A controllable clock covers never-ready, never-bootstrapped, and
   microphone-acquired-but-no-event startup hangs.
-- Event floods prove bounded memory behavior and preservation of non-droppable
-  events.
+- A blocked mapped-event handler proves the reader applies direct producer
+  backpressure without an application queue.
 - Existing protocol-shape, permission, local-first teardown, reconnect fence,
   and one end-to-end signaling suite remain.
 
@@ -184,7 +184,8 @@ identity pinning are tracked as later release work.
 - Stop can never be written before the matching admitted start.
 - Every accepted Start reaches connected, a terminal error, or bounded
   teardown without relying on a browser bridge milestone to arm its deadline.
-- Event buffering has a fixed upper bound and preserves non-droppable events.
+- Mapped-event delivery has no application queue and applies producer
+  backpressure directly.
 - Local microphone capture is released before remote teardown is awaited.
 - Text-mode behavior and fallback remain unchanged.
 - Start, Mute or Unmute, End, remote audio, accessibility, failure state, and

@@ -202,10 +202,11 @@ final class CodexAppServerTests: XCTestCase {
         )
 
         let start = Task {
-            try await server.startRealtime(
-                threadID: "thread-voice",
-                offerSDP: "v=0\r\no=desktop-pet"
+            let session = try await server.openRealtime(
+                threadID: "thread-voice", offerSDP: "v=0\r\no=desktop-pet"
             )
+            try await session.waitUntilStarted()
+            return session
         }
         let startValue = await outgoing.next()
         let startData = try XCTUnwrap(startValue)
@@ -230,11 +231,9 @@ final class CodexAppServerTests: XCTestCase {
         await transport.receive(
             try RPCWireEncoder.response(id: startID, result: .object([:]))
         )
-        try await start.value
+        let realtimeSession = try await start.value
 
-        let stop = Task {
-            try await server.stopRealtime(threadID: "thread-voice")
-        }
+        let stop = Task { try await realtimeSession.admitStop() }
         let stopValue = await outgoing.next()
         let stopData = try XCTUnwrap(stopValue)
         guard case let .request(stopID, stopMethod, stopParams) =
@@ -244,9 +243,6 @@ final class CodexAppServerTests: XCTestCase {
         }
         XCTAssertEqual(stopMethod, "thread/realtime/stop")
         XCTAssertEqual(stopParams, .object(["threadId": .string("thread-voice")]))
-        await transport.receive(
-            try RPCWireEncoder.response(id: stopID, result: .object([:]))
-        )
         try await stop.value
         await server.disconnect()
     }
@@ -269,10 +265,10 @@ final class CodexAppServerTests: XCTestCase {
             .object(["accepted": .bool(true)]),
         ] {
             let start = Task {
-                try await server.startRealtime(
-                    threadID: "thread-invalid",
-                    offerSDP: "offer"
+                let session = try await server.openRealtime(
+                    threadID: "thread-invalid", offerSDP: "offer"
                 )
+                try await session.waitUntilStarted()
             }
             let value = await outgoing.next()
             let data = try XCTUnwrap(value)
@@ -552,7 +548,7 @@ final class CodexAppServerTests: XCTestCase {
         )
 
         do {
-            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
+            _ = try await server.openRealtime(threadID: "thread", offerSDP: "offer")
             XCTFail("Expected text-only realtime unavailability")
         } catch let error as RealtimeRequestError {
             XCTAssertEqual(error, .unavailable)
@@ -633,7 +629,7 @@ final class CodexAppServerTests: XCTestCase {
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
         do {
-            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
+            _ = try await server.openRealtime(threadID: "thread", offerSDP: "offer")
             XCTFail("Expected unavailable realtime start")
         } catch let error as RealtimeRequestError {
             XCTAssertEqual(error, .unavailable)
@@ -694,14 +690,11 @@ final class CodexAppServerTests: XCTestCase {
             outgoing: &outgoing
         )
 
-        let start = Task {
-            try await server.startRealtime(threadID: "thread", offerSDP: "offer")
-        }
+        let start = Task { try await server.openRealtime(threadID: "thread", offerSDP: "offer") }
         let startValue = await outgoing.next()
         let startData = try XCTUnwrap(startValue)
-        let stop = Task {
-            try await server.stopRealtime(threadID: "thread")
-        }
+        let realtimeSession = try await start.value
+        let stop = Task { try await realtimeSession.admitStop() }
         let stopValue = await outgoing.next()
         let stopData = try XCTUnwrap(stopValue)
         guard
@@ -715,14 +708,8 @@ final class CodexAppServerTests: XCTestCase {
             "thread/realtime/stop",
         ])
 
-        await transport.receive(
-            try RPCWireEncoder.response(id: stopID, result: .object([:]))
-        )
-        await transport.receive(
-            try RPCWireEncoder.response(id: startID, result: .object([:]))
-        )
+        await transport.receive(try RPCWireEncoder.response(id: startID, result: .object([:])))
         try await stop.value
-        try await start.value
         await server.disconnect()
     }
 
@@ -750,7 +737,7 @@ final class CodexAppServerTests: XCTestCase {
         _ = await sendController.waitForSuspendedData()
         let stopping = Task {
             let session = try await opening.value
-            try await session.stop()
+            try await session.admitStop()
         }
 
         await sendController.resumeSuspendedSends()
@@ -826,7 +813,7 @@ final class CodexAppServerTests: XCTestCase {
         let attemptedBeforeStaleStop = await transport.attemptedMessages
 
         do {
-            try await oldSession.stop()
+            try await oldSession.admitStop()
             XCTFail("Expected the stale session stop to be rejected")
         } catch let error as CodexBridgeError {
             XCTAssertEqual(error, .notConnected)
@@ -1914,14 +1901,11 @@ final class CodexAppServerTests: XCTestCase {
 
 private enum RealtimeOperation: CaseIterable {
     case start
-    case stop
 
     var method: String {
         switch self {
         case .start:
             "thread/realtime/start"
-        case .stop:
-            "thread/realtime/stop"
         }
     }
 
@@ -1929,12 +1913,10 @@ private enum RealtimeOperation: CaseIterable {
         Task {
             switch self {
             case .start:
-                try await server.startRealtime(
-                    threadID: "thread-realtime",
-                    offerSDP: "offer"
+                let session = try await server.openRealtime(
+                    threadID: "thread-realtime", offerSDP: "offer"
                 )
-            case .stop:
-                try await server.stopRealtime(threadID: "thread-realtime")
+                try await session.waitUntilStarted()
             }
         }
     }

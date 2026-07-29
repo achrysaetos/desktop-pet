@@ -347,14 +347,7 @@ enum CodexEventMapper {
                 case "requested": reason = .requested
                 case "transport_closed": reason = .transportClosed
                 case "error": reason = .error
-                default:
-                    reason = .other(rawReason.map {
-                        RealtimeLimits.sanitizedDisplayText(
-                            $0,
-                            byteLimit: RealtimeLimits.closeReasonBytes,
-                            truncationMarker: "…"
-                        ).value
-                    })
+                default: reason = .other
                 }
                 return .event(.realtime(.closed(threadID: threadID, reason: reason)))
 

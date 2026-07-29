@@ -261,7 +261,7 @@ private struct CharacterPanelVoiceRemote: LiveVoiceRemoteServing {
 
 private struct CharacterPanelVoiceRemoteSession: LiveVoiceRemoteSession {
     func waitUntilStarted() async throws {}
-    func stop() async throws {}
+    func admitStop() async throws {}
 }
 
 @MainActor

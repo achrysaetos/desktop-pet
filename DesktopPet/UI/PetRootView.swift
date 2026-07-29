@@ -288,7 +288,7 @@ struct PetRootView: View {
                 Text(liveVoiceAvailabilityText)
                     .font(.caption.weight(.medium))
                 Text("Experimental — requires exact Codex 0.145.0")
-                Text("Desktop Pet keeps live captions and media in memory only")
+                Text("Desktop Pet does not persist voice media or transcripts")
                 Text("Stock Codex 0.145.0 may write SDP, transcripts, and realtime payloads to its Codex-managed SQLite diagnostic log")
                 Text("Delegated Codex turns keep the selected thread's normal persistence and approval behavior.")
             }

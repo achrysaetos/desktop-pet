@@ -94,7 +94,7 @@ struct LiveVoiceStartContext: Equatable, Sendable {
 
 protocol LiveVoiceRemoteSession: Sendable {
     func waitUntilStarted() async throws
-    func stop() async throws
+    func admitStop() async throws
 }
 
 protocol LiveVoiceRemoteServing: Sendable {

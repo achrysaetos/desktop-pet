@@ -3524,7 +3524,7 @@ private struct FakeRealtimeRemoteSession: LiveVoiceRemoteSession {
         try await service.waitUntilRealtimeStarted()
     }
 
-    func stop() async throws {
+    func admitStop() async throws {
         try await service.stopRealtimeSession(threadID: threadID)
     }
 }

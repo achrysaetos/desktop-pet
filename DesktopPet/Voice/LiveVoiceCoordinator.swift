@@ -49,7 +49,7 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         var answerWasAccepted = false
         var pendingMutedValue: Bool?
-        var remoteStopIssued = false
+        var remoteStopAdmitted = false
         var requestedStopCloseObserved = false
         var connectionResetObserved = false
         var remoteAdmissionFailure: (any Error)?
@@ -98,18 +98,20 @@ final class LiveVoiceCoordinator: ObservableObject {
                 hasPotentialRemoteWork
             else { return }
 
-            remoteCleanupTask = Task { @MainActor [self] in
+            let currentRemoteSession = remoteSession
+            let currentAdmission = admission
+            remoteCleanupTask = Task { @MainActor [weak self, currentRemoteSession, currentAdmission] in
                 let admitted: (any LiveVoiceRemoteSession)?
-                if let remoteSession {
-                    admitted = remoteSession
-                } else if let admission {
-                    switch await admission.value {
+                if let currentRemoteSession {
+                    admitted = currentRemoteSession
+                } else if let currentAdmission {
+                    switch await currentAdmission.value {
                     case let .success(remoteSession):
-                        self.remoteSession = remoteSession
+                        self?.remoteSession = remoteSession
                         admitted = remoteSession
                     case let .failure(error):
-                        remoteAdmissionFailure = error
-                        resumeRemoteSettlementWaiter()
+                        self?.remoteAdmissionFailure = error
+                        self?.resumeRemoteSettlementWaiter()
                         return
                     }
                 } else {
@@ -117,11 +119,11 @@ final class LiveVoiceCoordinator: ObservableObject {
                 }
 
                 guard let admitted else { return }
-                remoteStopIssued = true
                 do {
-                    try await admitted.stop()
+                    try await admitted.admitStop()
+                    self?.remoteStopAdmitted = true
                 } catch {
-                    remoteStopFailure = error
+                    self?.remoteStopFailure = error
                 }
             }
         }
@@ -129,7 +131,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         @discardableResult
         func observeRequestedClose() -> Bool {
             guard
-                remoteStopIssued,
+                remoteStopAdmitted,
                 !stopDeadlineExpired
             else { return false }
             requestedStopCloseObserved = true
@@ -486,8 +488,6 @@ final class LiveVoiceCoordinator: ObservableObject {
             guard threadID == session.threadID else { return }
             consumeClose(reason, for: session)
 
-        case .transcriptDelta, .transcriptDone:
-            break
         }
     }
 
@@ -587,12 +587,14 @@ final class LiveVoiceCoordinator: ObservableObject {
     }
 
     private func beginStartup(for session: Session) {
-        session.startupTask = Task { @MainActor [weak self, session] in
+        session.startupTask = Task { @MainActor [weak self, weak session] in
             let offerSDP: String
             do {
-                offerSDP = try await session.host.requestOffer()
+                guard let host = session?.host else { return }
+                offerSDP = try await host.requestOffer()
             } catch {
                 guard
+                    let session,
                     self?.ownsActive(session) == true,
                     !Task.isCancelled
                 else { return }
@@ -608,38 +610,47 @@ final class LiveVoiceCoordinator: ObservableObject {
                 return
             }
 
-            guard
-                self?.ownsActive(session) == true,
-                !Task.isCancelled
-            else { return }
-
-            let admission = Task {
-                do {
-                    return Result<any LiveVoiceRemoteSession, any Error>
-                        .success(
-                            try await session.remote.openRealtime(
-                                threadID: session.threadID,
-                                offerSDP: offerSDP
+            let admission: Task<Result<any LiveVoiceRemoteSession, any Error>, Never>
+            do {
+                guard
+                    let session,
+                    self?.ownsActive(session) == true,
+                    !Task.isCancelled
+                else { return }
+                let remote = session.remote
+                let threadID = session.threadID
+                admission = Task {
+                    do {
+                        return Result<any LiveVoiceRemoteSession, any Error>
+                            .success(
+                                try await remote.openRealtime(
+                                    threadID: threadID,
+                                    offerSDP: offerSDP
+                                )
                             )
-                        )
-                } catch {
-                    return .failure(error)
+                    } catch {
+                        return .failure(error)
+                    }
                 }
+                session.admission = admission
             }
-            session.admission = admission
             let admissionResult = await admission.value
 
             switch admissionResult {
             case let .success(remoteSession):
-                session.remoteSession = remoteSession
-                guard
-                    self?.ownsActive(session) == true,
-                    !Task.isCancelled
-                else { return }
+                do {
+                    guard
+                        let session,
+                        self?.ownsActive(session) == true,
+                        !Task.isCancelled
+                    else { return }
+                    session.remoteSession = remoteSession
+                }
                 do {
                     try await remoteSession.waitUntilStarted()
                 } catch {
                     guard
+                        let session,
                         self?.ownsActive(session) == true,
                         !Task.isCancelled
                     else { return }
@@ -654,12 +665,13 @@ final class LiveVoiceCoordinator: ObservableObject {
                     )
                     return
                 }
-                guard self?.ownsActive(session) == true else { return }
+                guard let session, self?.ownsActive(session) == true else { return }
                 session.milestones.insert(.requestAccepted)
                 self?.enterListeningIfReady(session)
 
             case let .failure(error):
                 guard
+                    let session,
                     self?.ownsActive(session) == true,
                     !Task.isCancelled
                 else { return }

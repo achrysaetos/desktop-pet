@@ -2,11 +2,8 @@ import Foundation
 
 enum RealtimeLimits {
     static let sdpBytes = 256 * 1024
-    static let captionBytes = 32 * 1024
     static let errorBytes = 8 * 1024
-    static let closeReasonBytes = 1024
     static let sessionIDBytes = 1024
-    static let scriptMessageBytes = 272 * 1024
 
     static func isWithin(_ value: String, byteLimit: Int) -> Bool {
         value.utf8.count <= byteLimit
@@ -35,12 +32,12 @@ enum RealtimeLimits {
             value.unicodeScalars.filter { !isForbiddenDisplayControl($0) }
         ))
         guard !isWithin(sanitized, byteLimit: byteLimit) else {
-            return BoundedRealtimeText(value: sanitized, wasTruncated: false)
+            return BoundedRealtimeText(value: sanitized)
         }
 
         let marker = utf8Prefix(truncationMarker, byteLimit: max(0, byteLimit))
         let prefix = utf8Prefix(sanitized, byteLimit: max(0, byteLimit - marker.utf8.count))
-        return BoundedRealtimeText(value: prefix + marker, wasTruncated: true)
+        return BoundedRealtimeText(value: prefix + marker)
     }
 
     private static func isForbiddenDisplayControl(_ scalar: Unicode.Scalar) -> Bool {
@@ -57,7 +54,6 @@ enum RealtimeLimits {
 
 struct BoundedRealtimeText: Equatable, Sendable {
     let value: String
-    let wasTruncated: Bool
 }
 
 enum RealtimeConversationVersion: Equatable, Sendable {
@@ -65,16 +61,11 @@ enum RealtimeConversationVersion: Equatable, Sendable {
     case unsupported(String)
 }
 
-enum RealtimeTranscriptRole: Equatable, Sendable {
-    case user
-    case assistant
-}
-
 enum RealtimeCloseReason: Equatable, Sendable {
     case requested
     case transportClosed
     case error
-    case other(String?)
+    case other
 }
 
 enum CodexRealtimeEvent: Equatable, Sendable {
@@ -82,16 +73,6 @@ enum CodexRealtimeEvent: Equatable, Sendable {
         threadID: String,
         sessionID: String?,
         version: RealtimeConversationVersion
-    )
-    case transcriptDelta(
-        threadID: String,
-        role: RealtimeTranscriptRole,
-        delta: BoundedRealtimeText
-    )
-    case transcriptDone(
-        threadID: String,
-        role: RealtimeTranscriptRole,
-        text: BoundedRealtimeText
     )
     case sdp(threadID: String, value: String)
     case error(threadID: String, message: BoundedRealtimeText)

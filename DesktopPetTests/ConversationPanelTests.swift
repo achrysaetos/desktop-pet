@@ -1225,7 +1225,7 @@ private actor ConversationPanelTestService: CodexServing {
 private struct ConversationPanelLiveVoiceRemoteSession: LiveVoiceRemoteSession {
     func waitUntilStarted() async throws {}
 
-    func stop() async throws {
+    func admitStop() async throws {
         throw RealtimeRequestError.unavailable
     }
 }

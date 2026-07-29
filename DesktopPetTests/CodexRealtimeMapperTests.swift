@@ -71,7 +71,7 @@ final class CodexRealtimeMapperTests: XCTestCase {
             ),
             .event(.realtime(.error(
                 threadID: "thread-1",
-                message: BoundedRealtimeText(value: "bad error", wasTruncated: false)
+                message: BoundedRealtimeText(value: "bad error")
             )))
         )
 
@@ -79,8 +79,8 @@ final class CodexRealtimeMapperTests: XCTestCase {
             (.string("requested"), .requested),
             (.string("transport_closed"), .transportClosed),
             (.string("error"), .error),
-            (.null, .other(nil)),
-            (.string("future\u{202E}"), .other("future")),
+            (.null, .other),
+            (.string("future\u{202E}"), .other),
         ]
         for (rawReason, reason) in expected {
             XCTAssertEqual(
@@ -153,41 +153,25 @@ final class CodexRealtimeMapperTests: XCTestCase {
             truncationMarker: "…"
         )
         XCTAssertEqual(bounded.value, "🙂…")
-        XCTAssertTrue(bounded.wasTruncated)
         XCTAssertLessThanOrEqual(bounded.value.utf8.count, 9)
         XCTAssertNotNil(bounded.value.data(using: .utf8))
 
         let sanitized = RealtimeLimits.sanitizedDisplayText(
             "a\u{0001}b\n\u{0085}c\u{061C}d\u{200E}e\u{202E}f\u{2069}g👩‍💻️",
-            byteLimit: RealtimeLimits.captionBytes,
+            byteLimit: RealtimeLimits.errorBytes,
             truncationMarker: "…"
         )
         XCTAssertEqual(sanitized.value, "ab\ncdefg👩‍💻️")
-        XCTAssertFalse(sanitized.wasTruncated)
 
         let delSanitized = RealtimeLimits.sanitizedDisplayText(
             "left\u{007F}right",
-            byteLimit: RealtimeLimits.captionBytes,
+            byteLimit: RealtimeLimits.errorBytes,
             truncationMarker: "…"
         )
         XCTAssertEqual(delSanitized.value, "leftright")
-        XCTAssertFalse(delSanitized.wasTruncated)
     }
 
     func testTruncatesDisplayFieldsButRejectsOversizedSDP() throws {
-        let oversizedReason = String(repeating: "r", count: RealtimeLimits.closeReasonBytes + 1)
-        let expectedReason = String(repeating: "r", count: RealtimeLimits.closeReasonBytes - 3) + "…"
-        XCTAssertEqual(
-            try CodexEventMapper.map(
-                method: "thread/realtime/closed",
-                params: .object([
-                    "threadId": .string("thread-1"),
-                    "reason": .string(oversizedReason),
-                ])
-            ),
-            .event(.realtime(.closed(threadID: "thread-1", reason: .other(expectedReason))))
-        )
-
         let oversizedError = String(repeating: "e", count: RealtimeLimits.errorBytes + 1)
         let expectedError = String(repeating: "e", count: RealtimeLimits.errorBytes - 3) + "…"
         XCTAssertEqual(
@@ -197,7 +181,7 @@ final class CodexRealtimeMapperTests: XCTestCase {
             ),
             .event(.realtime(.error(
                 threadID: "thread-1",
-                message: BoundedRealtimeText(value: expectedError, wasTruncated: true)
+                message: BoundedRealtimeText(value: expectedError)
             )))
         )
     }

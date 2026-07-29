@@ -273,14 +273,6 @@ actor CodexAppServer {
         )
     }
 
-    func startRealtime(threadID: String, offerSDP: String) async throws {
-        let session = try await openRealtime(
-            threadID: threadID,
-            offerSDP: offerSDP
-        )
-        try await session.waitUntilStarted()
-    }
-
     fileprivate func waitUntilRealtimeStarted(
         _ startRequest: AdmittedRequest
     ) async throws {
@@ -290,22 +282,14 @@ actor CodexAppServer {
         }
     }
 
-    func stopRealtime(threadID: String) async throws {
-        let connectionEpoch = try requireConnection()
-        try await stopRealtime(
-            threadID: threadID,
-            connectionEpoch: connectionEpoch
-        )
-    }
-
-    fileprivate func stopRealtime(
+    fileprivate func admitRealtimeStop(
         threadID: String,
         connectionEpoch: UInt64
     ) async throws {
         guard connectionPhase == .connected(connectionEpoch) else {
             throw CodexBridgeError.notConnected
         }
-        _ = try await request(
+        _ = try await admitRequest(
             method: "thread/realtime/stop",
             params: CodexRequestFactory.stopRealtimeParams(threadID: threadID),
             connectionEpoch: connectionEpoch,
@@ -917,8 +901,8 @@ private struct CodexRealtimeRemoteSession: LiveVoiceRemoteSession {
         try await server.waitUntilRealtimeStarted(startRequest)
     }
 
-    func stop() async throws {
-        try await server.stopRealtime(
+    func admitStop() async throws {
+        try await server.admitRealtimeStop(
             threadID: threadID,
             connectionEpoch: startRequest.connectionEpoch
         )

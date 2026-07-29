@@ -1,7 +1,9 @@
-Runtime reports exact: codex-cli 0.145.0
-Experimental privacy disclosure accepted for this release
-Built apps contain usage text plus `voice.html` and `voice-runtime.mjs` only
-All automated gates pass
+## Release assertions — 2026-07-28
+
+- [ ] Record the exact `codex-cli` version (0.145.0 is required) in the release evidence.
+- [ ] Capture the accepted experimental privacy disclosure in the release evidence.
+- [ ] Audit the built app for required usage text and only `voice.html` plus `voice-runtime.mjs` voice assets.
+- [ ] Attach passing automated-gate output to the release evidence.
 
 # Live Voice release checklist
 
