@@ -6,10 +6,10 @@ enum LiveVoiceDisclosure {
 
 enum LiveVoiceAvailability: Equatable, Sendable {
     case available
-    case unavailable(VoiceUnavailableReason)
+    case unavailable(LiveVoiceUnavailableReason)
 }
 
-enum VoiceUnavailableReason: Equatable, Sendable {
+enum LiveVoiceUnavailableReason: Equatable, Sendable {
     case notConnected
     case unsupportedCodexVersion(expected: String, detected: String)
     case versionCheckUnavailable(expected: String)
@@ -89,7 +89,7 @@ struct LiveVoicePresentation: Equatable, Sendable {
 }
 
 enum LiveVoiceState: Equatable, Sendable {
-    case unavailable(VoiceUnavailableReason)
+    case unavailable(LiveVoiceUnavailableReason)
     case idle
     case requestingPermission
     case connecting
@@ -109,13 +109,10 @@ enum LiveVoiceState: Equatable, Sendable {
     }
 }
 
-struct LiveVoiceStartContext: Equatable, Sendable {
-    let connectionIsReady: Bool
-    let availability: LiveVoiceAvailability
-    let threadID: String?
-    let isSwitchingThread: Bool
-    let isSubmittingInput: Bool
-    let isTurnActive: Bool
+enum VoiceStartEligibility: Equatable, Sendable {
+    case eligible(threadID: String)
+    case unavailable(LiveVoiceUnavailableReason)
+    case blocked(String)
 }
 
 protocol LiveVoiceRemoteServing: Sendable {

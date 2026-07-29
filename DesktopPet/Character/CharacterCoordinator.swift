@@ -57,21 +57,6 @@ enum CharacterRenderLifecycleEvent: Equatable, Sendable {
     }
 }
 
-enum LiveVoiceLifecyclePolicy {
-    static func endReason(
-        forWorkspaceNotification name: Notification.Name
-    ) -> LiveVoiceEndReason? {
-        switch name {
-        case NSWorkspace.willSleepNotification:
-            .systemSleep
-        case NSWorkspace.sessionDidResignActiveNotification:
-            .sessionLock
-        default:
-            nil
-        }
-    }
-}
-
 struct CharacterRenderLifecycleState: Equatable, Sendable {
     private(set) var isScreenAsleep = false
     private(set) var isCharacterOccluded = false
@@ -329,18 +314,16 @@ final class CharacterCoordinator: NSObject {
             .store(in: &cancellables)
 
         workspaceNotifications.publisher(for: NSWorkspace.willSleepNotification)
-            .merge(
-                with: workspaceNotifications.publisher(
-                    for: NSWorkspace.sessionDidResignActiveNotification
-                )
-            )
-            .compactMap {
-                LiveVoiceLifecyclePolicy.endReason(
-                    forWorkspaceNotification: $0.name
-                )
+            .sink { [weak self] _ in
+                self?.session.liveVoice.end(reason: .systemSleep)
             }
-            .sink { [weak self] reason in
-                self?.session.stopVoiceForLifecycle(reason)
+            .store(in: &cancellables)
+
+        workspaceNotifications.publisher(
+            for: NSWorkspace.sessionDidResignActiveNotification
+        )
+            .sink { [weak self] _ in
+                self?.session.liveVoice.end(reason: .sessionLock)
             }
             .store(in: &cancellables)
 
@@ -371,23 +354,37 @@ final class CharacterCoordinator: NSObject {
     private func updateStatusMenu(_ menu: NSMenu) {
         let state = session.liveVoice.state
         menu.removeAllItems()
-        for command in CharacterStatusMenuPolicy.commands(for: state) {
-            let item: NSMenuItem
-            switch command {
-            case .openPanel:
-                item = menuItem("Open Panel", action: #selector(openPanelAction(_:)))
-            case .muteVoice:
-                item = menuItem("Mute", action: #selector(muteVoiceAction(_:)))
-            case .unmuteVoice:
-                item = menuItem("Unmute", action: #selector(unmuteVoiceAction(_:)))
-            case .endVoice:
-                item = menuItem("End Voice", action: #selector(endVoiceAction(_:)))
-            case .quit:
-                item = menuItem("Quit", action: #selector(quit(_:)))
-            }
-            item.isEnabled = CharacterStatusMenuPolicy.isEnabled(command, for: state)
-            menu.addItem(item)
+        menu.addItem(
+            menuItem("Open Panel", action: #selector(openPanelAction(_:)))
+        )
+        switch state {
+        case .unavailable, .idle, .failed:
+            break
+        case .requestingPermission, .connecting:
+            menu.addItem(
+                menuItem("End Voice", action: #selector(endVoiceAction(_:)))
+            )
+        case let .listening(muted), let .speaking(muted):
+            menu.addItem(
+                menuItem(
+                    muted ? "Unmute" : "Mute",
+                    action: muted
+                        ? #selector(unmuteVoiceAction(_:))
+                        : #selector(muteVoiceAction(_:))
+                )
+            )
+            menu.addItem(
+                menuItem("End Voice", action: #selector(endVoiceAction(_:)))
+            )
+        case .stopping:
+            let endItem = menuItem(
+                "End Voice",
+                action: #selector(endVoiceAction(_:))
+            )
+            endItem.isEnabled = false
+            menu.addItem(endItem)
         }
+        menu.addItem(menuItem("Quit", action: #selector(quit(_:))))
     }
 
     private func menuItem(
@@ -590,15 +587,15 @@ final class CharacterCoordinator: NSObject {
     }
 
     @objc private func muteVoiceAction(_ sender: Any?) {
-        CharacterStatusMenuActionDispatcher.perform(.muteVoice, session: session)
+        session.toggleVoiceMute()
     }
 
     @objc private func unmuteVoiceAction(_ sender: Any?) {
-        CharacterStatusMenuActionDispatcher.perform(.unmuteVoice, session: session)
+        session.toggleVoiceMute()
     }
 
     @objc private func endVoiceAction(_ sender: Any?) {
-        CharacterStatusMenuActionDispatcher.perform(.endVoice, session: session)
+        session.endVoice()
     }
 
     private func setClickThrough(_ enabled: Bool) {

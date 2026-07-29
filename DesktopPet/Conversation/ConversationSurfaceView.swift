@@ -63,7 +63,7 @@ struct ConversationSurfaceView: View {
             if liveVoice.presentation.blocksTyping {
                 liveVoiceSurface
             } else {
-                if voiceContent.failureMessage != nil {
+                if liveVoiceFailureMessage != nil {
                     liveVoiceFailureSurface
                 }
                 if model.state == .composing {
@@ -192,7 +192,7 @@ struct ConversationSurfaceView: View {
                     .disabled(trimmedDraft.isEmpty)
                     .accessibilityLabel("Send message")
 
-                    if voiceContent.showsComposerMicrophone {
+                    if showsComposerMicrophone {
                         voiceControlButton(microphoneControl)
                     }
                 }
@@ -206,7 +206,7 @@ struct ConversationSurfaceView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if voiceContent.showsComposerMicrophone {
+                    if showsComposerMicrophone {
                         voiceControlButton(microphoneControl)
                     }
                 }
@@ -222,10 +222,15 @@ struct ConversationSurfaceView: View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-                    ForEach(voiceContent.captions, id: \.label) { caption in
+                    if let caption = liveVoice.presentation.userCaption {
                         captionRow(caption)
                     }
-                    if voiceContent.captions.isEmpty
+                    if let caption = liveVoice.presentation.assistantCaption {
+                        captionRow(caption)
+                    }
+                    if
+                        liveVoice.presentation.userCaption == nil
+                            && liveVoice.presentation.assistantCaption == nil
                     {
                         Text(liveVoiceStatus)
                             .font(ConversationBubbleMetrics.swiftUIFont)
@@ -236,7 +241,7 @@ struct ConversationSurfaceView: View {
             }
             .frame(maxHeight: ConversationLiveVoiceCaptionLayout.maximumViewportHeight)
             HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(voiceContent.controls, id: \.label) { control in
+                ForEach(voiceControls, id: \.label) { control in
                     voiceControlButton(control)
                 }
             }
@@ -250,7 +255,7 @@ struct ConversationSurfaceView: View {
 
     private var liveVoiceFailureSurface: some View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            if let failureMessage = voiceContent.failureMessage {
+            if let failureMessage = liveVoiceFailureMessage {
                 ScrollView(.vertical, showsIndicators: true) {
                     Label(failureMessage, systemImage: "exclamationmark.triangle")
                         .font(ConversationBubbleMetrics.swiftUIFont)
@@ -261,7 +266,7 @@ struct ConversationSurfaceView: View {
                 .frame(maxHeight: ConversationLiveVoiceFailureLayout.maximumViewportHeight)
             }
             HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-                ForEach(voiceContent.controls, id: \.label) { control in
+                ForEach(voiceControls, id: \.label) { control in
                     voiceControlButton(control)
                 }
             }
@@ -272,19 +277,20 @@ struct ConversationSurfaceView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func captionRow(_ caption: ConversationLiveVoiceCaptionRow) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(caption.label)
+    private func captionRow(_ caption: LiveVoiceCaption) -> some View {
+        let label = caption.role == .user ? "You" : "Desktop Pet"
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(label)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(caption.isTruncated ? "\(caption.text) (truncated)" : caption.text)
+            Text(caption.wasTruncated ? "\(caption.text) (truncated)" : caption.text)
                 .font(ConversationBubbleMetrics.swiftUIFont)
                 .lineSpacing(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(caption.label)
-        .accessibilityValue(caption.isTruncated ? "\(caption.text), truncated" : caption.text)
+        .accessibilityLabel(label)
+        .accessibilityValue(caption.wasTruncated ? "\(caption.text), truncated" : caption.text)
     }
 
     private func voiceControlButton(_ control: ConversationLiveVoiceControl) -> some View {
@@ -348,23 +354,29 @@ struct ConversationSurfaceView: View {
         ).availability
     }
 
-    private var voiceInputs: ConversationLiveVoiceInputs {
-        ConversationLiveVoiceInputs(
+    private var microphoneControl: ConversationLiveVoiceControl {
+        ConversationLiveVoiceControlPolicy.microphone(
             presentation: liveVoice.presentation,
-            connectionIsReady: session.connectionState == .connected,
-            hasTask: session.threadInfo != nil,
-            isSwitchingThread: session.isSwitchingThread,
-            isSubmittingInput: session.isSubmittingInput,
-            isTurnActive: session.isTurnActive
+            eligibility: session.voiceStartEligibility
         )
     }
 
-    private var microphoneControl: ConversationLiveVoiceControl {
-        ConversationLiveVoiceControlPolicy.microphone(for: voiceInputs)
+    private var voiceControls: [ConversationLiveVoiceControl] {
+        ConversationLiveVoiceControlPolicy.activeControls(
+            presentation: liveVoice.presentation,
+            eligibility: session.voiceStartEligibility
+        )
     }
 
-    private var voiceContent: ConversationLiveVoiceSurfaceContent {
-        ConversationLiveVoiceSurfaceProjection.content(for: voiceInputs)
+    private var liveVoiceFailureMessage: String? {
+        guard case let .failed(failure) = liveVoice.presentation.state else {
+            return nil
+        }
+        return failure.message
+    }
+
+    private var showsComposerMicrophone: Bool {
+        !voiceControls.contains { $0.action == .retry }
     }
 
     private var liveVoiceStatus: String {

@@ -4,9 +4,8 @@ import XCTest
 @MainActor
 final class ConversationLiveVoiceControlsTests: XCTestCase {
     func testMicrophoneControlsCoverEveryLiveVoiceState() {
-        let eligible = inputs(.idle)
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.microphone(for: eligible),
+            microphone(.idle),
             ConversationLiveVoiceControl(
                 action: .start,
                 label: "Start Voice",
@@ -17,7 +16,10 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.microphone(for: inputs(.unavailable(.notConnected))),
+            microphone(
+                .unavailable(.notConnected),
+                eligibility: .unavailable(.notConnected)
+            ),
             ConversationLiveVoiceControl(
                 action: .start,
                 label: "Start Voice",
@@ -27,37 +29,35 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             )
         )
 
-        let blockedCases: [(ConversationLiveVoiceInputs, String)] = [
-            (inputs(.idle, hasTask: false), "Choose a task before starting Live Voice."),
-            (inputs(.idle, isTurnActive: true), "Wait for the active task to finish before starting Live Voice."),
-            (inputs(.idle, isSwitchingThread: true), "Wait for the task switch to finish before starting Live Voice."),
-            (inputs(.idle, isSubmittingInput: true), "Wait for Desktop Pet to finish preparing before starting Live Voice."),
+        let blockedCases: [(VoiceStartEligibility, String)] = [
+            (.blocked("Choose a task before starting Live Voice."), "Choose a task before starting Live Voice."),
+            (.blocked("Wait for the active task to finish before starting Live Voice."), "Wait for the active task to finish before starting Live Voice."),
+            (.blocked("Wait for the task switch to finish before starting Live Voice."), "Wait for the task switch to finish before starting Live Voice."),
+            (.blocked("Wait for Desktop Pet to finish preparing before starting Live Voice."), "Wait for Desktop Pet to finish preparing before starting Live Voice."),
         ]
-        for (value, help) in blockedCases {
-            XCTAssertEqual(
-                ConversationLiveVoiceControlPolicy.microphone(for: value).help,
-                help
-            )
-            XCTAssertFalse(ConversationLiveVoiceControlPolicy.microphone(for: value).isEnabled)
+        for (eligibility, help) in blockedCases {
+            let control = microphone(.idle, eligibility: eligibility)
+            XCTAssertEqual(control.help, help)
+            XCTAssertFalse(control.isEnabled)
         }
 
         for state in [LiveVoiceState.requestingPermission, .connecting] {
             XCTAssertEqual(
-                ConversationLiveVoiceControlPolicy.microphone(for: inputs(state)).label,
+                microphone(state).label,
                 "End Voice"
             )
         }
 
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.microphone(for: inputs(.listening(muted: false))).label,
+            microphone(.listening(muted: false)).label,
             "Mute"
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.microphone(for: inputs(.speaking(muted: true))).label,
+            microphone(.speaking(muted: true)).label,
             "Unmute"
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.microphone(for: inputs(.stopping)),
+            microphone(.stopping),
             ConversationLiveVoiceControl(
                 action: .end,
                 label: "Stopping",
@@ -70,40 +70,43 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
 
     func testActiveControlsOfferOnlyVoiceActionsAndGateRetry() {
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.requestingPermission)),
+            activeControls(.requestingPermission),
             [endControl(enabled: true)]
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.connecting)),
+            activeControls(.connecting),
             [endControl(enabled: true)]
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.listening(muted: false))),
+            activeControls(.listening(muted: false)),
             [muteControl(), endControl(enabled: true)]
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.speaking(muted: true))),
+            activeControls(.speaking(muted: true)),
             [unmuteControl(), endControl(enabled: true)]
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.stopping)),
+            activeControls(.stopping),
             [endControl(enabled: false)]
         )
-        XCTAssertTrue(ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.idle)).isEmpty)
-        XCTAssertTrue(ConversationLiveVoiceControlPolicy.activeControls(for: inputs(.unavailable(.notConnected))).isEmpty)
+        XCTAssertTrue(activeControls(.idle).isEmpty)
+        XCTAssertTrue(activeControls(.unavailable(.notConnected)).isEmpty)
 
         let retry = LiveVoiceState.failed(VoiceFailure(message: "Closed", retryGate: .allowed))
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(retry)),
+            activeControls(retry),
             [retryControl(enabled: true)]
         )
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.activeControls(for: inputs(retry, hasTask: false)),
+            activeControls(
+                retry,
+                eligibility: .blocked("Choose a task before starting Live Voice.")
+            ),
             [retryControl(enabled: false)]
         )
         XCTAssertTrue(
-            ConversationLiveVoiceControlPolicy.activeControls(
-                for: inputs(.failed(VoiceFailure(message: "Reconnect", retryGate: .reconnectRequired)))
+            activeControls(
+                .failed(VoiceFailure(message: "Reconnect", retryGate: .reconnectRequired))
             ).isEmpty
         )
     }
@@ -112,22 +115,22 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         let retry = LiveVoiceState.failed(
             VoiceFailure(message: "Closed", retryGate: .allowed)
         )
-        let cases: [(ConversationLiveVoiceInputs, String)] = [
-            (inputs(retry, connectionIsReady: false), "Connect to Codex to use Live Voice."),
-            (inputs(retry, hasTask: false), "Choose a task before starting Live Voice."),
-            (inputs(retry, isSwitchingThread: true), "Wait for the task switch to finish before starting Live Voice."),
-            (inputs(retry, isSubmittingInput: true), "Wait for Desktop Pet to finish preparing before starting Live Voice."),
-            (inputs(retry, isTurnActive: true), "Wait for the active task to finish before starting Live Voice."),
+        let cases: [(VoiceStartEligibility, String)] = [
+            (.unavailable(.notConnected), "Connect to Codex to use Live Voice."),
+            (.blocked("Choose a task before starting Live Voice."), "Choose a task before starting Live Voice."),
+            (.blocked("Wait for the task switch to finish before starting Live Voice."), "Wait for the task switch to finish before starting Live Voice."),
+            (.blocked("Wait for Desktop Pet to finish preparing before starting Live Voice."), "Wait for Desktop Pet to finish preparing before starting Live Voice."),
+            (.blocked("Wait for the active task to finish before starting Live Voice."), "Wait for the active task to finish before starting Live Voice."),
         ]
 
-        for (value, help) in cases {
-            let microphone = ConversationLiveVoiceControlPolicy.microphone(for: value)
+        for (eligibility, help) in cases {
+            let microphone = microphone(retry, eligibility: eligibility)
             XCTAssertEqual(microphone.action, .retry)
             XCTAssertFalse(microphone.isEnabled)
             XCTAssertEqual(microphone.help, help)
 
             let retryButton = try! XCTUnwrap(
-                ConversationLiveVoiceControlPolicy.activeControls(for: value).first
+                activeControls(retry, eligibility: eligibility).first
             )
             XCTAssertEqual(retryButton, microphone)
         }
@@ -149,63 +152,43 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             userCaption: nil,
             assistantCaption: nil
         )
-        let content = ConversationLiveVoiceSurfaceProjection.content(
-            for: ConversationLiveVoiceInputs(
-                presentation: presentation,
-                connectionIsReady: true,
-                hasTask: true,
-                isSwitchingThread: false,
-                isSubmittingInput: false,
-                isTurnActive: false
-            )
+        let controls = ConversationLiveVoiceControlPolicy.activeControls(
+            presentation: presentation,
+            eligibility: .eligible(threadID: "thread-1")
         )
 
-        XCTAssertEqual(content.failureMessage, "Connection closed safely.")
-        XCTAssertEqual(content.controls.map(\.action), [.retry])
-        XCTAssertTrue(content.controls[0].isEnabled)
-    }
-
-    func testCaptionProjectionKeepsRoleAndVisibleTruncation() {
-        let content = ConversationLiveVoiceSurfaceProjection.content(
-            for: inputs(
-                .listening(muted: false),
-                userCaption: LiveVoiceCaption(
-                    role: .user, text: "A very long sentence…", isFinal: false,
-                    wasTruncated: true, revision: 1
-                ),
-                assistantCaption: LiveVoiceCaption(
-                    role: .assistant, text: "Latest answer", isFinal: true,
-                    wasTruncated: false, revision: 2
-                )
-            )
-        )
-
-        XCTAssertEqual(content.captions.map(\.label), ["You", "Desktop Pet"])
-        XCTAssertTrue(content.captions[0].isTruncated)
-        XCTAssertEqual(content.controls.map(\.action), [.mute, .end])
+        XCTAssertEqual(controls.map(\.action), [.retry])
+        XCTAssertTrue(controls[0].isEnabled)
     }
 
     func testFailureProjectionKeepsOnlyOneRetryOwnerAndBoundsFailureViewport() {
-        let allowed = inputs(
-            .failed(VoiceFailure(message: String(repeating: "line\n", count: 2_000), retryGate: .allowed))
+        let allowed = LiveVoiceState.failed(
+            VoiceFailure(
+                message: String(repeating: "line\n", count: 2_000),
+                retryGate: .allowed
+            )
         )
-        let reconnect = inputs(
-            .failed(VoiceFailure(message: String(repeating: "line\n", count: 2_000), retryGate: .reconnectRequired))
+        let reconnect = LiveVoiceState.failed(
+            VoiceFailure(
+                message: String(repeating: "line\n", count: 2_000),
+                retryGate: .reconnectRequired
+            )
         )
 
-        let allowedContent = ConversationLiveVoiceSurfaceProjection.content(for: allowed)
-        XCTAssertEqual(allowedContent.controls.map(\.action), [.retry])
-        XCTAssertFalse(allowedContent.showsComposerMicrophone)
+        XCTAssertEqual(activeControls(allowed).map(\.action), [.retry])
         XCTAssertLessThan(
             ConversationLiveVoiceFailureLayout.maximumViewportHeight,
             ConversationPanelController.maximumHeight
         )
 
-        let reconnectContent = ConversationLiveVoiceSurfaceProjection.content(for: reconnect)
-        XCTAssertTrue(reconnectContent.controls.isEmpty)
-        XCTAssertTrue(reconnectContent.showsComposerMicrophone)
+        XCTAssertTrue(activeControls(reconnect).isEmpty)
         XCTAssertEqual(
-            ConversationLiveVoiceControlPolicy.microphone(for: reconnect),
+            microphone(
+                reconnect,
+                eligibility: .blocked(
+                    "Reconnect to Codex before starting Live Voice again."
+                )
+            ),
             ConversationLiveVoiceControl(
                 action: .start,
                 label: "Start Voice",
@@ -216,27 +199,35 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         )
     }
 
-    private func inputs(
+    private func presentation(
         _ state: LiveVoiceState,
-        connectionIsReady: Bool = true,
-        hasTask: Bool = true,
-        isSwitchingThread: Bool = false,
-        isSubmittingInput: Bool = false,
-        isTurnActive: Bool = false,
         userCaption: LiveVoiceCaption? = nil,
         assistantCaption: LiveVoiceCaption? = nil
-    ) -> ConversationLiveVoiceInputs {
-        ConversationLiveVoiceInputs(
-            presentation: LiveVoicePresentation(
-                state: state,
-                userCaption: userCaption,
-                assistantCaption: assistantCaption
-            ),
-            connectionIsReady: connectionIsReady,
-            hasTask: hasTask,
-            isSwitchingThread: isSwitchingThread,
-            isSubmittingInput: isSubmittingInput,
-            isTurnActive: isTurnActive
+    ) -> LiveVoicePresentation {
+        LiveVoicePresentation(
+            state: state,
+            userCaption: userCaption,
+            assistantCaption: assistantCaption
+        )
+    }
+
+    private func microphone(
+        _ state: LiveVoiceState,
+        eligibility: VoiceStartEligibility = .eligible(threadID: "thread-1")
+    ) -> ConversationLiveVoiceControl {
+        ConversationLiveVoiceControlPolicy.microphone(
+            presentation: presentation(state),
+            eligibility: eligibility
+        )
+    }
+
+    private func activeControls(
+        _ state: LiveVoiceState,
+        eligibility: VoiceStartEligibility = .eligible(threadID: "thread-1")
+    ) -> [ConversationLiveVoiceControl] {
+        ConversationLiveVoiceControlPolicy.activeControls(
+            presentation: presentation(state),
+            eligibility: eligibility
         )
     }
 

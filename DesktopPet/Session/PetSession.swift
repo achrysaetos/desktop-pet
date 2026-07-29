@@ -150,6 +150,56 @@ final class PetSession: ObservableObject {
         preferences.voiceDisclosureID != LiveVoiceDisclosure.currentID
     }
 
+    var voiceStartEligibility: VoiceStartEligibility {
+        guard connectionState == .connected, service != nil else {
+            return .unavailable(.notConnected)
+        }
+        guard let availability = connectionInfo?.liveVoiceAvailability else {
+            return .unavailable(.notConnected)
+        }
+        if case let .unavailable(reason) = availability {
+            return .unavailable(reason)
+        }
+        guard let threadID = threadInfo?.id, !threadID.isEmpty else {
+            return .blocked("Choose a task before starting Live Voice.")
+        }
+        guard !isSwitchingThread else {
+            return .blocked(
+                "Wait for the task switch to finish before starting Live Voice."
+            )
+        }
+        guard !isSubmittingInput else {
+            return .blocked(
+                "Wait for Desktop Pet to finish preparing before starting Live Voice."
+            )
+        }
+        guard !isTurnActive else {
+            return .blocked(
+                "Wait for the active task to finish before starting Live Voice."
+            )
+        }
+        guard !liveVoice.retainsRemoteOwnership else {
+            return .blocked("Live Voice is stopping.")
+        }
+
+        switch liveVoice.state {
+        case let .unavailable(reason):
+            return .unavailable(reason)
+        case .idle:
+            return .eligible(threadID: threadID)
+        case let .failed(failure):
+            return failure.retryGate == .allowed
+                ? .eligible(threadID: threadID)
+                : .blocked(
+                    "Reconnect to Codex before starting Live Voice again."
+                )
+        case .stopping:
+            return .blocked("Live Voice is stopping.")
+        case .requestingPermission, .connecting, .listening, .speaking:
+            return .blocked("Live Voice is already active.")
+        }
+    }
+
     func acceptVoiceDisclosure() {
         preferences.voiceDisclosureID = LiveVoiceDisclosure.currentID
         preferencesStore.save(preferences)
@@ -158,22 +208,12 @@ final class PetSession: ObservableObject {
     @discardableResult
     func startVoice() -> Bool {
         guard !needsVoiceDisclosure else { return false }
-        guard let service else {
-            liveVoice.connectionDidReset(
-                availability: .unavailable(.notConnected)
-            )
-            return false
-        }
+        guard
+            case let .eligible(threadID) = voiceStartEligibility,
+            let service
+        else { return false }
         return liveVoice.start(
-            context: LiveVoiceStartContext(
-                connectionIsReady: connectionState == .connected,
-                availability: connectionInfo?.liveVoiceAvailability
-                    ?? .unavailable(.notConnected),
-                threadID: threadInfo?.id,
-                isSwitchingThread: isSwitchingThread,
-                isSubmittingInput: isSubmittingInput,
-                isTurnActive: isTurnActive
-            ),
+            threadID: threadID,
             remote: service
         )
     }
@@ -186,10 +226,6 @@ final class PetSession: ObservableObject {
         _ = liveVoice.toggleMute()
     }
 
-    func stopVoiceForLifecycle(_ reason: LiveVoiceEndReason) {
-        liveVoice.end(reason: reason)
-    }
-
     func connect() async {
         guard
             connectionTransitionGeneration == nil,
@@ -200,7 +236,7 @@ final class PetSession: ObservableObject {
         connectionTransitionGeneration = transactionGeneration
         connectionState = .connecting
         publishPresentationState()
-        stopVoiceForLifecycle(.reconnect)
+        liveVoice.end(reason: .reconnect)
         await liveVoice.waitForLocalMediaStop()
         guard isCurrentConnectionTransition(transactionGeneration) else { return }
         await Task.yield()
@@ -371,7 +407,7 @@ final class PetSession: ObservableObject {
         let shutdownGeneration = advanceServiceCallbackGeneration()
         connectionTransitionGeneration = shutdownGeneration
         selectionGeneration &+= 1
-        stopVoiceForLifecycle(.applicationTermination)
+        liveVoice.end(reason: .applicationTermination)
         await liveVoice.waitForLocalMediaStop()
         guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         await Task.yield()
@@ -714,7 +750,7 @@ final class PetSession: ObservableObject {
         }
 
         do {
-            await liveVoice.waitForRemoteTeardown()
+            await liveVoice.waitForLocalMediaStop()
             let candidate = try await operation()
             let previous = threadInfo
             operationalError = nil
@@ -994,7 +1030,7 @@ final class PetSession: ObservableObject {
         case let .disconnected(message):
             advanceServiceCallbackGeneration()
             connectionTransitionGeneration = nil
-            stopVoiceForLifecycle(.disconnect)
+            liveVoice.end(reason: .disconnect)
             liveVoice.connectionDidReset(
                 availability: .unavailable(.notConnected)
             )

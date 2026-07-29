@@ -4,6 +4,127 @@ import XCTest
 
 @MainActor
 final class PetSessionTests: XCTestCase {
+    func testVoiceStartEligibilityIsTheSinglePolicyAuthority() async {
+        let disconnectedSession = makeConnectedSession(
+            service: FakeCodexService(liveVoiceAvailability: .available),
+            liveVoice: SessionVoiceHarness().coordinator
+        )
+
+        let noTaskService = FakeCodexService(liveVoiceAvailability: .available)
+        let noTaskSession = PetSession(
+            serviceFactory: { noTaskService },
+            preferencesStore: InMemoryPetPreferencesStore(),
+            cwd: "",
+            liveVoice: SessionVoiceHarness().coordinator
+        )
+        await noTaskSession.connect()
+
+        let switchingGate = ResponseGate()
+        let switchingService = FakeCodexService(
+            startedThreadIDs: ["live-thread", "replacement-thread"],
+            gatedStartRequestNumber: 2,
+            startGate: switchingGate,
+            liveVoiceAvailability: .available
+        )
+        let switchingSession = makeConnectedSession(
+            service: switchingService,
+            liveVoice: SessionVoiceHarness().coordinator
+        )
+        await switchingSession.connect()
+        let replacement = Task { await switchingSession.newTask() }
+        await switchingGate.waitUntilEntered()
+
+        let submissionGate = ResponseGate()
+        let submittingService = FakeCodexService(
+            firstTurnGate: submissionGate,
+            liveVoiceAvailability: .available
+        )
+        let submittingSession = makeConnectedSession(
+            service: submittingService,
+            liveVoice: SessionVoiceHarness().coordinator
+        )
+        await submittingSession.connect()
+        submittingSession.composerText = "ordinary prompt"
+        let submission = Task { await submittingSession.send() }
+        await submissionGate.waitUntilEntered()
+
+        let activeService = FakeCodexService(liveVoiceAvailability: .available)
+        let activeSession = makeConnectedSession(
+            service: activeService,
+            liveVoice: SessionVoiceHarness().coordinator
+        )
+        await activeSession.connect()
+        activeSession.receive(
+            .turnStarted(threadId: "live-thread", turnId: "ordinary-turn")
+        )
+
+        let eligibleService = FakeCodexService(liveVoiceAvailability: .available)
+        let eligibleSession = makeConnectedSession(
+            service: eligibleService,
+            liveVoice: SessionVoiceHarness().coordinator
+        )
+        await eligibleSession.connect()
+
+        let cases: [(String, PetSession, VoiceStartEligibility, String)] = [
+            (
+                "disconnected",
+                disconnectedSession,
+                .unavailable(.notConnected),
+                "Connect to Codex to use Live Voice."
+            ),
+            (
+                "no task",
+                noTaskSession,
+                .blocked("Choose a task before starting Live Voice."),
+                "Choose a task before starting Live Voice."
+            ),
+            (
+                "switching",
+                switchingSession,
+                .blocked("Wait for the task switch to finish before starting Live Voice."),
+                "Wait for the task switch to finish before starting Live Voice."
+            ),
+            (
+                "submitting",
+                submittingSession,
+                .blocked("Wait for Desktop Pet to finish preparing before starting Live Voice."),
+                "Wait for Desktop Pet to finish preparing before starting Live Voice."
+            ),
+            (
+                "active ordinary turn",
+                activeSession,
+                .blocked("Wait for the active task to finish before starting Live Voice."),
+                "Wait for the active task to finish before starting Live Voice."
+            ),
+            (
+                "eligible",
+                eligibleSession,
+                .eligible(threadID: "live-thread"),
+                "Start a live voice conversation."
+            ),
+        ]
+
+        for (name, session, expectedEligibility, expectedHelp) in cases {
+            let eligibility = session.voiceStartEligibility
+            XCTAssertEqual(eligibility, expectedEligibility, name)
+            let control = ConversationLiveVoiceControlPolicy.microphone(
+                presentation: session.liveVoice.presentation,
+                eligibility: eligibility
+            )
+            XCTAssertEqual(control.help, expectedHelp, name)
+            XCTAssertEqual(
+                control.isEnabled,
+                expectedEligibility == .eligible(threadID: "live-thread"),
+                name
+            )
+        }
+
+        await switchingGate.open()
+        await replacement.value
+        await submissionGate.open()
+        _ = await submission.value
+    }
+
     func testVoiceStartRequiresVersionedDisclosure() async {
         let unacceptedDisclosureIDs: [String?] = [
             nil,
@@ -851,13 +972,17 @@ final class PetSessionTests: XCTestCase {
 
     func testSelectionWaitsForVoiceTeardownAndFailureDoesNotRestartVoice() async throws {
         let log = SessionVoiceActionLog()
+        let localStopGate = ResponseGate()
         let service = FakeCodexService(
             startedThreadIDs: ["live-thread", "new-thread"],
             failingStartRequestNumbers: [2],
             liveVoiceAvailability: .available,
             actionLog: log
         )
-        let harness = SessionVoiceHarness(actionLog: log)
+        let harness = SessionVoiceHarness(
+            localStopGate: localStopGate,
+            actionLog: log
+        )
         let session = makeConnectedSession(
             service: service,
             liveVoice: harness.coordinator
@@ -881,24 +1006,34 @@ final class PetSessionTests: XCTestCase {
         XCTAssertFalse(log.entries.contains("service.startThread.2"))
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
 
+        await localStopGate.open()
+        await replacement.value
+
+        XCTAssertEqual(
+            session.voiceStartEligibility,
+            .blocked("Live Voice is stopping.")
+        )
+        XCTAssertEqual(session.threadInfo?.id, "live-thread")
+        XCTAssertNotNil(session.lastError)
+        XCTAssertEqual(harness.hosts.count, 1)
+        XCTAssertEqual(session.liveVoice.state, .stopping)
+
         session.receive(
             .realtime(
                 .closed(threadID: "live-thread", reason: .requested)
             )
         )
-        await replacement.value
+        await eventually {
+            session.liveVoice.state == .idle
+        }
 
-        XCTAssertEqual(session.threadInfo?.id, "live-thread")
-        XCTAssertNotNil(session.lastError)
-        XCTAssertEqual(harness.hosts.count, 1)
-        XCTAssertEqual(session.liveVoice.state, .idle)
-        let remoteStopIndex = try XCTUnwrap(
-            log.entries.firstIndex(of: "remote.stop")
+        let localStopIndex = try XCTUnwrap(
+            log.entries.firstIndex(of: "local.stop")
         )
         let startIndex = try XCTUnwrap(
             log.entries.firstIndex(of: "service.startThread.2")
         )
-        XCTAssertLessThan(remoteStopIndex, startIndex)
+        XCTAssertLessThan(localStopIndex, startIndex)
     }
 
     func testFolderAndRecentSelectionInvalidateVoiceBeforeServiceOperation() async throws {
@@ -910,12 +1045,16 @@ final class PetSessionTests: XCTestCase {
         }
 
         let folderLog = SessionVoiceActionLog()
+        let folderLocalStopGate = ResponseGate()
         let folderService = FakeCodexService(
             startedThreadIDs: ["live-thread", "folder-thread"],
             liveVoiceAvailability: .available,
             actionLog: folderLog
         )
-        let folderHarness = SessionVoiceHarness(actionLog: folderLog)
+        let folderHarness = SessionVoiceHarness(
+            localStopGate: folderLocalStopGate,
+            actionLog: folderLog
+        )
         let folderSession = PetSession(
             serviceFactory: { folderService },
             preferencesStore: InMemoryPetPreferencesStore(
@@ -945,6 +1084,19 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(folderSession.liveVoice.state, .stopping)
         XCTAssertFalse(
             folderLog.entries.contains("service.startThread.2")
+        )
+        await folderLocalStopGate.open()
+        await eventually {
+            folderLog.entries.contains("service.startThread.2")
+        }
+        await eventually {
+            folderSession.threadInfo?.id == "folder-thread"
+                && !folderSession.isSwitchingThread
+        }
+        XCTAssertEqual(folderSession.threadInfo?.id, "folder-thread")
+        XCTAssertEqual(
+            folderSession.voiceStartEligibility,
+            .blocked("Live Voice is stopping.")
         )
         folderHarness.hosts[0].emit(
             .peerState(
@@ -982,12 +1134,16 @@ final class PetSessionTests: XCTestCase {
             recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
         )
         let recentLog = SessionVoiceActionLog()
+        let recentLocalStopGate = ResponseGate()
         let recentService = FakeCodexService(
             recentThreads: [recentSummary],
             liveVoiceAvailability: .available,
             actionLog: recentLog
         )
-        let recentHarness = SessionVoiceHarness(actionLog: recentLog)
+        let recentHarness = SessionVoiceHarness(
+            localStopGate: recentLocalStopGate,
+            actionLog: recentLog
+        )
         let recentSession = makeConnectedSession(
             service: recentService,
             liveVoice: recentHarness.coordinator
@@ -1010,6 +1166,19 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(recentSession.liveVoice.state, .stopping)
         XCTAssertFalse(
             recentLog.entries.contains("service.resumeThread.1")
+        )
+        await recentLocalStopGate.open()
+        await eventually {
+            recentLog.entries.contains("service.resumeThread.1")
+        }
+        await eventually {
+            recentSession.threadInfo?.id == "recent-thread"
+                && !recentSession.isSwitchingThread
+        }
+        XCTAssertEqual(recentSession.threadInfo?.id, "recent-thread")
+        XCTAssertEqual(
+            recentSession.voiceStartEligibility,
+            .blocked("Live Voice is stopping.")
         )
         recentHarness.hosts[0].emit(
             .captureStarted(generation: recentGeneration)
@@ -1188,7 +1357,7 @@ final class PetSessionTests: XCTestCase {
                 service: service,
                 harness: harness
             )
-            session.stopVoiceForLifecycle(reason)
+            session.liveVoice.end(reason: reason)
 
             XCTAssertEqual(session.liveVoice.state, .stopping)
             await service.emit(

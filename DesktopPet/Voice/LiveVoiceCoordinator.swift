@@ -1,17 +1,6 @@
 import Combine
 import Foundation
 
-enum LiveVoiceStartPolicy {
-    static func mayEvaluateContext(in state: LiveVoiceState) -> Bool {
-        switch state {
-        case .unavailable, .idle, .failed:
-            true
-        case .requestingPermission, .connecting, .listening, .speaking, .stopping:
-            false
-        }
-    }
-}
-
 @MainActor
 final class LiveVoiceCoordinator: ObservableObject {
     typealias HostFactory = @MainActor (
@@ -24,6 +13,10 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     var state: LiveVoiceState {
         presentation.state
+    }
+
+    var retainsRemoteOwnership: Bool {
+        remoteTeardown != nil
     }
 
     private struct StartupMilestones {
@@ -406,33 +399,12 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     @discardableResult
     func start(
-        context: LiveVoiceStartContext,
+        threadID: String,
         remote: any LiveVoiceRemoteServing
     ) -> Bool {
-        guard mayEvaluateStartContext else { return false }
-        guard context.connectionIsReady else {
-            publish(state: .unavailable(.notConnected))
+        guard mayEvaluateStart, mayStartFromCurrentState, let mediaMount else {
             return false
         }
-        guard case .available = context.availability else {
-            if case let .unavailable(reason) = context.availability {
-                publish(state: .unavailable(reason))
-            }
-            return false
-        }
-        guard
-            let threadID = context.threadID,
-            !threadID.isEmpty,
-            !context.isSwitchingThread,
-            !context.isSubmittingInput,
-            !context.isTurnActive
-        else {
-            reconcileAvailableIdle()
-            return false
-        }
-
-        reconcileAvailableIdle()
-        guard mayStartFromCurrentState, let mediaMount else { return false }
 
         resetTransientPresentation()
         localBarrier = nil
@@ -558,8 +530,13 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
     }
 
-    private var mayEvaluateStartContext: Bool {
-        LiveVoiceStartPolicy.mayEvaluateContext(in: state)
+    private var mayEvaluateStart: Bool {
+        switch state {
+        case .unavailable, .idle, .failed:
+            true
+        case .requestingPermission, .connecting, .listening, .speaking, .stopping:
+            false
+        }
     }
 
     private var ownsTeardownResources: Bool {
@@ -918,12 +895,6 @@ final class LiveVoiceCoordinator: ObservableObject {
                 && localMediaStopTask == nil
         default:
             return false
-        }
-    }
-
-    private func reconcileAvailableIdle() {
-        if case .unavailable = state {
-            publish(state: .idle)
         }
     }
 

@@ -16,6 +16,82 @@ final class CharacterPanelTests: XCTestCase {
         XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "Quit"])
     }
 
+    func testStatusMenuRendersAndPerformsLiveVoiceActionsDirectly() async throws {
+        let fixture = CharacterPanelCoordinatorFixture()
+        defer { fixture.dispose() }
+        let menu = try statusMenu(of: fixture.coordinator)
+        let remote = CharacterPanelVoiceRemote()
+
+        XCTAssertTrue(fixture.voice.start(threadID: "task", remote: remote))
+        let host = try XCTUnwrap(fixture.hosts.first)
+        host.emit(.captureStarted(generation: host.generation))
+        fixture.voice.consume(
+            .started(threadID: "task", sessionID: "task", version: .v3),
+            selectedThreadID: "task"
+        )
+        fixture.voice.consume(
+            .sdp(threadID: "task", value: "answer"),
+            selectedThreadID: "task"
+        )
+        host.emit(.peerState(generation: host.generation, state: .connected))
+        await eventually {
+            fixture.voice.state == .listening(muted: false)
+        }
+
+        fixture.coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(
+            menu.items.map(\.title),
+            ["Open Panel", "Mute", "End Voice", "Quit"]
+        )
+        menu.performActionForItem(at: 1)
+        await eventually {
+            fixture.voice.state == .listening(muted: true)
+        }
+
+        fixture.coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(
+            menu.items.map(\.title),
+            ["Open Panel", "Unmute", "End Voice", "Quit"]
+        )
+        menu.performActionForItem(at: 2)
+        XCTAssertEqual(fixture.voice.state, .stopping)
+
+        fixture.coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "End Voice", "Quit"])
+        XCTAssertFalse(menu.items[1].isEnabled)
+
+        fixture.voice.consume(
+            .closed(threadID: "task", reason: .requested),
+            selectedThreadID: "task"
+        )
+        await fixture.voice.waitForTerminalHostDisposal()
+    }
+
+    func testWorkspaceSleepAndSessionLockEndVoiceWithoutWakeRestart() async {
+        let fixture = CharacterPanelCoordinatorFixture()
+        defer { fixture.dispose() }
+        let notifications = NSWorkspace.shared.notificationCenter
+
+        for endNotification in [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            XCTAssertTrue(
+                fixture.voice.start(
+                    threadID: "task",
+                    remote: CharacterPanelVoiceRemote()
+                )
+            )
+            notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+            XCTAssertEqual(fixture.voice.state, .requestingPermission)
+
+            notifications.post(name: endNotification, object: nil)
+            XCTAssertEqual(fixture.voice.state, .stopping)
+            await fixture.voice.waitForTerminalHostDisposal()
+            XCTAssertEqual(fixture.voice.state, .idle)
+        }
+    }
+
     func testCoordinatorMediaMountSurvivesActualConversationCollapseAndSettingsClose() async
         throws
     {
@@ -23,14 +99,7 @@ final class CharacterPanelTests: XCTestCase {
         defer { fixture.dispose() }
         XCTAssertTrue(
             fixture.voice.start(
-                context: LiveVoiceStartContext(
-                    connectionIsReady: true,
-                    availability: .available,
-                    threadID: "task",
-                    isSwitchingThread: false,
-                    isSubmittingInput: false,
-                    isTurnActive: false
-                ),
+                threadID: "task",
                 remote: CharacterPanelVoiceRemote()
             )
         )
@@ -157,6 +226,17 @@ final class CharacterPanelTests: XCTestCase {
         )
         return try XCTUnwrap(statusItem.menu)
     }
+
+    private func eventually(
+        attempts: Int = 200,
+        _ condition: () -> Bool
+    ) async {
+        for _ in 0..<attempts {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTFail("Condition did not become true")
+    }
 }
 
 @MainActor
@@ -175,15 +255,17 @@ private final class CharacterPanelCoordinatorFixture {
     init() {
         let recorder = recorder
         voice = LiveVoiceCoordinator(
-            hostFactory: { generation, mount, _ in
+            hostFactory: { generation, mount, eventHandler in
                 let host = CharacterPanelVoiceHost(
                     generation: generation,
-                    mount: mount
+                    mount: mount,
+                    eventHandler: eventHandler
                 )
                 recorder.hosts.append(host)
                 return host
             }
         )
+        voice.connectionDidReset(availability: .available)
         session = PetSession(
             serviceFactory: { fatalError("Unused service factory") },
             preferencesStore: CharacterPanelPetPreferencesStore(),
@@ -260,16 +342,21 @@ private final class CharacterPanelVoiceHost: VoiceMediaHosting {
     let generation: UInt64
     let mediaView = NSView()
     private weak var mount: (any VoiceMediaViewMounting)?
+    private let eventHandler: VoiceWebViewHost.EventHandler
 
-    init(generation: UInt64, mount: any VoiceMediaViewMounting) {
+    init(
+        generation: UInt64,
+        mount: any VoiceMediaViewMounting,
+        eventHandler: @escaping VoiceWebViewHost.EventHandler
+    ) {
         self.generation = generation
         self.mount = mount
+        self.eventHandler = eventHandler
         mount.mountVoiceMediaView(mediaView)
     }
 
     func requestOffer() async throws -> String {
-        try await Task.sleep(for: .seconds(3_600))
-        return "unused"
+        "offer"
     }
 
     func applyAnswer(_: String) async throws {}
@@ -285,5 +372,9 @@ private final class CharacterPanelVoiceHost: VoiceMediaHosting {
 
     func dispose() {
         mount?.unmountVoiceMediaView(mediaView)
+    }
+
+    func emit(_ event: VoiceMediaEvent) {
+        eventHandler(event)
     }
 }

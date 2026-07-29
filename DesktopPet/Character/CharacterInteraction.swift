@@ -73,67 +73,6 @@ enum CharacterPointerNormalization {
     }
 }
 
-enum CharacterMenuCommand: Equatable, Sendable {
-    case openPanel
-    case muteVoice
-    case unmuteVoice
-    case endVoice
-    case quit
-}
-
-enum CharacterStatusMenuPolicy {
-    static func commands(for state: LiveVoiceState) -> [CharacterMenuCommand] {
-        switch state {
-        case .unavailable, .idle, .failed:
-            [.openPanel, .quit]
-        case .requestingPermission, .connecting, .stopping:
-            [.openPanel, .endVoice, .quit]
-        case let .listening(muted), let .speaking(muted):
-            [
-                .openPanel,
-                muted ? .unmuteVoice : .muteVoice,
-                .endVoice,
-                .quit,
-            ]
-        }
-    }
-
-    static func isEnabled(
-        _ command: CharacterMenuCommand,
-        for state: LiveVoiceState
-    ) -> Bool {
-        !(command == .endVoice && state == .stopping)
-    }
-}
-
-@MainActor
-protocol CharacterVoiceSessionControlling: AnyObject {
-    func toggleVoiceMute()
-    func endVoice()
-}
-
-extension PetSession: CharacterVoiceSessionControlling {}
-
-@MainActor
-enum CharacterStatusMenuActionDispatcher {
-    @discardableResult
-    static func perform(
-        _ command: CharacterMenuCommand,
-        session: any CharacterVoiceSessionControlling
-    ) -> Bool {
-        switch command {
-        case .muteVoice, .unmuteVoice:
-            session.toggleVoiceMute()
-            return true
-        case .endVoice:
-            session.endVoice()
-            return true
-        case .openPanel, .quit:
-            return false
-        }
-    }
-}
-
 @MainActor
 protocol CharacterInteractionOverlayDelegate: AnyObject {
     func characterInteractionOverlayDidTogglePanel(_ overlay: CharacterInteractionOverlay)

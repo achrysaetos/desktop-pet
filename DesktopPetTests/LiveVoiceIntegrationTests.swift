@@ -1270,7 +1270,7 @@ private final class LiveVoiceIntegrationFixture {
                 .available
             )
         } else {
-            let reason = VoiceUnavailableReason.unsupportedCodexVersion(
+            let reason = LiveVoiceUnavailableReason.unsupportedCodexVersion(
                 expected: CodexVersionPolicy.verifiedVersion,
                 detected: initializedVersion
             )
@@ -1716,7 +1716,7 @@ private final class LiveVoiceIntegrationFixture {
             )
             XCTAssertEqual(session.liveVoice.state, .idle)
         } else {
-            let reason = VoiceUnavailableReason.unsupportedCodexVersion(
+            let reason = LiveVoiceUnavailableReason.unsupportedCodexVersion(
                 expected: CodexVersionPolicy.verifiedVersion,
                 detected: initializedVersion
             )
