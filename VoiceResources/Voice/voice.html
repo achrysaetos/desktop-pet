@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'sha256-TgEHtnm161bVHk5jRYi6ruKHeJOdOTKtpXHvDDZL1r0='; media-src 'self' blob:; connect-src 'none'; img-src 'none'; style-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; script-src 'sha256-6G20PX1WDqPq5nRyb+xnA5Cm8PLamz2DjXcxq/RySH0='; media-src 'self' blob:; connect-src 'none'; img-src 'none'; style-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Desktop Pet Voice Media</title>
 </head>
 <body>
@@ -35,7 +35,7 @@ function failureMessage(error, fallback) {
   return fallback;
 }
 
-function createVoiceRuntime({ adapter, emit }) {
+export function createVoiceRuntime({ adapter, emit }) {
   let active = null;
 
   function isCurrent(generation) {

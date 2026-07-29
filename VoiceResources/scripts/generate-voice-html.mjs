@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
-const runtimeExport = "export function createVoiceRuntime";
 const pageImport =
   'import { createVoiceRuntime } from "./voice-runtime.mjs";\n';
+const pageImportLine = pageImport.trimEnd();
 const usage =
   "Usage: generate-voice-html.mjs "
   + "--runtime <voice-runtime.mjs> "
@@ -38,28 +39,210 @@ function parseArguments(argumentsToParse) {
   return options;
 }
 
-function replaceExactlyOnce(source, needle, replacement, label) {
-  const pieces = source.split(needle);
-  if (pieces.length !== 2) {
-    throw new Error(`${label} must occur exactly once.`);
+function startsScriptEnd(source, index) {
+  return source.slice(index, index + 8).toLowerCase() === "</script";
+}
+
+function escapeInlineScriptEnds(source) {
+  let escaped = "";
+  let index = 0;
+  let canStartRegularExpression = true;
+
+  function appendScriptEndEscape() {
+    escaped += "<\\/";
+    index += 2;
   }
-  return pieces.join(replacement);
+
+  function appendQuotedString(quote) {
+    escaped += quote;
+    index += 1;
+    while (index < source.length) {
+      if (startsScriptEnd(source, index)) {
+        appendScriptEndEscape();
+        continue;
+      }
+      const character = source[index];
+      escaped += character;
+      index += 1;
+      if (character === "\\") {
+        if (index < source.length) {
+          escaped += source[index];
+          index += 1;
+        }
+      } else if (character === quote) {
+        return;
+      }
+    }
+  }
+
+  function appendComment(lineComment) {
+    const terminator = lineComment ? "\n" : "*/";
+    while (index < source.length) {
+      if (startsScriptEnd(source, index)) {
+        appendScriptEndEscape();
+        continue;
+      }
+      if (source.startsWith(terminator, index)) {
+        escaped += terminator;
+        index += terminator.length;
+        return;
+      }
+      escaped += source[index];
+      index += 1;
+    }
+  }
+
+  function appendTemplate() {
+    escaped += "`";
+    index += 1;
+    while (index < source.length) {
+      if (startsScriptEnd(source, index)) {
+        throw new Error(
+          "Raw </script sequences in template literals are ambiguous.",
+        );
+      }
+      const character = source[index];
+      escaped += character;
+      index += 1;
+      if (character === "\\") {
+        if (index < source.length) {
+          escaped += source[index];
+          index += 1;
+        }
+      } else if (character === "`") {
+        return;
+      }
+    }
+  }
+
+  function appendRegularExpression() {
+    let inCharacterClass = false;
+    escaped += "/";
+    index += 1;
+    while (index < source.length) {
+      if (startsScriptEnd(source, index)) {
+        throw new Error(
+          "Raw </script sequences in executable code are ambiguous.",
+        );
+      }
+      const character = source[index];
+      escaped += character;
+      index += 1;
+      if (character === "\\") {
+        if (index < source.length) {
+          escaped += source[index];
+          index += 1;
+        }
+      } else if (character === "[") {
+        inCharacterClass = true;
+      } else if (character === "]") {
+        inCharacterClass = false;
+      } else if (character === "/" && !inCharacterClass) {
+        while (/[a-z]/i.test(source[index] ?? "")) {
+          escaped += source[index];
+          index += 1;
+        }
+        return;
+      }
+    }
+  }
+
+  while (index < source.length) {
+    if (startsScriptEnd(source, index)) {
+      throw new Error(
+        "Raw </script sequences in executable code are ambiguous.",
+      );
+    }
+
+    const character = source[index];
+    if (character === "'" || character === '"') {
+      appendQuotedString(character);
+      canStartRegularExpression = false;
+      continue;
+    }
+    if (character === "`") {
+      appendTemplate();
+      canStartRegularExpression = false;
+      continue;
+    }
+    if (character === "/" && source[index + 1] === "/") {
+      escaped += "//";
+      index += 2;
+      appendComment(true);
+      continue;
+    }
+    if (character === "/" && source[index + 1] === "*") {
+      escaped += "/*";
+      index += 2;
+      appendComment(false);
+      continue;
+    }
+    if (character === "/" && canStartRegularExpression) {
+      appendRegularExpression();
+      canStartRegularExpression = false;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(character)) {
+      const start = index;
+      index += 1;
+      while (/[A-Za-z0-9_$]/.test(source[index] ?? "")) {
+        index += 1;
+      }
+      const word = source.slice(start, index);
+      escaped += word;
+      canStartRegularExpression = new Set([
+        "await",
+        "case",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "new",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+      ]).has(word);
+      continue;
+    }
+    if (/[0-9]/.test(character)) {
+      const start = index;
+      index += 1;
+      while (/[0-9A-Fa-f_xXob.eE+-]/.test(source[index] ?? "")) {
+        index += 1;
+      }
+      escaped += source.slice(start, index);
+      canStartRegularExpression = false;
+      continue;
+    }
+
+    escaped += character;
+    index += 1;
+    if (/[)\]}]/.test(character)) {
+      canStartRegularExpression = false;
+    } else if (!/\s/.test(character) && character !== ".") {
+      canStartRegularExpression = true;
+    }
+  }
+  return escaped;
 }
 
 function makeInlineModule(runtimeSource, pageSource) {
   if (!pageSource.startsWith(pageImport)) {
     throw new Error("voice-page.mjs must import the runtime on its first line.");
   }
-  const runtimeBody = replaceExactlyOnce(
-    runtimeSource,
-    runtimeExport,
-    "function createVoiceRuntime",
-    "The createVoiceRuntime export",
-  ).trimEnd();
+  const pageLines = pageSource.split(/\r?\n/);
+  if (pageLines.filter((line) => line === pageImportLine).length !== 1) {
+    throw new Error(
+      "voice-page.mjs must contain exactly one runtime import declaration.",
+    );
+  }
+  const runtimeBody = runtimeSource.trimEnd();
   const pageBody = pageSource.slice(pageImport.length).trim();
-  return `${runtimeBody}\n\n${pageBody}\n`.replace(
-    /<(?=\/script)/gi,
-    "<\\",
+  return escapeInlineScriptEnds(
+    `${runtimeBody}\n\n${pageBody}\n`,
   );
 }
 
@@ -90,9 +273,9 @@ const [runtimeSource, pageSource] = await Promise.all([
   readFile(options.page, "utf8"),
 ]);
 const generatedHTML = makeVoiceHTML(runtimeSource, pageSource);
+const generatedBytes = Buffer.from(generatedHTML, "utf8");
 
 if (options.check) {
-  const generatedBytes = Buffer.from(generatedHTML, "utf8");
   let existingBytes;
   try {
     existingBytes = await readFile(options.output);
@@ -106,5 +289,24 @@ if (options.check) {
     process.exitCode = 1;
   }
 } else {
-  await writeFile(options.output, generatedHTML, "utf8");
+  const temporaryOutput = join(
+    dirname(options.output),
+    `.${basename(options.output)}.${process.pid}.${randomUUID()}.tmp`,
+  );
+  try {
+    await writeFile(temporaryOutput, generatedBytes, { flag: "wx" });
+    await rename(temporaryOutput, options.output);
+  } catch (error) {
+    try {
+      await unlink(temporaryOutput);
+    } catch (cleanupError) {
+      if (cleanupError?.code !== "ENOENT") {
+        throw new AggregateError(
+          [error, cleanupError],
+          `Failed to publish ${options.output} and clean up its temporary file.`,
+        );
+      }
+    }
+    throw error;
+  }
 }

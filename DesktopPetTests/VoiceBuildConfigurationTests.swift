@@ -33,6 +33,7 @@ final class VoiceBuildConfigurationTests: XCTestCase {
         for line in targetConfigurationLines {
             XCTAssertTrue(line.contains(expectedSetting))
             XCTAssertTrue(line.contains("ENABLE_APP_SANDBOX = NO;"))
+            XCTAssertTrue(line.contains("ENABLE_USER_SCRIPT_SANDBOXING = YES;"))
             XCTAssertFalse(line.contains("ENABLE_HARDENED_RUNTIME = YES;"))
             XCTAssertFalse(line.contains("CODE_SIGN_ENTITLEMENTS"))
         }
@@ -69,7 +70,7 @@ final class VoiceBuildConfigurationTests: XCTestCase {
         )
         XCTAssertEqual(
             try paths(named: "outputPaths", in: phase),
-            ["$(SRCROOT)/VoiceResources/Voice/voice.html"]
+            ["$(TEMP_DIR)/voice.html"]
         )
         XCTAssertTrue(phase.contains("--runtime"))
         XCTAssertTrue(phase.contains("--page"))
@@ -77,6 +78,10 @@ final class VoiceBuildConfigurationTests: XCTestCase {
         XCTAssertFalse(phase.contains("alwaysOutOfDate"))
         XCTAssertFalse(phase.contains("VoiceResources/Voice/voice-runtime.mjs"))
         XCTAssertFalse(phase.contains("VoiceResources/Voice/voice-page.mjs"))
+        XCTAssertFalse(phase.contains("VoiceResources/Voice/voice.html"))
+        XCTAssertTrue(project.contains("/* Copy Voice Resource */"))
+        XCTAssertTrue(project.contains("dstPath = Voice;"))
+        XCTAssertTrue(project.contains("path = \"$(TEMP_DIR)/voice.html\";"))
     }
 
     func testBuiltTestHostAppContainsGeneratedVoiceDocumentAndMicrophonePolicy() throws {

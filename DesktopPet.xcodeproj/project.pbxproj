@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		F00000000000000000000050 /* Voice in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000051 /* Voice */; };
+		F00000000000000000000050 /* voice.html in Copy Voice Resource */ = {isa = PBXBuildFile; fileRef = F00000000000000000000051 /* voice.html */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -23,8 +23,22 @@
 /* Begin PBXFileReference section */
 		F00000000000000000000002 /* DesktopPet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DesktopPet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000003 /* DesktopPetTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DesktopPetTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		F00000000000000000000051 /* Voice */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Voice; path = VoiceResources/Voice; sourceTree = "<group>"; };
+		F00000000000000000000051 /* voice.html */ = {isa = PBXFileReference; explicitFileType = text.html; includeInIndex = 0; name = voice.html; path = "$(TEMP_DIR)/voice.html"; sourceTree = "<absolute>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		F00000000000000000000053 /* Copy Voice Resource */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Voice;
+			dstSubfolderSpec = 7;
+			files = (
+				F00000000000000000000050 /* voice.html in Copy Voice Resource */,
+			);
+			name = "Copy Voice Resource";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		F00000000000000000000004 /* DesktopPet */ = {
@@ -62,7 +76,7 @@
 			children = (
 				F00000000000000000000004 /* DesktopPet */,
 				F00000000000000000000005 /* DesktopPetTests */,
-				F00000000000000000000051 /* Voice */,
+				F00000000000000000000051 /* voice.html */,
 				F00000000000000000000007 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -87,6 +101,7 @@
 				F00000000000000000000011 /* Frameworks */,
 				F00000000000000000000052 /* Generate Voice Resources */,
 				F00000000000000000000013 /* Resources */,
+				F00000000000000000000053 /* Copy Voice Resource */,
 				F00000000000000000000017 /* Build Character Resources */,
 			);
 			buildRules = (
@@ -166,7 +181,7 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		F00000000000000000000013 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F00000000000000000000050 /* Voice in Resources */,); runOnlyForDeploymentPostprocessing = 0; };
+		F00000000000000000000013 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		F00000000000000000000016 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
@@ -187,11 +202,11 @@
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(SRCROOT)/VoiceResources/Voice/voice.html",
+				"$(TEMP_DIR)/voice.html",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "/usr/bin/env node \"${SRCROOT}/VoiceResources/scripts/generate-voice-html.mjs\" --runtime \"${SRCROOT}/VoiceResources/Source/voice-runtime.mjs\" --page \"${SRCROOT}/VoiceResources/Source/voice-page.mjs\" --output \"${SRCROOT}/VoiceResources/Voice/voice.html\"\n";
+			shellScript = "/usr/bin/env node \"${SRCROOT}/VoiceResources/scripts/generate-voice-html.mjs\" --runtime \"${SRCROOT}/VoiceResources/Source/voice-runtime.mjs\" --page \"${SRCROOT}/VoiceResources/Source/voice-page.mjs\" --output \"${TEMP_DIR}/voice.html\"\n";
 			showEnvVarsInLog = 0;
 		};
 		F00000000000000000000017 /* Build Character Resources */ = {
