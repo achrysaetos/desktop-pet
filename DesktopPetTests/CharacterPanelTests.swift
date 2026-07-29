@@ -11,9 +11,10 @@ final class CharacterPanelTests: XCTestCase {
 
         XCTAssertEqual(menu.numberOfItems, 0)
 
-        fixture.coordinator.menuNeedsUpdate(menu)
+        menu.delegate?.menuNeedsUpdate?(menu)
 
-        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "Quit"])
+        XCTAssertNotNil(menu.items.first { $0.title == "Open Conversation" })
+        XCTAssertNil(menu.items.first { $0.title == "End Voice" })
     }
 
     func testStatusMenuRendersAndPerformsLiveVoiceActionsDirectly() async throws {
@@ -25,16 +26,14 @@ final class CharacterPanelTests: XCTestCase {
         XCTAssertTrue(fixture.voice.start(threadID: "task", remote: remote))
         let host = try XCTUnwrap(fixture.hosts.first)
 
-        fixture.coordinator.menuNeedsUpdate(menu)
+        menu.delegate?.menuNeedsUpdate?(menu)
         XCTAssertEqual(fixture.voice.state, .requestingPermission)
-        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "End Voice", "Quit"])
-        XCTAssertTrue(menu.items[1].isEnabled)
+        XCTAssertTrue(try menuItem("End Voice", in: menu).isEnabled)
 
         host.emit(.captureStarted(generation: host.generation))
-        fixture.coordinator.menuNeedsUpdate(menu)
+        menu.delegate?.menuNeedsUpdate?(menu)
         XCTAssertEqual(fixture.voice.state, .connecting)
-        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "End Voice", "Quit"])
-        XCTAssertTrue(menu.items[1].isEnabled)
+        XCTAssertTrue(try menuItem("End Voice", in: menu).isEnabled)
 
         fixture.voice.consume(
             .started(threadID: "task", sessionID: "task", version: .v3),
@@ -49,27 +48,23 @@ final class CharacterPanelTests: XCTestCase {
             fixture.voice.state == .listening(muted: false)
         }
 
-        fixture.coordinator.menuNeedsUpdate(menu)
-        XCTAssertEqual(
-            menu.items.map(\.title),
-            ["Open Panel", "Mute", "End Voice", "Quit"]
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.performActionForItem(
+            at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Mute" })
         )
-        menu.performActionForItem(at: 1)
         await eventually {
             fixture.voice.state == .listening(muted: true)
         }
 
-        fixture.coordinator.menuNeedsUpdate(menu)
-        XCTAssertEqual(
-            menu.items.map(\.title),
-            ["Open Panel", "Unmute", "End Voice", "Quit"]
+        menu.delegate?.menuNeedsUpdate?(menu)
+        XCTAssertNotNil(menu.items.first { $0.title == "Unmute" })
+        menu.performActionForItem(
+            at: try XCTUnwrap(menu.items.firstIndex { $0.title == "End Voice" })
         )
-        menu.performActionForItem(at: 2)
         XCTAssertEqual(fixture.voice.state, .stopping)
 
-        fixture.coordinator.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "End Voice", "Quit"])
-        XCTAssertFalse(menu.items[1].isEnabled)
+        menu.delegate?.menuNeedsUpdate?(menu)
+        XCTAssertFalse(try menuItem("End Voice", in: menu).isEnabled)
 
         fixture.voice.consume(
             .closed(threadID: "task", reason: .requested),
@@ -103,9 +98,7 @@ final class CharacterPanelTests: XCTestCase {
         }
     }
 
-    func testCoordinatorMediaMountSurvivesActualConversationCollapseAndSettingsClose() async
-        throws
-    {
+    func testCoordinatorMediaMountSurvivesConversationActivation() async throws {
         let fixture = CharacterPanelCoordinatorFixture()
         defer { fixture.dispose() }
         XCTAssertTrue(
@@ -118,13 +111,9 @@ final class CharacterPanelTests: XCTestCase {
         let mountedSuperview = try XCTUnwrap(host.mediaView.superview)
         XCTAssertTrue(host.mediaView.window is CharacterPanel)
 
-        fixture.coordinator.characterInteractionOverlayDidRequestOpenPanel(
+        fixture.coordinator.characterInteractionOverlayDidRequestConversation(
             CharacterInteractionOverlay(frame: .zero)
         )
-        XCTAssertTrue(host.mediaView.superview === mountedSuperview)
-        XCTAssertTrue(host.mediaView.window is CharacterPanel)
-
-        fixture.session.setCollapsed(true)
         XCTAssertTrue(host.mediaView.superview === mountedSuperview)
         XCTAssertTrue(host.mediaView.window is CharacterPanel)
 
@@ -132,7 +121,7 @@ final class CharacterPanelTests: XCTestCase {
         await fixture.voice.waitForTerminalHostDisposal()
     }
 
-    func testVoiceMediaMountIsOnePointTransparentInertAndBelowInteractionOverlay() throws {
+    func testVoiceMediaMountIsOnePointTransparentInertAndBelowRenderer() throws {
         let panel = makePanel()
         defer { panel.close() }
         let mediaView = NSView()
@@ -147,11 +136,11 @@ final class CharacterPanelTests: XCTestCase {
         XCTAssertTrue(mediaView.isAccessibilityHidden())
         XCTAssertLessThan(
             try XCTUnwrap(contentView.subviews.firstIndex { $0 === mediaView }),
-            try XCTUnwrap(contentView.subviews.firstIndex { $0 === panel.interactionOverlay })
+            try XCTUnwrap(contentView.subviews.firstIndex { $0 === panel.rendererView })
         )
         XCTAssertTrue(
             contentView.hitTest(NSPoint(x: contentView.bounds.maxX - 0.5, y: 0.5))
-                === panel.interactionOverlay
+                === panel.rendererView
         )
 
         let constraints = contentView.constraints + mediaView.constraints
@@ -238,6 +227,10 @@ final class CharacterPanelTests: XCTestCase {
         return try XCTUnwrap(statusItem.menu)
     }
 
+    private func menuItem(_ title: String, in menu: NSMenu) throws -> NSMenuItem {
+        try XCTUnwrap(menu.items.first { $0.title == title })
+    }
+
     private func eventually(
         attempts: Int = 200,
         _ condition: () -> Bool
@@ -255,7 +248,7 @@ private final class CharacterPanelCoordinatorFixture {
     let recorder = CharacterPanelVoiceHostRecorder()
     let voice: LiveVoiceCoordinator
     let session: PetSession
-    let petPanelController: PetPanelController
+    let attentionPanelController: AttentionPanelController
     let coordinator: CharacterCoordinator
     private var disposed = false
 
@@ -282,15 +275,10 @@ private final class CharacterPanelCoordinatorFixture {
             preferencesStore: CharacterPanelPetPreferencesStore(),
             liveVoice: voice
         )
-        let settingsModel = CharacterSettingsModel()
-        petPanelController = PetPanelController(
-            session: session,
-            characterSettings: settingsModel
-        )
+        attentionPanelController = AttentionPanelController(session: session)
         coordinator = CharacterCoordinator(
             session: session,
-            petPanelController: petPanelController,
-            settingsModel: settingsModel,
+            attentionPanelController: attentionPanelController,
             preferencesStore: CharacterPanelPreferencesStore(),
             legacyPositionStore: CharacterPanelLegacyPositionStore(),
             bundle: Bundle(for: CharacterPanelTests.self)
@@ -301,7 +289,7 @@ private final class CharacterPanelCoordinatorFixture {
         guard !disposed else { return }
         disposed = true
         coordinator.dispose()
-        petPanelController.panel.orderOut(nil)
+        attentionPanelController.panel.orderOut(nil)
     }
 }
 
@@ -314,7 +302,7 @@ private final class CharacterPanelPetPreferencesStore:
     PetPreferencesStoring,
     @unchecked Sendable
 {
-    private var preferences = PetPreferences(isCollapsed: false)
+    private var preferences = PetPreferences()
 
     func load() -> PetPreferences {
         preferences

@@ -137,9 +137,10 @@ persistent motion must also pass a manual loop-seam review before its catalog
 entry is accepted for production.
 
 Renderer failure is intentionally nonfatal to the desktop app. The native
-status menu exposes **Retry Character** after fallback while the Codex session,
-panel, and pending requests continue operating. For a build-time failure, run
-`npm run check` first. If an embedded freshness check fails, run
+shared menu exposes **Retry Character** in its **Character** submenu after
+fallback while the Codex session, attention panel, and pending requests continue
+operating. For a build-time failure, run `npm run check` first. If an embedded
+freshness check fails, run
 `npm run sync:embedded`, inspect the generated diff, and run the check again. A
 missing dependency affects renderer development only; use the explicit
 bootstrap command above. It does not prevent a normal Xcode build from staging

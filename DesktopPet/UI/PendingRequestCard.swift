@@ -274,6 +274,14 @@ private struct UserInputRequestCard: View {
             }
             .controlSize(.small)
         }
+        .onChange(of: request) { _, _ in
+            selections = Dictionary(
+                uniqueKeysWithValues: questions.map {
+                    ($0.id, $0.options.first?.label ?? "")
+                }
+            )
+            freeText = [:]
+        }
     }
 
     private func binding(
@@ -333,6 +341,11 @@ private struct MCPRequestCard: View {
                 Button("Cancel", role: .destructive) { answer(action: .cancel, content: nil) }
             }
             .controlSize(.small)
+        }
+        .onChange(of: request) { _, _ in
+            values = descriptor.initialValues
+            rawJSON = "{}"
+            validationError = nil
         }
     }
 

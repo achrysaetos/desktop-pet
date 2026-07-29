@@ -1052,7 +1052,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             fixture.session.responseText,
             String(describing: fixture.session.presentationState),
             String(describing: fixture.session.pendingRequests),
-            String(describing: fixture.session.toolActivity),
             String(describing: fixture.session.recentThreads),
             String(describing: surface.messages),
             String(describing: fixture.session.lastError),
@@ -1154,7 +1153,6 @@ private final class LiveVoiceIntegrationFixture {
             PetPreferences(
                 selectedFolderPath: "/tmp",
                 threadID: nil,
-                isCollapsed: false,
                 keepsLatestReplyVisible: true,
                 voiceDisclosureID: LiveVoiceDisclosure.currentID
             )
@@ -1507,7 +1505,6 @@ private final class LiveVoiceIntegrationFixture {
         try await answerDiscovery()
         await resume.value
         XCTAssertEqual(session.threadInfo?.id, "recent-thread")
-        XCTAssertEqual(session.resumedThreadInfo?.id, "recent-thread")
         exercisedTextOperations.insert(.newAndResume)
     }
 

@@ -6,7 +6,6 @@ import SwiftUI
 protocol CharacterConversationControlling: AnyObject {
     func activateFromCharacter()
     func collapse()
-    func setSettingsPresented(_ presented: Bool)
     func setAnchor(characterFrame: NSRect, visibleFrame: NSRect)
     func dispose()
 }
@@ -106,7 +105,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private var submittedInterrupt: (taskID: String, turnID: String)?
     private var observedTaskID: String?
     private var hasScrollableReply = false
-    private var settingsPresented = false
     private var disposed = false
 
     init(
@@ -141,7 +139,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     func activateFromCharacter() {
-        guard !disposed, session.presentationState.pendingAttentionRequests.isEmpty else {
+        guard !disposed, session.pendingRequests.isEmpty else {
             return
         }
         let requestedTaskID = session.threadInfo?.id
@@ -160,7 +158,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 !self.disposed,
                 self.model.state == .composing,
                 requestedTaskID == self.session.threadInfo?.id,
-                self.session.presentationState.pendingAttentionRequests.isEmpty
+                self.session.pendingRequests.isEmpty
             else { return }
             self.panel.makeKeyAndOrderFront(nil)
             self.requestComposerFocus(requestedTaskID: requestedTaskID)
@@ -171,12 +169,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     func collapse() {
         guard !disposed else { return }
         collapseSurface(resignKey: true)
-    }
-
-    func setSettingsPresented(_ presented: Bool) {
-        guard !disposed, settingsPresented != presented else { return }
-        settingsPresented = presented
-        updatePanelPresentation()
     }
 
     private func collapseSurface(resignKey: Bool) {
@@ -195,7 +187,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private func collapseFromFocusLoss() {
         guard
             !disposed,
-            !settingsPresented,
             model.state == .composing || model.state == .waiting
         else { return }
         collapseSurface(resignKey: false)
@@ -268,14 +259,20 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func observeState() {
+        session.$pendingRequests
+            .map { !$0.isEmpty }
+            .removeDuplicates()
+            .sink { [weak self] hasPendingRequest in
+                guard hasPendingRequest else { return }
+                self?.collapse()
+            }
+            .store(in: &cancellables)
+
         session.$presentationState
             .throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
                 guard presentation.taskID == self.observedTaskID else { return }
-                if !presentation.pendingAttentionRequests.isEmpty {
-                    self.collapse()
-                }
                 self.model.consume(presentation, responseText: { [weak self] in
                     self?.session.responseText ?? ""
                 })
@@ -285,9 +282,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         session.$presentationState
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
-                if !presentation.pendingAttentionRequests.isEmpty {
-                    self.collapse()
-                }
                 guard presentation.taskID != self.observedTaskID else { return }
                 self.observedTaskID = presentation.taskID
                 self.model.consume(presentation, responseText: { [weak session] in
@@ -493,7 +487,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             collapse()
             return
         }
-        guard session.presentationState.pendingAttentionRequests.isEmpty else {
+        guard session.pendingRequests.isEmpty else {
             collapse()
             return
         }
@@ -514,7 +508,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             panelIsKey: panel.isKeyWindow,
             submittedTaskID: waitingTaskID,
             currentTaskID: session.threadInfo?.id,
-            hasAttention: !session.presentationState.pendingAttentionRequests.isEmpty,
+            hasAttention: !session.pendingRequests.isEmpty,
             isDisposed: disposed
         )
         let completedTaskID = waitingTaskID
@@ -537,7 +531,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 self.model.state == .composing,
                 self.panel.isKeyWindow,
                 completedTaskID == self.session.threadInfo?.id,
-                self.session.presentationState.pendingAttentionRequests.isEmpty
+                self.session.pendingRequests.isEmpty
             else { return }
             self.requestComposerFocus(requestedTaskID: completedTaskID)
         }
@@ -549,7 +543,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             panelIsKey: panel.isKeyWindow,
             requestedTaskID: requestedTaskID,
             currentTaskID: session.threadInfo?.id,
-            hasAttention: !session.presentationState.pendingAttentionRequests.isEmpty,
+            hasAttention: !session.pendingRequests.isEmpty,
             isDisposed: disposed
         )
         panelState.canFocusComposer = canFocus
@@ -569,7 +563,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             panelIsKey: panel.isKeyWindow,
             requestedTaskID: composerFocusTaskID,
             currentTaskID: session.threadInfo?.id,
-            hasAttention: !session.presentationState.pendingAttentionRequests.isEmpty,
+            hasAttention: !session.pendingRequests.isEmpty,
             isDisposed: disposed
         )
         guard !remainsEligible else { return }
@@ -579,11 +573,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
     private func updatePanelPresentation() {
         guard !disposed, panel != nil else { return }
-        guard !settingsPresented else {
-            panel.makeFirstResponder(nil)
-            panel.orderOut(nil)
-            return
-        }
         switch model.state {
         case .hidden:
             composerFocusTaskID = nil

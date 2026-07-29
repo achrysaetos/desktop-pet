@@ -128,7 +128,29 @@ final class ConversationComposerTests: XCTestCase {
         }
     }
 
-    func testAvailabilityAllowsOnlyIdleSend() {
+    func testAvailabilityExplainsCurrentMenuBasedRecovery() {
+        XCTAssertEqual(
+            ConversationComposerInputs(
+                isConnected: false,
+                hasTask: false,
+                isSwitchingTask: false,
+                isSubmitting: false,
+                isTurnActive: false
+            ).availability,
+            .unavailable("Desktop Pet is not connected.")
+        )
+
+        XCTAssertEqual(
+            ConversationComposerInputs(
+                isConnected: true,
+                hasTask: false,
+                isSwitchingTask: false,
+                isSubmitting: false,
+                isTurnActive: false
+            ).availability,
+            .unavailable("Choose a workspace from the Task menu.")
+        )
+
         let ready = ConversationComposerInputs(
             isConnected: true,
             hasTask: true,
@@ -142,7 +164,7 @@ final class ConversationComposerTests: XCTestCase {
         active.isTurnActive = true
         XCTAssertEqual(
             active.availability,
-            .unavailable("This task is active elsewhere. Open Activity for details.")
+            .unavailable("This task is active elsewhere.")
         )
     }
 
