@@ -25,7 +25,7 @@ function failureMessage(error, fallback) {
   return fallback;
 }
 
-export function createVoiceRuntime({ adapter, emit }) {
+function createVoiceRuntime({ adapter, emit }) {
   let active = null;
 
   function isCurrent(generation) {
@@ -238,3 +238,41 @@ export function createVoiceRuntime({ adapter, emit }) {
 
   return Object.freeze({ start, applyAnswer, setMuted, stopMedia, closeTransport });
 }
+
+globalThis.createVoiceRuntime = createVoiceRuntime;
+
+function installBrowserBridge() {
+  const handler =
+    globalThis.webkit?.messageHandlers?.desktopPetVoice;
+  const audioElement = globalThis.document?.getElementById(
+    "remote-audio",
+  );
+  if (!handler || !audioElement) return;
+
+  const runtime = createVoiceRuntime({
+    adapter: {
+      getUserMedia: (constraints) =>
+        navigator.mediaDevices.getUserMedia(constraints),
+      createPeerConnection: () => new RTCPeerConnection(),
+      createMediaStream: (tracks) => new MediaStream(tracks),
+      audioElement,
+    },
+    emit: (message) => handler.postMessage(message),
+  });
+
+  globalThis.desktopPetVoice = Object.freeze({
+    start: (generation) => runtime.start(generation),
+    applyAnswer: (generation, sdp) =>
+      runtime.applyAnswer(generation, sdp),
+    setMuted: (generation, muted) =>
+      runtime.setMuted(generation, muted),
+    stopMedia: (generation) => runtime.stopMedia(generation),
+    closeTransport: (generation) =>
+      runtime.closeTransport(generation),
+  });
+  globalThis.dispatchEvent(
+    new Event("desktopPetVoiceReady"),
+  );
+}
+
+installBrowserBridge();

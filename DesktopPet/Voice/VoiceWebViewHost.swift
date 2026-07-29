@@ -452,6 +452,10 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
 
     static let handlerName = "desktopPetVoice"
     private static let maximumSDPBytes = 256 * 1024
+    private static let requiredResourceNames: Set<String> = [
+        "voice.html",
+        "voice-runtime.mjs",
+    ]
 
     let generation: UInt64
     let documentURL: URL
@@ -558,13 +562,45 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
 
     static func resourceURL(in bundle: Bundle) -> URL? {
         guard
-            let documentURL = bundle.url(
-                forResource: "voice",
-                withExtension: "html",
-                subdirectory: "Voice"
-            )?.standardizedFileURL,
-            documentURL.isFileURL,
-            documentURL.lastPathComponent == "voice.html"
+            let resourceURL = bundle.resourceURL,
+            resourceURL.isFileURL
+        else { return nil }
+
+        let voiceDirectory = resourceURL
+            .appendingPathComponent("Voice", isDirectory: true)
+            .standardizedFileURL
+        let resourceKeys: Set<URLResourceKey> = [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+        ]
+        guard
+            let resources = try? FileManager.default.contentsOfDirectory(
+                at: voiceDirectory,
+                includingPropertiesForKeys: Array(resourceKeys),
+                options: [.skipsHiddenFiles]
+            ),
+            resources.count == requiredResourceNames.count,
+            Set(resources.map(\.lastPathComponent))
+                == requiredResourceNames
+        else { return nil }
+
+        for url in resources {
+            guard
+                url.deletingLastPathComponent().standardizedFileURL
+                    == voiceDirectory,
+                let values = try? url.resourceValues(
+                    forKeys: resourceKeys
+                ),
+                values.isRegularFile == true,
+                values.isSymbolicLink != true
+            else { return nil }
+        }
+
+        let documentURL = voiceDirectory
+            .appendingPathComponent("voice.html")
+            .standardizedFileURL
+        guard
+            documentURL.deletingLastPathComponent() == voiceDirectory
         else { return nil }
         return documentURL
     }

@@ -44,6 +44,88 @@ final class VoiceWebViewHostTests: XCTestCase {
         XCTAssertTrue(mount.mountedViews.isEmpty)
     }
 
+    func testMissingRuntimeReturnsNilBeforeMounting() throws {
+        let fixture = try VoiceBundleFixture()
+        defer { fixture.remove() }
+        try FileManager.default.removeItem(
+            at: fixture.voiceDirectory.appendingPathComponent(
+                "voice-runtime.mjs"
+            )
+        )
+        let mount = VoiceMountSpy()
+
+        let host = VoiceWebViewHost(
+            generation: 1,
+            bundle: fixture.bundle,
+            mount: mount,
+            eventHandler: { _ in },
+            operationsFactory: { _ in VoiceOperationsFake() },
+            sleep: { _ in }
+        )
+        defer { host?.dispose() }
+
+        XCTAssertNil(host)
+        XCTAssertTrue(mount.mountedViews.isEmpty)
+    }
+
+    func testExtraVisibleVoiceResourceReturnsNilBeforeMounting() throws {
+        let fixture = try VoiceBundleFixture()
+        defer { fixture.remove() }
+        try "unexpected".write(
+            to: fixture.voiceDirectory.appendingPathComponent("extra.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let mount = VoiceMountSpy()
+
+        let host = VoiceWebViewHost(
+            generation: 1,
+            bundle: fixture.bundle,
+            mount: mount,
+            eventHandler: { _ in },
+            operationsFactory: { _ in VoiceOperationsFake() },
+            sleep: { _ in }
+        )
+        defer { host?.dispose() }
+
+        XCTAssertNil(host)
+        XCTAssertTrue(mount.mountedViews.isEmpty)
+    }
+
+    func testSymlinkedCanonicalVoiceResourcesReturnNilBeforeMounting() throws {
+        for name in ["voice.html", "voice-runtime.mjs"] {
+            let fixture = try VoiceBundleFixture()
+            defer { fixture.remove() }
+            let target = fixture.root.appendingPathComponent("target-\(name)")
+            try "safe fixture".write(
+                to: target,
+                atomically: true,
+                encoding: .utf8
+            )
+            let canonical = fixture.voiceDirectory
+                .appendingPathComponent(name)
+            try FileManager.default.removeItem(at: canonical)
+            try FileManager.default.createSymbolicLink(
+                at: canonical,
+                withDestinationURL: target
+            )
+            let mount = VoiceMountSpy()
+
+            let host = VoiceWebViewHost(
+                generation: 1,
+                bundle: fixture.bundle,
+                mount: mount,
+                eventHandler: { _ in },
+                operationsFactory: { _ in VoiceOperationsFake() },
+                sleep: { _ in }
+            )
+            host?.dispose()
+
+            XCTAssertNil(host, name)
+            XCTAssertTrue(mount.mountedViews.isEmpty, name)
+        }
+    }
+
     func testMountedMediaSurfaceIsOnePointTransparentInertAndInaccessible() throws {
         let fixture = try VoiceBundleFixture()
         defer { fixture.remove() }
@@ -986,6 +1068,33 @@ final class VoiceWebViewHostTests: XCTestCase {
     func testBuiltVoicePagePublishesAdapter() async throws {
         let documentURL = try XCTUnwrap(VoiceWebViewHost.resourceURL(in: .main))
         let controller = WKUserContentController()
+        let bridge = VoiceMessageCapture()
+        controller.add(
+            bridge,
+            contentWorld: .page,
+            name: VoiceWebViewHost.handlerName
+        )
+        controller.addUserScript(
+            WKUserScript(
+                source: """
+                globalThis.__desktopPetVoiceReady = false;
+                globalThis.addEventListener(
+                  "desktopPetVoiceReady",
+                  () => { globalThis.__desktopPetVoiceReady = true; },
+                  { once: true }
+                );
+                """,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .page
+            )
+        )
+        defer {
+            controller.removeScriptMessageHandler(
+                forName: VoiceWebViewHost.handlerName,
+                contentWorld: .page
+            )
+        }
         let webView = WKWebView(
             frame: NSRect(x: 0, y: 0, width: 1, height: 1),
             configuration: VoiceWebViewHost.makeConfiguration(
@@ -1001,12 +1110,33 @@ final class VoiceWebViewHostTests: XCTestCase {
 
         await fulfillment(of: [load.finished], timeout: 5)
         let result = try await webView.callAsyncJavaScript(
-            VoiceJavaScriptCommand.bootstrap.invocation.body,
+            """
+            const voice = globalThis.desktopPetVoice;
+            return {
+              ready: globalThis.__desktopPetVoiceReady === true,
+              handler: !!globalThis.webkit?.messageHandlers?.desktopPetVoice,
+              audio: !!globalThis.document?.getElementById("remote-audio"),
+              script: globalThis.document?.querySelector(
+                'script[src="voice-runtime.mjs"]'
+              ) !== null,
+              adapter: !!voice
+                && typeof voice.start === "function"
+                && typeof voice.applyAnswer === "function"
+                && typeof voice.setMuted === "function"
+                && typeof voice.stopMedia === "function"
+                && typeof voice.closeTransport === "function"
+            };
+            """,
             arguments: [:],
             in: nil,
             contentWorld: .page
         )
-        XCTAssertTrue(isTrue(result))
+        let status = try XCTUnwrap(result as? [String: Any])
+        XCTAssertTrue(isTrue(status["handler"]))
+        XCTAssertTrue(isTrue(status["audio"]))
+        XCTAssertTrue(isTrue(status["script"]))
+        XCTAssertTrue(isTrue(status["ready"]))
+        XCTAssertTrue(isTrue(status["adapter"]))
         webView.stopLoading()
         webView.navigationDelegate = nil
     }
@@ -1543,19 +1673,41 @@ private final class VoiceBundleFixture: @unchecked Sendable {
         )
         try plistData.write(to: contents.appendingPathComponent("Info.plist"))
 
-        let destination = voiceDirectory.appendingPathComponent("voice.html")
-        if
-            copyProductionResources,
-            let source = Bundle.main.url(
-                forResource: "voice",
-                withExtension: "html",
-                subdirectory: "Voice"
+        let htmlDestination = voiceDirectory
+            .appendingPathComponent("voice.html")
+        let runtimeDestination = voiceDirectory
+            .appendingPathComponent("voice-runtime.mjs")
+        if copyProductionResources {
+            let htmlSource = try XCTUnwrap(
+                Bundle.main.url(
+                    forResource: "voice",
+                    withExtension: "html",
+                    subdirectory: "Voice"
+                )
             )
-        {
-            try FileManager.default.copyItem(at: source, to: destination)
+            let runtimeSource = try XCTUnwrap(
+                Bundle.main.url(
+                    forResource: "voice-runtime",
+                    withExtension: "mjs",
+                    subdirectory: "Voice"
+                )
+            )
+            try FileManager.default.copyItem(
+                at: htmlSource,
+                to: htmlDestination
+            )
+            try FileManager.default.copyItem(
+                at: runtimeSource,
+                to: runtimeDestination
+            )
         } else {
             try "<html></html>".write(
-                to: destination,
+                to: htmlDestination,
+                atomically: true,
+                encoding: .utf8
+            )
+            try "export {};".write(
+                to: runtimeDestination,
                 atomically: true,
                 encoding: .utf8
             )

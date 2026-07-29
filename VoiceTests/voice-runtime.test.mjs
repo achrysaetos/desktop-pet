@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createVoiceRuntime } from "../VoiceResources/Source/voice-runtime.mjs";
+
+await import("../VoiceResources/Voice/voice-runtime.mjs");
+const { createVoiceRuntime } = globalThis;
 
 function deferred() {
   let resolve;
