@@ -2,7 +2,7 @@ import Foundation
 
 enum ConversationVoiceComposerPresentation: Equatable, Sendable {
     case text(failureHint: String?)
-    case voice(text: String, status: String?)
+    case voice(text: String)
 
     var isVoiceActive: Bool {
         if case .voice = self { return true }
@@ -10,12 +10,8 @@ enum ConversationVoiceComposerPresentation: Equatable, Sendable {
     }
 
     var displayText: String {
-        switch self {
-        case .text:
-            ""
-        case let .voice(text, status):
-            text.isEmpty ? status ?? "" : text
-        }
+        guard case let .voice(text) = self else { return "" }
+        return text
     }
 
     var failureHint: String? {
@@ -67,7 +63,7 @@ struct ConversationVoiceProjection {
 
         if userChanged, let caption = presentation.userCaption {
             activeRole = .user
-            composer = .voice(text: caption.text, status: nil)
+            composer = .voice(text: caption.text)
         }
 
         if assistantChanged, let caption = presentation.assistantCaption {
@@ -79,7 +75,7 @@ struct ConversationVoiceProjection {
         }
 
         if presentation.assistantIsSpeaking {
-            composer = .voice(text: "", status: nil)
+            composer = .voice(text: "")
             return nil
         }
 
@@ -87,17 +83,11 @@ struct ConversationVoiceProjection {
             case .stopping = presentation.state,
             presentation.userCaption == nil
         {
-            composer = .voice(
-                text: "",
-                status: statusText(for: presentation.state)
-            )
-        } else if case let .voice(text, _) = composer, !text.isEmpty {
-            composer = .voice(text: text, status: nil)
+            composer = .voice(text: "")
+        } else if case let .voice(text) = composer, !text.isEmpty {
+            composer = .voice(text: text)
         } else {
-            composer = .voice(
-                text: "",
-                status: statusText(for: presentation.state)
-            )
+            composer = .voice(text: "")
         }
         return nil
     }
@@ -146,7 +136,7 @@ struct ConversationVoiceProjection {
         now: Date
     ) -> ConversationDisplayMessage? {
         guard !caption.text.isEmpty else { return nil }
-        composer = .voice(text: "", status: nil)
+        composer = .voice(text: "")
 
         var message: ConversationDisplayMessage
         if
@@ -169,20 +159,5 @@ struct ConversationVoiceProjection {
         activeRole = .assistant
         assistantMessage = message
         return message
-    }
-
-    private func statusText(for state: LiveVoiceState) -> String? {
-        switch state {
-        case .requestingPermission:
-            "Requesting microphone permission…"
-        case .connecting:
-            "Connecting Live Voice…"
-        case let .listening(muted):
-            muted ? "Microphone muted" : "Listening…"
-        case .stopping:
-            "Stopping Live Voice…"
-        case .speaking, .unavailable, .idle, .failed:
-            nil
-        }
     }
 }

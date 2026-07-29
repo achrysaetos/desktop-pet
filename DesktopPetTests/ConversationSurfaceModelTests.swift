@@ -454,7 +454,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.messages.map(\.text), ["Old text reply."])
         XCTAssertEqual(
             model.voiceComposer,
-            .voice(text: "Question", status: nil)
+            .voice(text: "Question")
         )
 
         model.consumeVoice(
@@ -532,7 +532,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
         XCTAssertEqual(
             model.voiceComposer,
-            .voice(text: "Old private utterance", status: nil)
+            .voice(text: "Old private utterance")
         )
 
         model.consumeVoice(
@@ -544,7 +544,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
         XCTAssertEqual(
             model.voiceComposer,
-            .voice(text: "", status: "Stopping Live Voice…")
+            .voice(text: "")
         )
 
         model.consume(
@@ -559,7 +559,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
 
         XCTAssertEqual(
             model.voiceComposer,
-            .voice(text: "", status: "Stopping Live Voice…")
+            .voice(text: "")
         )
 
         model.consumeVoice(

@@ -2,6 +2,37 @@ import XCTest
 @testable import DesktopPet
 
 final class ConversationVoiceProjectionTests: XCTestCase {
+    func testVoiceLifecycleStatesNeverProduceComposerStatusText() {
+        let states: [LiveVoiceState] = [
+            .requestingPermission,
+            .connecting,
+            .listening(muted: false),
+            .listening(muted: true),
+            .speaking(muted: false),
+            .speaking(muted: true),
+            .stopping,
+        ]
+
+        for (offset, state) in states.enumerated() {
+            var projection = ConversationVoiceProjection()
+
+            XCTAssertNil(
+                projection.consume(
+                    presentation(state),
+                    now: Date(
+                        timeIntervalSinceReferenceDate:
+                            60_000 + Double(offset)
+                    )
+                )
+            )
+            XCTAssertEqual(
+                projection.composer,
+                .voice(text: ""),
+                String(describing: state)
+            )
+        }
+    }
+
     func testProjectsAlternatingVoiceTurnsIntoComposerAndStableReplyUpdates() throws {
         var projection = ConversationVoiceProjection()
         let start = Date(timeIntervalSinceReferenceDate: 10_000)
@@ -9,13 +40,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         XCTAssertNil(
             projection.consume(presentation(.requestingPermission), now: start)
         )
-        XCTAssertEqual(
-            projection.composer,
-            .voice(
-                text: "",
-                status: "Requesting microphone permission…"
-            )
-        )
+        XCTAssertEqual(projection.composer, .voice(text: ""))
 
         let userDelta = caption(.user, "Can you", revision: 1)
         XCTAssertNil(
@@ -29,7 +54,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         )
         XCTAssertEqual(
             projection.composer,
-            .voice(text: "Can you", status: nil)
+            .voice(text: "Can you")
         )
 
         let assistantDelta = caption(.assistant, "Yes", revision: 1)
@@ -48,7 +73,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
                 now: start.addingTimeInterval(2)
             )
         )
-        XCTAssertEqual(projection.composer, .voice(text: "", status: nil))
+        XCTAssertEqual(projection.composer, .voice(text: ""))
         XCTAssertEqual(firstReply.text, "Yes")
         XCTAssertNil(firstReply.finalizedAt)
 
@@ -96,7 +121,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         )
         XCTAssertEqual(
             projection.composer,
-            .voice(text: "Next", status: nil)
+            .voice(text: "Next")
         )
 
         let secondReply = try XCTUnwrap(
@@ -177,7 +202,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         )
         XCTAssertEqual(
             projection.composer,
-            .voice(text: "Old private utterance", status: nil)
+            .voice(text: "Old private utterance")
         )
 
         XCTAssertNil(
@@ -186,10 +211,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
                 now: start.addingTimeInterval(1)
             )
         )
-        XCTAssertEqual(
-            projection.composer,
-            .voice(text: "", status: "Stopping Live Voice…")
-        )
+        XCTAssertEqual(projection.composer, .voice(text: ""))
 
         XCTAssertNil(
             projection.consume(
@@ -265,7 +287,7 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         )
         XCTAssertEqual(
             projection.composer,
-            .voice(text: "Second question", status: nil)
+            .voice(text: "Second question")
         )
 
         let nextReply = try XCTUnwrap(
