@@ -2,7 +2,6 @@ import Foundation
 
 enum ConversationLiveVoiceAction: Equatable, Sendable {
     case start
-    case retry
     case mute
     case unmute
     case end
@@ -25,106 +24,65 @@ struct ConversationLiveVoiceControl: Equatable, Sendable {
     let help: String
 }
 
-enum ConversationLiveVoiceCaptionLayout {
-    static let maximumViewportHeight: CGFloat = 160
-}
-
 enum ConversationLiveVoiceFailureLayout {
     static let maximumViewportHeight: CGFloat = 96
 }
 
-struct ConversationLiveVoiceCaptionRow: Equatable, Sendable {
-    let label: String
-    let text: String
-    let isTruncated: Bool
-}
-
 struct ConversationLiveVoiceSurfaceContent: Equatable, Sendable {
-    let captions: [ConversationLiveVoiceCaptionRow]
-    let failureMessage: String?
+    let label: String
     let controls: [ConversationLiveVoiceControl]
-    let showsComposerMicrophone: Bool
 }
 
 enum ConversationLiveVoiceSurfaceProjection {
     static func content(
         for inputs: ConversationLiveVoiceInputs
     ) -> ConversationLiveVoiceSurfaceContent {
-        let presentation = inputs.presentation
-        var captions: [ConversationLiveVoiceCaptionRow] = []
-        for caption in [presentation.userCaption, presentation.assistantCaption] {
-            guard let caption else { continue }
-            captions.append(
-                ConversationLiveVoiceCaptionRow(
-                    label: caption.role == .user ? "You" : "Desktop Pet",
-                    text: caption.text,
-                    isTruncated: caption.wasTruncated
-                )
-            )
+        let label = switch inputs.presentation.state {
+        case let .unavailable(reason): reason.message
+        case .idle, .listening: "Live Voice"
+        case .requestingPermission: "Requesting microphone permission…"
+        case .connecting: "Connecting Live Voice…"
+        case .stopping: "Stopping Live Voice…"
+        case let .failed(failure): failure.message
         }
-        let failureMessage: String?
-        if case let .failed(failure) = presentation.state {
-            failureMessage = failure.message
-        } else {
-            failureMessage = nil
-        }
-        let controls = ConversationLiveVoiceControlPolicy.activeControls(for: inputs)
         return ConversationLiveVoiceSurfaceContent(
-            captions: captions,
-            failureMessage: failureMessage,
-            controls: controls,
-            showsComposerMicrophone: !controls.contains { $0.action == .retry }
+            label: label,
+            controls: ConversationLiveVoiceControlPolicy.controls(for: inputs)
         )
     }
 }
 
 enum ConversationLiveVoiceControlPolicy {
-    static func microphone(
-        for inputs: ConversationLiveVoiceInputs
-    ) -> ConversationLiveVoiceControl {
-        switch inputs.presentation.state {
-        case let .unavailable(reason):
-            return startControl(enabled: false, help: reason.message)
-        case .idle:
-            return startControl(enabled: isEligible(inputs), help: eligibilityHelp(for: inputs))
-        case .requestingPermission, .connecting:
-            return endControl(enabled: true)
-        case let .listening(muted):
-            return muted ? unmuteControl() : muteControl()
-        case .stopping:
-            return ConversationLiveVoiceControl(
-                action: .end,
-                label: "Stopping",
-                systemImage: "stop.circle.fill",
-                isEnabled: false,
-                help: "Live Voice is stopping."
-            )
-        case let .failed(failure):
-            guard failure.retryGate == .allowed else {
-                return startControl(
-                    enabled: false,
-                    help: "Reconnect to Codex before starting Live Voice again."
-                )
-            }
-            return retryControl(for: inputs)
-        }
-    }
-
-    static func activeControls(
+    static func controls(
         for inputs: ConversationLiveVoiceInputs
     ) -> [ConversationLiveVoiceControl] {
         switch inputs.presentation.state {
+        case let .unavailable(reason):
+            return [startControl(enabled: false, help: reason.message)]
+        case .idle:
+            return [
+                startControl(
+                    enabled: isEligible(inputs),
+                    help: eligibilityHelp(for: inputs)
+                ),
+            ]
         case .requestingPermission, .connecting:
             return [endControl(enabled: true)]
         case let .listening(muted):
-            return [muted ? unmuteControl() : muteControl(), endControl(enabled: true)]
+            return [
+                muted ? unmuteControl() : muteControl(),
+                endControl(enabled: true),
+            ]
         case .stopping:
             return [endControl(enabled: false)]
         case let .failed(failure):
             guard failure.retryGate == .allowed else { return [] }
-            return [retryControl(for: inputs)]
-        case .unavailable, .idle:
-            return []
+            return [
+                startControl(
+                    enabled: isEligible(inputs),
+                    help: eligibilityHelp(for: inputs)
+                ),
+            ]
         }
     }
 
@@ -158,21 +116,6 @@ enum ConversationLiveVoiceControlPolicy {
             systemImage: "mic.fill",
             isEnabled: enabled,
             help: help
-        )
-    }
-
-    private static func retryControl(
-        for inputs: ConversationLiveVoiceInputs
-    ) -> ConversationLiveVoiceControl {
-        let isEnabled = isEligible(inputs)
-        return ConversationLiveVoiceControl(
-            action: .retry,
-            label: "Retry Voice",
-            systemImage: "arrow.clockwise",
-            isEnabled: isEnabled,
-            help: isEnabled
-                ? "Retry the live voice connection."
-                : eligibilityHelp(for: inputs)
         )
     }
 

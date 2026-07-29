@@ -108,11 +108,15 @@ enum CharacterStatusMenuPolicy {
 
 @MainActor
 protocol CharacterVoiceSessionControlling: AnyObject {
-    func toggleVoiceMute()
+    func setMuted(_ muted: Bool)
     func endVoice()
 }
 
-extension PetSession: CharacterVoiceSessionControlling {}
+extension PetSession: CharacterVoiceSessionControlling {
+    func setMuted(_ muted: Bool) {
+        _ = liveVoice.setMuted(muted)
+    }
+}
 
 @MainActor
 enum CharacterStatusMenuActionDispatcher {
@@ -122,8 +126,11 @@ enum CharacterStatusMenuActionDispatcher {
         session: any CharacterVoiceSessionControlling
     ) -> Bool {
         switch command {
-        case .muteVoice, .unmuteVoice:
-            session.toggleVoiceMute()
+        case .muteVoice:
+            session.setMuted(true)
+            return true
+        case .unmuteVoice:
+            session.setMuted(false)
             return true
         case .endVoice:
             session.endVoice()

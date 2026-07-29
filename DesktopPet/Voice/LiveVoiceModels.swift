@@ -51,14 +51,6 @@ enum LiveVoiceEndReason: Equatable, Sendable {
     case failure(VoiceFailure)
 }
 
-struct LiveVoiceCaption: Equatable, Sendable {
-    let role: RealtimeTranscriptRole
-    let text: String
-    let isFinal: Bool
-    let wasTruncated: Bool
-    let revision: UInt64
-}
-
 struct LiveVoicePresentation: Equatable, Sendable {
     let state: LiveVoiceState
 
@@ -76,21 +68,7 @@ struct LiveVoicePresentation: Equatable, Sendable {
         return failure.retryGate == .allowed
     }
 
-    // Compile-only compatibility until Task 4 removes caption presentation
-    // consumers. Live Voice no longer stores or publishes transcript content.
-    var userCaption: LiveVoiceCaption? { nil }
-    var assistantCaption: LiveVoiceCaption? { nil }
-    var assistantIsSpeaking: Bool { false }
-
     init(state: LiveVoiceState) {
-        self.state = state
-    }
-
-    init(
-        state: LiveVoiceState,
-        userCaption _: LiveVoiceCaption?,
-        assistantCaption _: LiveVoiceCaption?
-    ) {
         self.state = state
     }
 }
@@ -103,12 +81,6 @@ enum LiveVoiceState: Equatable, Sendable {
     case listening(muted: Bool)
     case stopping
     case failed(VoiceFailure)
-
-    // Compile-only source compatibility for Task 4 call sites. This is a
-    // factory, not an enum case, and cannot encode inferred speaking state.
-    static func speaking(muted: Bool) -> LiveVoiceState {
-        .listening(muted: muted)
-    }
 }
 
 struct LiveVoiceStartContext: Equatable, Sendable {

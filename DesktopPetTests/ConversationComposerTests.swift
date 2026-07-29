@@ -151,7 +151,7 @@ final class ConversationComposerTests: XCTestCase {
             LiveVoiceState.requestingPermission,
             .connecting,
             .listening(muted: false),
-            .speaking(muted: true),
+            .listening(muted: true),
             .stopping,
         ] {
             let inputs = ConversationComposerInputs(
@@ -160,11 +160,7 @@ final class ConversationComposerTests: XCTestCase {
                 isSwitchingTask: false,
                 isSubmitting: false,
                 isTurnActive: false,
-                voiceBlocksTyping: LiveVoicePresentation(
-                    state: state,
-                    userCaption: nil,
-                    assistantCaption: nil
-                ).blocksTyping
+                voiceBlocksTyping: LiveVoicePresentation(state: state).blocksTyping
             )
             XCTAssertEqual(inputs.availability, .unavailable("End Live Voice to type."))
         }

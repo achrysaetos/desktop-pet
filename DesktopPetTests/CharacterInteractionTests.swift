@@ -177,15 +177,7 @@ final class CharacterInteractionTests: XCTestCase {
                 [.openPanel, .muteVoice, .endVoice, .quit]
             ),
             (
-                .speaking(muted: false),
-                [.openPanel, .muteVoice, .endVoice, .quit]
-            ),
-            (
                 .listening(muted: true),
-                [.openPanel, .unmuteVoice, .endVoice, .quit]
-            ),
-            (
-                .speaking(muted: true),
                 [.openPanel, .unmuteVoice, .endVoice, .quit]
             ),
             (.stopping, [.openPanel, .endVoice, .quit]),
@@ -205,7 +197,7 @@ final class CharacterInteractionTests: XCTestCase {
         )
     }
 
-    func testStatusVoiceActionsRouteOnlyToSynchronousMuteAndEndMethods() {
+    func testStatusVoiceActionsRouteExplicitMuteValuesAndEnd() {
         let session = CharacterVoiceSessionSpy()
 
         XCTAssertTrue(
@@ -224,7 +216,8 @@ final class CharacterInteractionTests: XCTestCase {
             CharacterStatusMenuActionDispatcher.perform(.quit, session: session)
         )
 
-        XCTAssertEqual(session.actions, ["toggle-mute", "toggle-mute", "end-voice"])
+        XCTAssertEqual(session.muteRequests, [true, false])
+        XCTAssertEqual(session.endRequestCount, 1)
     }
 
     func testCoordinatorMapsPreferencesToRendererConfiguration() {
@@ -393,13 +386,14 @@ private final class InteractionDelegateSpy: CharacterInteractionOverlayDelegate 
 
 @MainActor
 private final class CharacterVoiceSessionSpy: CharacterVoiceSessionControlling {
-    private(set) var actions: [String] = []
+    private(set) var muteRequests: [Bool] = []
+    private(set) var endRequestCount = 0
 
-    func toggleVoiceMute() {
-        actions.append("toggle-mute")
+    func setMuted(_ muted: Bool) {
+        muteRequests.append(muted)
     }
 
     func endVoice() {
-        actions.append("end-voice")
+        endRequestCount += 1
     }
 }

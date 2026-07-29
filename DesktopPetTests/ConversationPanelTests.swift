@@ -199,6 +199,9 @@ final class ConversationPanelTests: XCTestCase {
         let controller = ConversationPanelController(session: session)
         controller.activateFromCharacter()
         XCTAssertTrue(session.startVoice())
+        voice.consumeMediaEvent(
+            .captureStarted(generation: 1)
+        )
         voice.consume(
             .started(threadID: "task", sessionID: nil, version: .v3),
             selectedThreadID: "task"

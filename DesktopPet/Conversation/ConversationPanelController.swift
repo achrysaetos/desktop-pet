@@ -90,8 +90,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private let panelState = ConversationPanelViewState()
     private var accessibilityAnnouncementTracker =
         ConversationAccessibilityAnnouncementTracker()
-    private var liveVoiceCaptionAnnouncementTracker =
-        LiveVoiceCaptionAnnouncementTracker()
 
     private var panel: ConversationPanel!
     private var hostingController: NSHostingController<ConversationSurfaceView>!
@@ -347,13 +345,8 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             .store(in: &cancellables)
 
         session.liveVoice.$presentation
-            .sink { [weak self] presentation in
+            .sink { [weak self] _ in
                 guard let self, !self.disposed else { return }
-                for caption in self.liveVoiceCaptionAnnouncementTracker
-                    .newAnnouncements(in: presentation)
-                {
-                    self.accessibilityAnnouncer.announceVoice(caption)
-                }
                 self.updatePanelPresentation()
                 self.refitAndPosition()
             }

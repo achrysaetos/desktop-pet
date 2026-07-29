@@ -62,7 +62,7 @@ struct ConversationSurfaceView: View {
             if liveVoice.presentation.blocksTyping {
                 liveVoiceSurface
             } else {
-                if voiceContent.failureMessage != nil {
+                if case .failed = liveVoice.presentation.state {
                     liveVoiceFailureSurface
                 }
                 if model.state == .composing {
@@ -177,8 +177,8 @@ struct ConversationSurfaceView: View {
                     .disabled(trimmedDraft.isEmpty)
                     .accessibilityLabel("Send message")
 
-                    if voiceContent.showsComposerMicrophone {
-                        voiceControlButton(microphoneControl)
+                    if let composerVoiceControl {
+                        voiceControlButton(composerVoiceControl)
                     }
                 }
                 .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
@@ -191,8 +191,8 @@ struct ConversationSurfaceView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if voiceContent.showsComposerMicrophone {
-                        voiceControlButton(microphoneControl)
+                    if let composerVoiceControl {
+                        voiceControlButton(composerVoiceControl)
                     }
                 }
                 .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
@@ -205,21 +205,10 @@ struct ConversationSurfaceView: View {
 
     private var liveVoiceSurface: some View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-                    ForEach(voiceContent.captions, id: \.label) { caption in
-                        captionRow(caption)
-                    }
-                    if voiceContent.captions.isEmpty
-                    {
-                        Text(liveVoiceStatus)
-                            .font(ConversationBubbleMetrics.swiftUIFont)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+            Text(voiceContent.label)
+                .font(ConversationBubbleMetrics.swiftUIFont)
+                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: ConversationLiveVoiceCaptionLayout.maximumViewportHeight)
             if model.state != .passive {
                 HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
                     ForEach(voiceContent.controls, id: \.label) { control in
@@ -237,16 +226,14 @@ struct ConversationSurfaceView: View {
 
     private var liveVoiceFailureSurface: some View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            if let failureMessage = voiceContent.failureMessage {
-                ScrollView(.vertical, showsIndicators: true) {
-                    Label(failureMessage, systemImage: "exclamationmark.triangle")
-                        .font(ConversationBubbleMetrics.swiftUIFont)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Live Voice error")
-                        .accessibilityValue(failureMessage)
-                }
-                .frame(maxHeight: ConversationLiveVoiceFailureLayout.maximumViewportHeight)
+            ScrollView(.vertical, showsIndicators: true) {
+                Label(voiceContent.label, systemImage: "exclamationmark.triangle")
+                    .font(ConversationBubbleMetrics.swiftUIFont)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Live Voice error")
+                    .accessibilityValue(voiceContent.label)
             }
+            .frame(maxHeight: ConversationLiveVoiceFailureLayout.maximumViewportHeight)
             if model.state != .passive {
                 HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
                     ForEach(voiceContent.controls, id: \.label) { control in
@@ -259,21 +246,6 @@ struct ConversationSurfaceView: View {
         .padding(.vertical, ConversationBubbleMetrics.verticalInset)
         .conversationBubble()
         .accessibilityElement(children: .contain)
-    }
-
-    private func captionRow(_ caption: ConversationLiveVoiceCaptionRow) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(caption.label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(caption.isTruncated ? "\(caption.text) (truncated)" : caption.text)
-                .font(ConversationBubbleMetrics.swiftUIFont)
-                .lineSpacing(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(caption.label)
-        .accessibilityValue(caption.isTruncated ? "\(caption.text), truncated" : caption.text)
     }
 
     private func voiceControlButton(_ control: ConversationLiveVoiceControl) -> some View {
@@ -348,20 +320,16 @@ struct ConversationSurfaceView: View {
         )
     }
 
-    private var microphoneControl: ConversationLiveVoiceControl {
-        ConversationLiveVoiceControlPolicy.microphone(for: voiceInputs)
-    }
-
     private var voiceContent: ConversationLiveVoiceSurfaceContent {
         ConversationLiveVoiceSurfaceProjection.content(for: voiceInputs)
     }
 
-    private var liveVoiceStatus: String {
+    private var composerVoiceControl: ConversationLiveVoiceControl? {
         switch liveVoice.presentation.state {
-        case .requestingPermission: "Requesting microphone permission…"
-        case .connecting: "Connecting Live Voice…"
-        case .stopping: "Stopping Live Voice…"
-        case .listening, .unavailable, .idle, .failed: "Live Voice"
+        case .unavailable, .idle:
+            voiceContent.controls.first
+        case .requestingPermission, .connecting, .listening, .stopping, .failed:
+            nil
         }
     }
 
@@ -376,10 +344,12 @@ struct ConversationSurfaceView: View {
 
     private func perform(_ action: ConversationLiveVoiceAction) {
         switch action {
-        case .start, .retry:
+        case .start:
             _ = session.startVoice()
-        case .mute, .unmute:
-            session.toggleVoiceMute()
+        case .mute:
+            _ = liveVoice.setMuted(true)
+        case .unmute:
+            _ = liveVoice.setMuted(false)
         case .end:
             session.endVoice()
         }

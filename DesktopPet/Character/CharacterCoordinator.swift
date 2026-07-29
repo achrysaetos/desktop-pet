@@ -231,7 +231,6 @@ final class CharacterCoordinator: NSObject {
         )
         stateAdapter.hydrate(
             presentation: session.presentationState,
-            liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
             configuration: currentSnapshotConfiguration()
         )
 
@@ -261,8 +260,6 @@ final class CharacterCoordinator: NSObject {
                 }
                 self.stateAdapter.update(
                     presentation: presentation,
-                    liveAssistantSpeaking:
-                        self.session.liveVoice.presentation.assistantIsSpeaking,
                     configuration: self.currentSnapshotConfiguration()
                 )
                 if hasAttention {
@@ -280,20 +277,6 @@ final class CharacterCoordinator: NSObject {
                 if !collapsed {
                     self.positionPetPanel()
                 }
-            }
-            .store(in: &cancellables)
-
-        session.liveVoice.$presentation
-            .map(\.assistantIsSpeaking)
-            .removeDuplicates()
-            .dropFirst()
-            .sink { [weak self] assistantIsSpeaking in
-                guard let self, !self.disposed else { return }
-                self.stateAdapter.update(
-                    presentation: self.session.presentationState,
-                    liveAssistantSpeaking: assistantIsSpeaking,
-                    configuration: self.currentSnapshotConfiguration()
-                )
             }
             .store(in: &cancellables)
 
@@ -456,7 +439,6 @@ final class CharacterCoordinator: NSObject {
         guard !disposed else { return }
         stateAdapter.update(
             presentation: session.presentationState,
-            liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
             configuration: currentSnapshotConfiguration()
         )
     }
@@ -798,7 +780,6 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
         if case .ready = message {
             stateAdapter.runtimeBecameReady(
                 presentation: session.presentationState,
-                liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
                 configuration: currentSnapshotConfiguration()
             )
         }
