@@ -406,7 +406,7 @@ actor CodexAppServer {
             id: id,
             method: method,
             result: result,
-            timeoutPolicy: .requestOnly,
+            timeoutPolicy: .realtime,
             connectionEpoch: connectionEpoch
         )
         enqueueWrite(
@@ -473,6 +473,23 @@ actor CodexAppServer {
     private func enqueueWrite(_ write: QueuedWrite) {
         queuedWrites.append(write)
         ensureWriteDrain()
+    }
+
+    private func realtimeWriteAdmissionIsPending(
+        id: RPCID,
+        connectionEpoch: UInt64
+    ) -> Bool {
+        guard connectionPhase.epoch == connectionEpoch else { return false }
+        if
+            let inFlightWrite,
+            inFlightWrite.writerGeneration == writerGeneration,
+            inFlightWrite.requestID == id
+        {
+            return true
+        }
+        return queuedWrites.contains {
+            $0.writerGeneration == writerGeneration && $0.requestID == id
+        }
     }
 
     private func ensureWriteDrain() {
@@ -680,6 +697,16 @@ actor CodexAppServer {
             return
         }
         let error = CodexBridgeError.requestTimedOut(method)
+        let realtimeAdmissionTimedOut: Bool
+        switch request.timeoutPolicy {
+        case .disconnect:
+            realtimeAdmissionTimedOut = false
+        case .realtime:
+            realtimeAdmissionTimedOut = realtimeWriteAdmissionIsPending(
+                id: id,
+                connectionEpoch: connectionEpoch
+            )
+        }
         await finishRequest(
             id: id,
             connectionEpoch: connectionEpoch,
@@ -692,8 +719,14 @@ actor CodexAppServer {
                 publish: true,
                 connectionEpoch: connectionEpoch
             )
-        case .requestOnly:
-            break
+        case .realtime:
+            if realtimeAdmissionTimedOut {
+                await shutDown(
+                    message: error.localizedDescription,
+                    publish: true,
+                    connectionEpoch: connectionEpoch
+                )
+            }
         }
     }
 
@@ -1107,7 +1140,7 @@ private enum ConnectionPhase: Equatable, Sendable {
 
 private enum RequestTimeoutPolicy: Sendable {
     case disconnect
-    case requestOnly
+    case realtime
 }
 
 private struct PendingRequest: Sendable {
