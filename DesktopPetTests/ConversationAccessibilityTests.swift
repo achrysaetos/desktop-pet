@@ -2,30 +2,43 @@ import XCTest
 @testable import DesktopPet
 
 final class ConversationAccessibilityTests: XCTestCase {
-    func testAnnouncesOnlyNewlyFinalizedMessagesOnce() {
+    func testLatestFinalizedMessageAnnouncesOnceAcrossControllerReplays() {
         var tracker = ConversationAccessibilityAnnouncementTracker()
         let now = Date(timeIntervalSinceReferenceDate: 8_000)
-        let streaming = ConversationDisplayMessage(
-            id: UUID(),
+        let firstID = UUID()
+        var latest = ConversationDisplayMessage(
+            id: firstID,
             text: "Still streaming",
             createdAt: now,
             finalizedAt: nil,
             opacity: 1
         )
-        let completed = ConversationDisplayMessage(
+
+        XCTAssertTrue(tracker.newAnnouncements(in: [latest]).isEmpty)
+        latest.text = "Reply complete."
+        latest.finalizedAt = now
+        XCTAssertEqual(
+            tracker.newAnnouncements(in: [latest]),
+            ["Reply complete."]
+        )
+
+        latest.opacity = 0.5
+        XCTAssertTrue(tracker.newAnnouncements(in: [latest]).isEmpty)
+        XCTAssertTrue(tracker.newAnnouncements(in: []).isEmpty)
+        XCTAssertTrue(tracker.newAnnouncements(in: [latest]).isEmpty)
+
+        let nextLatest = ConversationDisplayMessage(
             id: UUID(),
-            text: "Reply complete.",
+            text: "Next reply.",
             createdAt: now,
             finalizedAt: now,
             opacity: 1
         )
-
-        XCTAssertTrue(tracker.newAnnouncements(in: [streaming]).isEmpty)
-        XCTAssertEqual(tracker.newAnnouncements(in: [streaming, completed]), ["Reply complete."])
-
-        var fading = completed
-        fading.opacity = 0.5
-        XCTAssertTrue(tracker.newAnnouncements(in: [fading]).isEmpty)
+        XCTAssertEqual(
+            tracker.newAnnouncements(in: [nextLatest]),
+            ["Next reply."]
+        )
+        XCTAssertTrue(tracker.newAnnouncements(in: [nextLatest]).isEmpty)
     }
 
     func testTrackerReturnsACompletedLongReplyVerbatim() {

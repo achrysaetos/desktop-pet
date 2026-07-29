@@ -6,7 +6,7 @@ protocol ConversationAccessibilityAnnouncing: AnyObject {
 }
 
 struct ConversationAccessibilityAnnouncementTracker {
-    private var announcedMessageIDs: Set<UUID> = []
+    private var announcedMessageID: UUID?
 
     mutating func newAnnouncements(
         in messages: [ConversationDisplayMessage]
@@ -14,8 +14,9 @@ struct ConversationAccessibilityAnnouncementTracker {
         messages.compactMap { message in
             guard
                 message.finalizedAt != nil,
-                announcedMessageIDs.insert(message.id).inserted
+                message.id != announcedMessageID
             else { return nil }
+            announcedMessageID = message.id
             return message.text
         }
     }
