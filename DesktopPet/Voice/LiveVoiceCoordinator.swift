@@ -41,17 +41,23 @@ final class LiveVoiceCoordinator: ObservableObject {
         var startupTask: Task<Void, Never>?
         var deadlineTask: Task<Void, Never>?
         var teardownTask: Task<Void, Never>?
+        var remoteCleanupTask: Task<Void, Never>?
         var localStopTask:
             Task<Result<Void, VoiceMediaHostError>, Never>?
-        var requestedClose = false
         var retainedFailure: VoiceFailure?
+        var localTeardownFailure: VoiceFailure?
 
         var answerWasAccepted = false
         var pendingMutedValue: Bool?
-        var remoteCloseObserved = false
+        var remoteStopIssued = false
+        var requestedStopCloseObserved = false
+        var connectionResetObserved = false
+        var remoteAdmissionFailure: (any Error)?
+        var remoteStopFailure: (any Error)?
         var stopDeadlineExpired = false
         var resetAvailability: LiveVoiceAvailability?
-        private var closeWaiter: CheckedContinuation<Void, Never>?
+        private var remoteSettlementWaiter:
+            CheckedContinuation<Void, Never>?
 
         init(
             generation: UInt64,
@@ -75,31 +81,83 @@ final class LiveVoiceCoordinator: ObservableObject {
             ]
         }
 
-        func observeRemoteClose(requested: Bool) {
-            remoteCloseObserved = true
-            requestedClose = requestedClose || requested
-            closeWaiter?.resume()
-            closeWaiter = nil
+        var hasPotentialRemoteWork: Bool {
+            remoteSession != nil || admission != nil
+        }
+
+        var remoteSettlementObserved: Bool {
+            requestedStopCloseObserved
+                || connectionResetObserved
+                || remoteAdmissionFailure != nil
+                || stopDeadlineExpired
+        }
+
+        func ensureRemoteCleanup() {
+            guard
+                remoteCleanupTask == nil,
+                hasPotentialRemoteWork
+            else { return }
+
+            remoteCleanupTask = Task { @MainActor [self] in
+                let admitted: (any LiveVoiceRemoteSession)?
+                if let remoteSession {
+                    admitted = remoteSession
+                } else if let admission {
+                    switch await admission.value {
+                    case let .success(remoteSession):
+                        self.remoteSession = remoteSession
+                        admitted = remoteSession
+                    case let .failure(error):
+                        remoteAdmissionFailure = error
+                        resumeRemoteSettlementWaiter()
+                        return
+                    }
+                } else {
+                    admitted = nil
+                }
+
+                guard let admitted else { return }
+                remoteStopIssued = true
+                do {
+                    try await admitted.stop()
+                } catch {
+                    remoteStopFailure = error
+                }
+            }
+        }
+
+        @discardableResult
+        func observeRequestedClose() -> Bool {
+            guard
+                remoteStopIssued,
+                !stopDeadlineExpired
+            else { return false }
+            requestedStopCloseObserved = true
+            resumeRemoteSettlementWaiter()
+            return true
+        }
+
+        func observeConnectionReset() {
+            connectionResetObserved = true
+            resumeRemoteSettlementWaiter()
         }
 
         func observeStopDeadline() {
             stopDeadlineExpired = true
-            closeWaiter?.resume()
-            closeWaiter = nil
+            resumeRemoteSettlementWaiter()
         }
 
         func waitForRemoteSettlement() async {
-            guard !remoteCloseObserved, !stopDeadlineExpired else { return }
+            guard !remoteSettlementObserved else { return }
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     if
-                        remoteCloseObserved
-                            || stopDeadlineExpired
+                        remoteSettlementObserved
                             || Task.isCancelled
                     {
                         continuation.resume()
                     } else {
-                        closeWaiter = continuation
+                        remoteSettlementWaiter = continuation
                     }
                 }
             } onCancel: {
@@ -110,8 +168,12 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
 
         private func cancelCloseWait() {
-            closeWaiter?.resume()
-            closeWaiter = nil
+            resumeRemoteSettlementWaiter()
+        }
+
+        private func resumeRemoteSettlementWaiter() {
+            remoteSettlementWaiter?.resume()
+            remoteSettlementWaiter = nil
         }
     }
 
@@ -148,22 +210,13 @@ final class LiveVoiceCoordinator: ObservableObject {
     deinit {
         guard let session else { return }
         Task { @MainActor [session] in
-            session.deadlineTask?.cancel()
             session.startupTask?.cancel()
             guard session.teardownTask == nil else { return }
+            session.deadlineTask?.cancel()
             let localStop = session.host.stopLocalMedia()
             session.host.dispose()
             let close = session.host.closeTransport()
-            let remoteSession: (any LiveVoiceRemoteSession)?
-            if let admitted = session.remoteSession {
-                remoteSession = admitted
-            } else if let admission = session.admission {
-                let result = await admission.value
-                remoteSession = try? result.get()
-            } else {
-                remoteSession = nil
-            }
-            try? await remoteSession?.stop()
+            session.ensureRemoteCleanup()
             _ = await localStop.value
             await close.value
         }
@@ -352,8 +405,7 @@ final class LiveVoiceCoordinator: ObservableObject {
             reason: .disconnect,
             resetAvailability: availability
         )
-        session.observeRemoteClose(requested: true)
-        publishAvailability(availability)
+        session.observeConnectionReset()
     }
 
     func consume(
@@ -698,76 +750,21 @@ final class LiveVoiceCoordinator: ObservableObject {
         session.localStopTask = localStop
         session.host.dispose()
         let close = session.host.closeTransport()
+        let hasPotentialRemoteWork = session.hasPotentialRemoteWork
+
+        if hasPotentialRemoteWork {
+            scheduleStopDeadline(for: session)
+            session.ensureRemoteCleanup()
+        }
 
         session.teardownTask = Task {
-            @MainActor [weak self, session, localStop] in
-            let remoteSession: (any LiveVoiceRemoteSession)?
-            if let admitted = session.remoteSession {
-                remoteSession = admitted
-            } else if let admission = session.admission {
-                switch await admission.value {
-                case let .success(admitted):
-                    session.remoteSession = admitted
-                    remoteSession = admitted
-                case let .failure(error):
-                    remoteSession = nil
-                    if session.retainedFailure == nil {
-                        self?.retain(
-                            self?.sanitizedFailure(
-                                message: self?.displayMessage(
-                                    for: error,
-                                    fallback:
-                                        "Codex could not start Live Voice."
-                                ) ?? "Codex could not start Live Voice.",
-                                retryGate: .allowed
-                            ) ?? VoiceFailure(
-                                message:
-                                    "Codex could not start Live Voice.",
-                                retryGate: .allowed
-                            ),
-                            in: session
-                        )
-                    }
-                }
-            } else {
-                remoteSession = nil
+            @MainActor [weak self, session, localStop, close] in
+            if hasPotentialRemoteWork {
+                await session.waitForRemoteSettlement()
             }
-
-            var stopFailure: VoiceFailure?
-            if let remoteSession {
-                do {
-                    try await remoteSession.stop()
-                } catch {
-                    stopFailure = self?.sanitizedFailure(
-                        message: self?.displayMessage(
-                            for: error,
-                            fallback: "Codex could not stop Live Voice."
-                        ) ?? "Codex could not stop Live Voice.",
-                        retryGate: .allowed
-                    )
-                }
-
-                if !session.remoteCloseObserved {
-                    let observedClose = await self?.waitForRemoteCloseOrDeadline(
-                        session
-                    ) ?? false
-                    if !observedClose {
-                        self?.upgradeForUnknownRemoteState(session)
-                    }
-                }
-            }
-
-            if
-                !session.requestedClose,
-                !session.remoteCloseObserved,
-                let stopFailure
-            {
-                self?.retain(stopFailure, in: session)
-            }
-
             let localResult = await localStop.value
             if case let .failure(error) = localResult {
-                self?.retain(
+                session.localTeardownFailure =
                     self?.sanitizedFailure(
                         message: self?.displayMessage(
                             for: error,
@@ -778,9 +775,7 @@ final class LiveVoiceCoordinator: ObservableObject {
                     ) ?? VoiceFailure(
                         message: "Microphone capture did not release.",
                         retryGate: .allowed
-                    ),
-                    in: session
-                )
+                    )
             }
 
             await close.value
@@ -788,12 +783,11 @@ final class LiveVoiceCoordinator: ObservableObject {
         }
     }
 
-    private func waitForRemoteCloseOrDeadline(
-        _ session: Session
-    ) async -> Bool {
+    private func scheduleStopDeadline(for session: Session) {
         let sleeper = sleeper
         let timeout = stopTimeout
         let deadline = Task<Void, Never> {
+            @MainActor [session] in
             do {
                 try await sleeper.sleep(for: timeout)
             } catch {
@@ -803,11 +797,6 @@ final class LiveVoiceCoordinator: ObservableObject {
             session.observeStopDeadline()
         }
         session.deadlineTask = deadline
-        await session.waitForRemoteSettlement()
-        let observed = session.remoteCloseObserved
-        deadline.cancel()
-        session.deadlineTask = nil
-        return observed
     }
 
     private func finishTeardown(_ session: Session) {
@@ -815,7 +804,61 @@ final class LiveVoiceCoordinator: ObservableObject {
         session.deadlineTask?.cancel()
         session.deadlineTask = nil
 
-        if let availability = session.resetAvailability {
+        if
+            session.retainedFailure == nil,
+            let error = session.remoteAdmissionFailure
+        {
+            retain(
+                sanitizedFailure(
+                    message: displayMessage(
+                        for: error,
+                        fallback: "Codex could not start Live Voice."
+                    ),
+                    retryGate: .allowed
+                ),
+                in: session
+            )
+        }
+
+        if
+            session.stopDeadlineExpired,
+            !session.requestedStopCloseObserved,
+            !session.connectionResetObserved
+        {
+            if
+                session.retainedFailure == nil,
+                let error = session.remoteStopFailure
+            {
+                retain(
+                    sanitizedFailure(
+                        message: displayMessage(
+                            for: error,
+                            fallback: "Codex could not stop Live Voice."
+                        ),
+                        retryGate: .allowed
+                    ),
+                    in: session
+                )
+            }
+            upgradeForUnknownRemoteState(session)
+        }
+
+        if let localFailure = session.localTeardownFailure {
+            let retryGate: VoiceRetryGate =
+                !session.connectionResetObserved
+                    && session.retainedFailure?.retryGate
+                        == .reconnectRequired
+                ? .reconnectRequired
+                : localFailure.retryGate
+            publish(
+                state: .failed(
+                    VoiceFailure(
+                        message: localFailure.message,
+                        retryGate: retryGate
+                    )
+                )
+            )
+        } else if let availability = session.resetAvailability {
             publishAvailability(availability)
         } else if let failure = session.retainedFailure {
             publish(state: .failed(failure))
@@ -833,28 +876,20 @@ final class LiveVoiceCoordinator: ObservableObject {
     ) {
         let wasStopping = session.teardownTask != nil
         switch reason {
-        case .requested where wasStopping:
-            session.observeRemoteClose(requested: true)
-
         case .requested:
-            retain(
-                sanitizedFailure(
-                    message: "Live Voice closed unexpectedly.",
-                    retryGate: .allowed
-                ),
-                in: session
+            guard !session.observeRequestedClose() else { return }
+            let failure = sanitizedFailure(
+                message: "Live Voice closed unexpectedly.",
+                retryGate: .allowed
             )
-            session.observeRemoteClose(requested: false)
-            beginTeardown(
-                session,
-                reason: .failure(
-                    sanitizedFailure(
-                        message: "Live Voice closed unexpectedly.",
-                        retryGate: .allowed
-                    )
-                ),
-                resetAvailability: nil
-            )
+            retain(failure, in: session)
+            if !wasStopping {
+                beginTeardown(
+                    session,
+                    reason: .failure(failure),
+                    resetAvailability: nil
+                )
+            }
 
         case .transportClosed where wasStopping:
             break
@@ -866,7 +901,6 @@ final class LiveVoiceCoordinator: ObservableObject {
                 retryGate: .allowed
             )
             retain(failure, in: session)
-            session.observeRemoteClose(requested: false)
             beginTeardown(
                 session,
                 reason: .failure(failure),
@@ -879,12 +913,13 @@ final class LiveVoiceCoordinator: ObservableObject {
                 retryGate: .allowed
             )
             retain(failure, in: session)
-            session.observeRemoteClose(requested: false)
-            beginTeardown(
-                session,
-                reason: .failure(failure),
-                resetAvailability: nil
-            )
+            if !wasStopping {
+                beginTeardown(
+                    session,
+                    reason: .failure(failure),
+                    resetAvailability: nil
+                )
+            }
         }
     }
 

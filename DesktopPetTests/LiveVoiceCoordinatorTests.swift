@@ -216,6 +216,77 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertTrue(harness.remote.openRequests.isEmpty)
     }
 
+    func testStartupDeadlineSettlesSuspendedAdmissionAndStopsLateSessionOnce() async {
+        let startupDeadlineScheduled = expectation(
+            description: "startup deadline scheduled"
+        )
+        let stopDeadlineScheduled = expectation(
+            description: "stop deadline scheduled"
+        )
+        let admissionEntered = expectation(description: "admission entered")
+        let localDisposed = expectation(description: "local disposed")
+        let remoteStopped = expectation(description: "late remote stopped")
+        let harness = VoiceHarness(
+            offerSDP: "offer",
+            admissionIsPending: true
+        )
+        harness.sleeper.onSleep = { duration in
+            if duration == .seconds(20) {
+                startupDeadlineScheduled.fulfill()
+            } else if duration == .seconds(2) {
+                stopDeadlineScheduled.fulfill()
+            }
+        }
+        harness.remote.onOpen = { admissionEntered.fulfill() }
+        harness.remote.session.onStop = { remoteStopped.fulfill() }
+
+        XCTAssertTrue(
+            harness.coordinator.start(
+                context: startContext(),
+                remote: harness.remote
+            )
+        )
+        let host = harness.hosts[0]
+        host.onDispose = { localDisposed.fulfill() }
+        await fulfillment(
+            of: [startupDeadlineScheduled, admissionEntered],
+            timeout: 1
+        )
+
+        XCTAssertTrue(harness.sleeper.fireFirst(duration: .seconds(20)))
+        await fulfillment(of: [localDisposed], timeout: 1)
+        await fulfillment(of: [stopDeadlineScheduled], timeout: 1)
+
+        guard harness.sleeper.activeDurations.contains(.seconds(2)) else {
+            XCTFail("The complete remote teardown phase was not bounded")
+            harness.remote.admission.succeed(())
+            await fulfillment(of: [remoteStopped], timeout: 1)
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: .requested),
+                selectedThreadID: "thread-1"
+            )
+            await harness.coordinator.waitForRemoteTeardown()
+            return
+        }
+
+        XCTAssertTrue(harness.sleeper.fireFirst(duration: .seconds(2)))
+        await harness.coordinator.waitForRemoteTeardown()
+
+        guard case let .failed(failure) = harness.coordinator.state else {
+            return XCTFail("Expected terminal startup failure")
+        }
+        XCTAssertEqual(failure.retryGate, .reconnectRequired)
+        XCTAssertEqual(host.stopLocalMediaCount, 1)
+        XCTAssertEqual(host.disposeCount, 1)
+        XCTAssertEqual(harness.remote.session.stopCount, 0)
+
+        harness.remote.admission.succeed(())
+        await fulfillment(of: [remoteStopped], timeout: 1)
+
+        XCTAssertEqual(harness.remote.session.stopCount, 1)
+        XCTAssertEqual(harness.coordinator.state, .failed(failure))
+    }
+
     func testEndDuringSuspendedAdmissionDisposesLocalBeforeExactlyOneRemoteStop() async {
         let admissionEntered = expectation(description: "admission entered")
         let localDisposed = expectation(description: "local disposed")
@@ -367,6 +438,151 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         )
     }
 
+    func testTeardownDeadlineSettlesWhenRemoteStopHangs() async {
+        let remoteStopStarted = expectation(description: "remote stop started")
+        let stopDeadlineScheduled = expectation(
+            description: "stop deadline scheduled"
+        )
+        let harness = VoiceHarness(
+            offerSDP: "offer",
+            remoteStopIsPending: true
+        )
+        _ = await enterListening(harness)
+        harness.sleeper.onSleep = { duration in
+            if duration == .seconds(2) {
+                stopDeadlineScheduled.fulfill()
+            }
+        }
+        harness.remote.session.onStop = { remoteStopStarted.fulfill() }
+
+        harness.coordinator.end(reason: .user)
+        await fulfillment(of: [remoteStopStarted], timeout: 1)
+        await fulfillment(of: [stopDeadlineScheduled], timeout: 1)
+
+        guard harness.sleeper.activeDurations.contains(.seconds(2)) else {
+            XCTFail("The remote stop call was not bounded")
+            harness.remote.session.stopped.succeed(())
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: .requested),
+                selectedThreadID: "thread-1"
+            )
+            await harness.coordinator.waitForRemoteTeardown()
+            return
+        }
+
+        XCTAssertTrue(harness.sleeper.fireFirst(duration: .seconds(2)))
+        await harness.coordinator.waitForRemoteTeardown()
+
+        guard case let .failed(failure) = harness.coordinator.state else {
+            return XCTFail("Expected unknown remote-state failure")
+        }
+        XCTAssertEqual(failure.retryGate, .reconnectRequired)
+        XCTAssertEqual(harness.hosts[0].stopLocalMediaCount, 1)
+        XCTAssertEqual(harness.hosts[0].disposeCount, 1)
+        XCTAssertEqual(harness.remote.session.stopCount, 1)
+
+        harness.remote.session.stopped.succeed(())
+        XCTAssertEqual(harness.remote.session.stopCount, 1)
+        XCTAssertEqual(harness.coordinator.state, .failed(failure))
+    }
+
+    func testDeinitLeavesOwnedTeardownDeadlineAndRemoteCleanupAlone() async {
+        let remoteStopStarted = expectation(description: "remote stop started")
+        let stopDeadlineScheduled = expectation(
+            description: "stop deadline scheduled"
+        )
+        let stopDeadlineCancelled = expectation(
+            description: "stop deadline cancelled"
+        )
+        stopDeadlineCancelled.isInverted = true
+        let harness = VoiceHarness(offerSDP: "offer")
+        _ = await enterListening(harness)
+        harness.sleeper.onSleep = { duration in
+            if duration == .seconds(2) {
+                stopDeadlineScheduled.fulfill()
+            }
+        }
+        harness.sleeper.onCancel = { duration in
+            if duration == .seconds(2) {
+                stopDeadlineCancelled.fulfill()
+            }
+        }
+        harness.remote.session.onStop = { remoteStopStarted.fulfill() }
+
+        weak var coordinator = harness.coordinator
+        harness.coordinator.end(reason: .user)
+        await fulfillment(
+            of: [remoteStopStarted, stopDeadlineScheduled],
+            timeout: 1
+        )
+
+        harness.releaseCoordinator()
+        XCTAssertNil(coordinator)
+        coordinator = nil
+        await fulfillment(of: [stopDeadlineCancelled], timeout: 0.1)
+
+        XCTAssertTrue(harness.sleeper.fireFirst(duration: .seconds(2)))
+        XCTAssertEqual(harness.remote.session.stopCount, 1)
+    }
+
+    func testOnlyCloseAfterMatchingRemoteStopClearsReconnectFence() async {
+        let uncorrelatedReasons: [RealtimeCloseReason] = [
+            .requested,
+            .transportClosed,
+            .error,
+            .other("stale"),
+        ]
+
+        for reason in uncorrelatedReasons {
+            let remoteStopStarted = expectation(
+                description: "remote stop started for \(reason)"
+            )
+            let stopDeadlineScheduled = expectation(
+                description: "stop deadline scheduled for \(reason)"
+            )
+            let harness = VoiceHarness(offerSDP: "offer")
+            _ = await enterListening(harness)
+            harness.sleeper.onSleep = { duration in
+                if duration == .seconds(2) {
+                    stopDeadlineScheduled.fulfill()
+                }
+            }
+            harness.remote.session.onStop = {
+                remoteStopStarted.fulfill()
+            }
+
+            harness.coordinator.end(reason: .user)
+            harness.coordinator.consume(
+                .closed(threadID: "thread-1", reason: reason),
+                selectedThreadID: "thread-1"
+            )
+            await fulfillment(of: [remoteStopStarted], timeout: 1)
+            await fulfillment(of: [stopDeadlineScheduled], timeout: 1)
+
+            guard harness.sleeper.activeDurations.contains(.seconds(2)) else {
+                XCTFail("\(reason) incorrectly cleared the reconnect fence")
+                await harness.coordinator.waitForRemoteTeardown()
+                continue
+            }
+
+            XCTAssertTrue(
+                harness.sleeper.fireFirst(duration: .seconds(2)),
+                "\(reason)"
+            )
+            await harness.coordinator.waitForRemoteTeardown()
+
+            guard case let .failed(failure) = harness.coordinator.state else {
+                XCTFail("Expected reconnect failure for \(reason)")
+                continue
+            }
+            XCTAssertEqual(
+                failure.retryGate,
+                .reconnectRequired,
+                "\(reason)"
+            )
+        }
+    }
+
     func testProtocolFailureRequiresReconnectUntilConnectionReset() async {
         let harness = VoiceHarness(offerSDP: "offer")
         _ = await enterListening(harness)
@@ -400,6 +616,72 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.coordinator.state, .idle)
     }
 
+    func testConnectionResetPreservesLocalMediaReleaseFailure() async {
+        let remoteStopStarted = expectation(description: "remote stop started")
+        let harness = VoiceHarness(
+            offerSDP: "offer",
+            localStopIsPending: true
+        )
+        _ = await enterListening(harness)
+        harness.remote.session.onStop = { remoteStopStarted.fulfill() }
+
+        harness.coordinator.connectionDidReset(availability: .available)
+        await fulfillment(of: [remoteStopStarted], timeout: 1)
+        harness.hosts[0].localStop.succeed(
+            .failure(.captureDidNotRelease)
+        )
+        await harness.coordinator.waitForRemoteTeardown()
+
+        XCTAssertEqual(
+            harness.coordinator.state,
+            .failed(
+                VoiceFailure(
+                    message:
+                        "Microphone capture did not release before the cleanup deadline.",
+                    retryGate: .allowed
+                )
+            )
+        )
+        XCTAssertEqual(harness.hosts[0].stopLocalMediaCount, 1)
+        XCTAssertEqual(harness.hosts[0].disposeCount, 1)
+        XCTAssertEqual(harness.remote.session.stopCount, 1)
+    }
+
+    func testLocalMediaReleaseFailurePreservesStrongestRetryGate() async {
+        let remoteStopStarted = expectation(description: "remote stop started")
+        let harness = VoiceHarness(
+            offerSDP: "offer",
+            localStopIsPending: true
+        )
+        _ = await enterListening(harness)
+        harness.remote.session.onStop = { remoteStopStarted.fulfill() }
+
+        harness.coordinator.consumeProtocolError(
+            threadID: "thread-1",
+            message: "protocol mismatch"
+        )
+        await fulfillment(of: [remoteStopStarted], timeout: 1)
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .requested),
+            selectedThreadID: "thread-1"
+        )
+        harness.hosts[0].localStop.succeed(
+            .failure(.captureDidNotRelease)
+        )
+        await harness.coordinator.waitForRemoteTeardown()
+
+        XCTAssertEqual(
+            harness.coordinator.state,
+            .failed(
+                VoiceFailure(
+                    message:
+                        "Microphone capture did not release before the cleanup deadline.",
+                    retryGate: .reconnectRequired
+                )
+            )
+        )
+    }
+
     func testTranscriptEventsAreIgnored() async {
         let harness = VoiceHarness(offerSDP: "offer")
         _ = await enterListening(harness)
@@ -428,7 +710,10 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         )
 
         XCTAssertEqual(harness.coordinator.state, .listening(muted: false))
+        let remoteStopStarted = expectation(description: "remote stop started")
+        harness.remote.session.onStop = { remoteStopStarted.fulfill() }
         harness.coordinator.end(reason: .user)
+        await fulfillment(of: [remoteStopStarted], timeout: 1)
         harness.coordinator.consume(
             .closed(threadID: "thread-1", reason: .requested),
             selectedThreadID: "thread-1"
@@ -555,11 +840,13 @@ private final class VoiceHarness {
     private let localStopIsPending: Bool
     private let effects: VoiceEffects?
     private(set) var hosts: [TestVoiceMediaHost] = []
+    private var storedCoordinator: LiveVoiceCoordinator?
 
     init(
         offerSDP: String? = nil,
         admissionIsPending: Bool = false,
         startResponseIsPending: Bool = false,
+        remoteStopIsPending: Bool = false,
         localStopIsPending: Bool = false,
         effects: VoiceEffects? = nil
     ) {
@@ -569,11 +856,15 @@ private final class VoiceHarness {
         remote = TestLiveVoiceRemote(
             admissionIsPending: admissionIsPending,
             startResponseIsPending: startResponseIsPending,
+            remoteStopIsPending: remoteStopIsPending,
             effects: effects
         )
     }
 
-    lazy var coordinator: LiveVoiceCoordinator = {
+    var coordinator: LiveVoiceCoordinator {
+        if let storedCoordinator {
+            return storedCoordinator
+        }
         let coordinator = LiveVoiceCoordinator(
             hostFactory: { [unowned self] generation, mount, handler in
                 let host = TestVoiceMediaHost(
@@ -592,8 +883,13 @@ private final class VoiceHarness {
             stopTimeout: .seconds(2)
         )
         coordinator.installMediaMount(mount)
+        storedCoordinator = coordinator
         return coordinator
-    }()
+    }
+
+    func releaseCoordinator() {
+        storedCoordinator = nil
+    }
 }
 
 @MainActor
@@ -720,10 +1016,12 @@ private final class TestLiveVoiceRemote: LiveVoiceRemoteServing {
     init(
         admissionIsPending: Bool,
         startResponseIsPending: Bool,
+        remoteStopIsPending: Bool,
         effects: VoiceEffects?
     ) {
         session = TestLiveVoiceRemoteSession(
             startResponseIsPending: startResponseIsPending,
+            remoteStopIsPending: remoteStopIsPending,
             effects: effects
         )
         if !admissionIsPending {
@@ -752,13 +1050,16 @@ private final class TestLiveVoiceRemoteSession: LiveVoiceRemoteSession {
 
     init(
         startResponseIsPending: Bool,
+        remoteStopIsPending: Bool,
         effects: VoiceEffects?
     ) {
         self.effects = effects
         if !startResponseIsPending {
             started.succeed(())
         }
-        stopped.succeed(())
+        if !remoteStopIsPending {
+            stopped.succeed(())
+        }
     }
 
     func waitUntilStarted() async throws {
@@ -782,6 +1083,7 @@ private final class TestVoiceSleeper: LiveVoiceSleeping {
     }
 
     var onSleep: ((Duration) -> Void)?
+    var onCancel: ((Duration) -> Void)?
     private var nextID: UInt64 = 0
     private var requests: [Request] = []
 
@@ -826,6 +1128,7 @@ private final class TestVoiceSleeper: LiveVoiceSleeping {
             where: { $0.id == id }
         ) else { return }
         let request = requests.remove(at: index)
+        onCancel?(request.duration)
         request.continuation.resume(throwing: CancellationError())
     }
 }
