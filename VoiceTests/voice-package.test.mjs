@@ -2,74 +2,30 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
+  existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const repositoryRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
 );
-const voiceBundleDirectory = path.join(
-  repositoryRoot,
-  "VoiceResources",
-  "Voice",
-);
-const runtimeSource = path.join(
-  repositoryRoot,
-  "VoiceResources",
-  "Source",
-  "voice-runtime.mjs",
-);
-const pageSource = path.join(
-  repositoryRoot,
-  "VoiceResources",
-  "Source",
-  "voice-page.mjs",
-);
+const voiceBundleDirectory =
+  path.join(repositoryRoot, "VoiceResources", "Voice");
+const runtimeSource =
+  path.join(repositoryRoot, "VoiceResources", "Source", "voice-runtime.mjs");
+const pageSource =
+  path.join(repositoryRoot, "VoiceResources", "Source", "voice-page.mjs");
 const committedHTML = path.join(voiceBundleDirectory, "voice.html");
 const generator = path.join(
-  repositoryRoot,
-  "VoiceResources",
-  "scripts",
-  "generate-voice-html.mjs",
+  repositoryRoot, "VoiceResources", "scripts", "generate-voice-html.mjs",
 );
+const pageImport = 'import { createVoiceRuntime } from "./voice-runtime.mjs";';
 
-function runGenerator({ runtime, page, output, check = false }) {
-  return spawnSync(
-    process.execPath,
-    generatorArguments({ runtime, page, output, check }),
-    { cwd: repositoryRoot, encoding: "utf8" },
-  );
-}
-
-function runGeneratorAsync({ runtime, page, output, check = false }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      generatorArguments({ runtime, page, output, check }),
-      { cwd: repositoryRoot },
-    );
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stderr, stdout }));
-  });
-}
-
-function generatorArguments({ runtime, page, output, check }) {
+function generatorArguments({ runtime, page, output, check = false }) {
   return [
     generator,
     "--runtime",
@@ -82,6 +38,29 @@ function generatorArguments({ runtime, page, output, check }) {
   ];
 }
 
+function runGenerator(options) {
+  return spawnSync(process.execPath, generatorArguments(options), {
+    cwd: repositoryRoot,
+    encoding: "utf8",
+  });
+}
+
+function runGeneratorAsync(options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, generatorArguments(options), {
+      cwd: repositoryRoot,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stderr, stdout }));
+  });
+}
+
 function assertGeneratorSucceeded(result) {
   assert.equal(
     result.status,
@@ -90,71 +69,36 @@ function assertGeneratorSucceeded(result) {
   );
 }
 
-function assertPinnedInlineModule(html) {
-  const scriptMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);
-  assert.ok(scriptMatch, "voice.html must contain one inline module.");
-  assert.equal((html.match(/<script\b/g) ?? []).length, 1);
-  assert.doesNotMatch(html, /<script[^>]*\bsrc\s*=/);
-  assert.doesNotMatch(scriptMatch[1], /^\s*import\s/m);
-
-  const hashMatch = html.match(/script-src 'sha256-([^']+)'/);
-  assert.ok(hashMatch, "The inline module must be authorized by one CSP hash.");
-  const actualHash = createHash("sha256")
-    .update(scriptMatch[1], "utf8")
-    .digest("base64");
-  assert.equal(hashMatch[1], actualHash);
-  assert.match(html, /default-src 'none'/);
-  assert.match(html, /connect-src 'none'/);
-  assert.match(html, /frame-src 'none'/);
-  assert.match(html, /object-src 'none'/);
-  assert.doesNotMatch(html, /script-src[^;]*(?:'unsafe-inline'|'self')/);
-}
-
 function inlineModule(html) {
   const match = html.match(/<script type="module">([\s\S]*?)<\/script>/);
-  assert.ok(match, "Generated HTML must contain one inline module.");
+  assert.ok(match, "voice.html must contain one inline module.");
   return match[1];
 }
 
-test("bundles only generated voice.html", () => {
+test("bundle source contains only the fresh canonical document", () => {
   assert.deepEqual(readdirSync(voiceBundleDirectory).sort(), ["voice.html"]);
-});
-
-test("the committed Voice document is fresh and CSP hash pinned", () => {
-  const check = runGenerator({
-    runtime: runtimeSource,
-    page: pageSource,
-    output: committedHTML,
-    check: true,
-  });
-  assertGeneratorSucceeded(check);
-  assertPinnedInlineModule(readFileSync(committedHTML, "utf8"));
+  assertGeneratorSucceeded(
+    runGenerator({
+      runtime: runtimeSource,
+      page: pageSource,
+      output: committedHTML,
+      check: true,
+    }),
+  );
 });
 
 test("generator writes deterministic output from explicit inputs", () => {
   const root = mkdtempSync(path.join(tmpdir(), "voice-package-"));
   try {
-    const firstOutput = path.join(root, "first.html");
-    const secondOutput = path.join(root, "second.html");
+    const first = path.join(root, "first.html");
+    const second = path.join(root, "second.html");
     assertGeneratorSucceeded(
-      runGenerator({
-        runtime: runtimeSource,
-        page: pageSource,
-        output: firstOutput,
-      }),
+      runGenerator({ runtime: runtimeSource, page: pageSource, output: first }),
     );
     assertGeneratorSucceeded(
-      runGenerator({
-        runtime: runtimeSource,
-        page: pageSource,
-        output: secondOutput,
-      }),
+      runGenerator({ runtime: runtimeSource, page: pageSource, output: second }),
     );
-
-    const first = readFileSync(firstOutput, "utf8");
-    const second = readFileSync(secondOutput, "utf8");
-    assert.equal(first, second);
-    assertPinnedInlineModule(first);
+    assert.ok(readFileSync(first).equals(readFileSync(second)));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -165,21 +109,19 @@ test("--check compares generated bytes without writing", () => {
   try {
     const output = path.join(root, "voice.html");
     writeFileSync(output, "stale", "utf8");
-    const stale = runGenerator({
-      runtime: runtimeSource,
-      page: pageSource,
-      output,
-      check: true,
-    });
-    assert.notEqual(stale.status, 0);
-    assert.equal(readFileSync(output, "utf8"), "stale");
-
-    assertGeneratorSucceeded(
+    assert.notEqual(
       runGenerator({
         runtime: runtimeSource,
         page: pageSource,
         output,
-      }),
+        check: true,
+      }).status,
+      0,
+    );
+    assert.equal(readFileSync(output, "utf8"), "stale");
+
+    assertGeneratorSucceeded(
+      runGenerator({ runtime: runtimeSource, page: pageSource, output }),
     );
     assertGeneratorSucceeded(
       runGenerator({
@@ -194,43 +136,113 @@ test("--check compares generated bytes without writing", () => {
   }
 });
 
-test("generator escapes script end tags before hashing the inline module", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "voice-package-"));
+test("generated module is valid and exactly pinned by a no-network CSP", () => {
+  const html = readFileSync(committedHTML, "utf8");
+  const moduleSource = inlineModule(html);
+  assert.equal((html.match(/<script\b/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /<script[^>]*\bsrc\s*=/);
+  assert.doesNotMatch(moduleSource, /^\s*import\s/m);
+  assert.match(moduleSource, /^export function createVoiceRuntime/m);
+
+  const hash = createHash("sha256")
+    .update(moduleSource, "utf8")
+    .digest("base64");
+  assert.ok(html.includes(`script-src 'sha256-${hash}'`));
+  for (const directive of [
+    "default-src 'none'",
+    "connect-src 'none'",
+    "img-src 'none'",
+    "style-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ]) {
+    assert.match(html, new RegExp(directive));
+  }
+  assert.doesNotMatch(html, /script-src[^;]*(?:'unsafe-inline'|'self')/);
+  assertGeneratorSucceeded(
+    spawnSync(
+      process.execPath,
+      ["--check", "--input-type=module", "-"],
+      { input: moduleSource, encoding: "utf8" },
+    ),
+  );
+});
+
+test("page source must contain exactly one first-line bootstrap import", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "voice-package-import-"));
   try {
     const runtime = path.join(root, "runtime.mjs");
     const page = path.join(root, "page.mjs");
     const output = path.join(root, "voice.html");
     writeFileSync(
       runtime,
-      [
-        "export function createVoiceRuntime() {",
-        '  return { marker: "</script>" };',
-        "}",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    writeFileSync(
-      page,
-      [
-        'import { createVoiceRuntime } from "./voice-runtime.mjs";',
-        "globalThis.desktopPetVoice = createVoiceRuntime();",
-        "",
-      ].join("\n"),
+      "export function createVoiceRuntime() { return {}; }\n",
       "utf8",
     );
 
-    assertGeneratorSucceeded(runGenerator({ runtime, page, output }));
-    const html = readFileSync(output, "utf8");
-    assert.doesNotMatch(html, /marker: "<\/script>"/);
-    assert.match(html, /marker: "<\\\/script>"/);
-    assertPinnedInlineModule(html);
+    writeFileSync(page, "createVoiceRuntime();\n", "utf8");
+    assert.notEqual(runGenerator({ runtime, page, output }).status, 0);
+    writeFileSync(
+      page,
+      `${pageImport}\n${pageImport}\ncreateVoiceRuntime();\n`,
+      "utf8",
+    );
+    assert.notEqual(runGenerator({ runtime, page, output }).status, 0);
+    assert.equal(existsSync(output), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("concurrent writers and checkers observe only one complete document", async () => {
+test("raw HTML script-end sentinels fail closed while safe forms pass", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "voice-package-sentinel-"));
+  try {
+    const runtime = path.join(root, "runtime.mjs");
+    const page = path.join(root, "page.mjs");
+    const rejected = path.join(root, "rejected.html");
+    writeFileSync(
+      page,
+      `${pageImport}\nglobalThis.desktopPetVoice = createVoiceRuntime();\n`,
+      "utf8",
+    );
+    writeFileSync(
+      runtime,
+      'export function createVoiceRuntime() { return "</ScRiPt>"; }\n',
+      "utf8",
+    );
+    const raw = runGenerator({ runtime, page, output: rejected });
+    assert.notEqual(raw.status, 0);
+    assert.match(raw.stderr, /raw HTML script-end sentinel/i);
+    assert.equal(existsSync(rejected), false);
+    assert.deepEqual(
+      readdirSync(root).filter((name) => name.includes(".tmp")),
+      [],
+    );
+
+    for (const [name, expression] of [
+      ["escaped", '"<\\\\/script>"'],
+      ["split", '"</scr" + "ipt>"'],
+    ]) {
+      const output = path.join(root, `${name}.html`);
+      writeFileSync(
+        runtime,
+        `export function createVoiceRuntime() { return ${expression}; }\n`,
+        "utf8",
+      );
+      assertGeneratorSucceeded(runGenerator({ runtime, page, output }));
+      assert.doesNotMatch(
+        inlineModule(readFileSync(output, "utf8")),
+        /<\/script/i,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent writers and checkers observe only complete bytes", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "voice-package-concurrent-"));
   try {
     const runtime = path.join(root, "runtime.mjs");
@@ -248,11 +260,7 @@ test("concurrent writers and checkers observe only one complete document", async
     );
     writeFileSync(
       page,
-      [
-        'import { createVoiceRuntime } from "./voice-runtime.mjs";',
-        "globalThis.desktopPetVoice = createVoiceRuntime();",
-        "",
-      ].join("\n"),
+      `${pageImport}\nglobalThis.desktopPetVoice = createVoiceRuntime();\n`,
       "utf8",
     );
     assertGeneratorSucceeded(runGenerator({ runtime, page, output: reference }));
@@ -261,7 +269,7 @@ test("concurrent writers and checkers observe only one complete document", async
 
     let complete = false;
     let observedIncomplete = false;
-    const invocations = [
+    const settled = Promise.all([
       ...Array.from(
         { length: 8 },
         () => runGeneratorAsync({ runtime, page, output }),
@@ -270,202 +278,20 @@ test("concurrent writers and checkers observe only one complete document", async
         { length: 8 },
         () => runGeneratorAsync({ runtime, page, output, check: true }),
       ),
-    ];
-    const settled = Promise.all(invocations).finally(() => { complete = true; });
+    ]).finally(() => { complete = true; });
     while (!complete) {
-      if (!readFileSync(output).equals(expected)) {
-        observedIncomplete = true;
-      }
+      if (!readFileSync(output).equals(expected)) observedIncomplete = true;
       await new Promise((resolve) => setImmediate(resolve));
     }
     const results = await settled;
 
-    for (const result of results) {
-      assertGeneratorSucceeded(result);
-    }
+    for (const result of results) assertGeneratorSucceeded(result);
     assert.equal(observedIncomplete, false);
     assert.ok(readFileSync(output).equals(expected));
     assert.deepEqual(
       readdirSync(root).filter((name) => name.includes(".tmp")),
       [],
     );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("generated module preserves export syntax and ordinary string values", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "voice-package-syntax-"));
-  try {
-    const runtime = path.join(root, "runtime.mjs");
-    const page = path.join(root, "page.mjs");
-    const output = path.join(root, "voice.html");
-    const module = path.join(root, "generated.mjs");
-    writeFileSync(
-      runtime,
-      [
-        "export function createVoiceRuntime() {",
-        "  return {",
-        "    single: '</script>',",
-        '    double: "</SCRIPT>",',
-        "  };",
-        "}",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    writeFileSync(
-      page,
-      [
-        'import { createVoiceRuntime } from "./voice-runtime.mjs";',
-        "const generated = createVoiceRuntime();",
-        'if (generated.single !== "</script>") throw new Error("single changed");',
-        'if (generated.double !== "</SCRIPT>") throw new Error("double changed");',
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-
-    assertGeneratorSucceeded(runGenerator({ runtime, page, output }));
-    const source = inlineModule(readFileSync(output, "utf8"));
-    assert.match(source, /^export function createVoiceRuntime/m);
-    writeFileSync(module, source, "utf8");
-    assertGeneratorSucceeded(
-      spawnSync(process.execPath, ["--check", module], { encoding: "utf8" }),
-    );
-    assertGeneratorSucceeded(
-      spawnSync(process.execPath, [module], { encoding: "utf8" }),
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("generator validates transformed module syntax before publishing", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "voice-package-validation-"));
-  try {
-    const runtime = path.join(root, "runtime.mjs");
-    const page = path.join(root, "page.mjs");
-    const validOutput = path.join(root, "valid.html");
-    const rejectedOutput = path.join(root, "rejected.html");
-    const module = path.join(root, "valid.mjs");
-    const expectedImport =
-      'import { createVoiceRuntime } from "./voice-runtime.mjs";';
-    writeFileSync(
-      runtime,
-      "export function createVoiceRuntime() { return {}; }\n",
-      "utf8",
-    );
-    writeFileSync(
-      page,
-      [
-        expectedImport,
-        "const condition = false;",
-        'const text = "\\"";',
-        'if (condition) /"/.test(text);',
-        "globalThis.desktopPetVoice = createVoiceRuntime();",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-
-    assertGeneratorSucceeded(
-      runGenerator({ runtime, page, output: validOutput }),
-    );
-    writeFileSync(
-      module,
-      inlineModule(readFileSync(validOutput, "utf8")),
-      "utf8",
-    );
-    assertGeneratorSucceeded(
-      spawnSync(process.execPath, ["--check", module], { encoding: "utf8" }),
-    );
-
-    writeFileSync(
-      page,
-      [
-        expectedImport,
-        "const condition = false;",
-        'const text = "\\"";',
-        'if (condition) /"/.test(text);',
-        'value </script/.test("x");',
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    const rejected = runGenerator({
-      runtime,
-      page,
-      output: rejectedOutput,
-    });
-    assert.notEqual(rejected.status, 0);
-    assert.equal(existsSync(rejectedOutput), false);
-    assert.deepEqual(
-      readdirSync(root).filter((name) => name.includes(".tmp")),
-      [],
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("generator rejects absent or duplicated page bootstrap imports", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "voice-package-import-"));
-  try {
-    const runtime = path.join(root, "runtime.mjs");
-    const page = path.join(root, "page.mjs");
-    const output = path.join(root, "voice.html");
-    const expectedImport =
-      'import { createVoiceRuntime } from "./voice-runtime.mjs";';
-    writeFileSync(
-      runtime,
-      "export function createVoiceRuntime() { return {}; }\n",
-      "utf8",
-    );
-
-    writeFileSync(page, "createVoiceRuntime();\n", "utf8");
-    assert.notEqual(runGenerator({ runtime, page, output }).status, 0);
-
-    writeFileSync(
-      page,
-      `${expectedImport}\n${expectedImport}\ncreateVoiceRuntime();\n`,
-      "utf8",
-    );
-    assert.notEqual(runGenerator({ runtime, page, output }).status, 0);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("generator rejects ambiguous raw script-end sequences", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "voice-package-ambiguous-"));
-  try {
-    const runtime = path.join(root, "runtime.mjs");
-    const page = path.join(root, "page.mjs");
-    const output = path.join(root, "voice.html");
-    const expectedImport =
-      'import { createVoiceRuntime } from "./voice-runtime.mjs";';
-    writeFileSync(
-      runtime,
-      "export function createVoiceRuntime() { return {}; }\n",
-      "utf8",
-    );
-
-    for (const statement of [
-      'const matched = value </script/.test(text);',
-      "const raw = String.raw`</script>`;",
-    ]) {
-      writeFileSync(
-        page,
-        `${expectedImport}\n${statement}\n`,
-        "utf8",
-      );
-      assert.notEqual(
-        runGenerator({ runtime, page, output }).status,
-        0,
-        statement,
-      );
-    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
