@@ -781,7 +781,10 @@ final class VoiceWebViewHostTests: XCTestCase {
                 $0.body == VoiceJavaScriptCommand.stopMedia(generation: 5).invocation.body
             }
         }
-        XCTAssertEqual(fixture.operations.captureStateRequests.first, .muted)
+        XCTAssertEqual(
+            fixture.operations.captureStateRequests.first,
+            WKMediaCaptureState.none
+        )
 
         await sleeper.resumeAll()
         assertFailure(await stop.value, equals: .captureDidNotRelease)
@@ -858,7 +861,7 @@ final class VoiceWebViewHostTests: XCTestCase {
         fixture.operations.captureState = .active
 
         assertSuccess(await fixture.host.stopLocalMedia().value)
-        XCTAssertEqual(fixture.operations.captureStateRequests, [.muted, .none])
+        XCTAssertEqual(fixture.operations.captureStateRequests, [.none])
         XCTAssertEqual(
             fixture.operations.calls.map(\.body),
             [
@@ -880,7 +883,7 @@ final class VoiceWebViewHostTests: XCTestCase {
         await Task.yield()
         XCTAssertTrue(fixture.receivedEvents.isEmpty)
         XCTAssertEqual(fixture.operations.calls.count, 3)
-        XCTAssertEqual(fixture.operations.captureStateRequests, [.muted, .none])
+        XCTAssertEqual(fixture.operations.captureStateRequests, [.none])
     }
 
     func testNavigationFailureSettlesPendingReadiness() async throws {
@@ -1120,6 +1123,32 @@ final class VoiceWebViewHostTests: XCTestCase {
 
         XCTAssertNil(weakWebView.value)
         call.cancel()
+    }
+
+    func testConcreteCaptureMutationDoesNotRetainWebViewWhileCompletionIsPending() async throws {
+        let controller = VoiceCaptureMutationController()
+        var webView: VoiceHangingCaptureWebView? = VoiceHangingCaptureWebView(
+            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+            configuration: WKWebViewConfiguration()
+        )
+        webView?.mutationController = controller
+        let weakWebView = VoiceWeakWebViewBox(webView)
+        let operations = VoiceWebViewOperations(
+            webView: try XCTUnwrap(webView)
+        )
+        let mutation = Task { @MainActor in
+            await operations.setMicrophoneCaptureState(.none)
+        }
+        await waitUntil { controller.states == [.none] }
+
+        webView = nil
+        for _ in 0..<100 where weakWebView.value != nil {
+            await Task.yield()
+        }
+
+        XCTAssertNil(weakWebView.value)
+        controller.resumeAll()
+        await mutation.value
     }
 
     func testBuiltVoicePagePublishesAdapter() async throws {
@@ -1400,6 +1429,44 @@ private final class VoiceMountSpy: VoiceMediaViewMounting {
     func unmountVoiceMediaView(_ view: NSView) {
         mountedViews.removeAll { $0 === view }
         unmountedViews.append(ObjectIdentifier(view))
+    }
+}
+
+@MainActor
+private final class VoiceCaptureMutationController {
+    private(set) var states: [WKMediaCaptureState] = []
+    private var completions: [@MainActor @Sendable () -> Void] = []
+
+    func hold(
+        state: WKMediaCaptureState,
+        completion: (@MainActor @Sendable () -> Void)?
+    ) {
+        states.append(state)
+        guard let completion else { return }
+        completions.append(completion)
+    }
+
+    func resumeAll() {
+        let completions = self.completions
+        self.completions.removeAll()
+        for completion in completions {
+            completion()
+        }
+    }
+}
+
+@MainActor
+private final class VoiceHangingCaptureWebView: WKWebView {
+    var mutationController: VoiceCaptureMutationController?
+
+    override func setMicrophoneCaptureState(
+        _ state: WKMediaCaptureState,
+        completionHandler: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+        mutationController?.hold(
+            state: state,
+            completion: completionHandler
+        )
     }
 }
 

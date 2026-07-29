@@ -450,6 +450,79 @@ final class CodexAppServerTests: XCTestCase {
         await server.disconnect()
     }
 
+    func testRealtimeWriteAdmissionTimeoutFencesConnectionEpoch() async throws {
+        let sendController = TestSendController()
+        let transport = TestRPCTransport(
+            startInfo: Self.realtimeStartInfo,
+            sendController: sendController
+        )
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .milliseconds(20)
+        )
+        let events = CodexEventRecorder()
+        try await completeRealtimeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        _ = await events.next()
+
+        await sendController.suspendNextSend()
+        let openFinished = expectation(
+            description: "stalled realtime admission finishes"
+        )
+        let open = Task {
+            defer { openFinished.fulfill() }
+            _ = try await server.openRealtime(
+                threadID: "thread-stalled",
+                offerSDP: "offer"
+            )
+        }
+        let data = await sendController.waitForSuspendedData()
+        guard case let .request(id, method, _) =
+            try RPCMessageCodec.decode(data)
+        else {
+            return XCTFail("Expected suspended realtime Start")
+        }
+        XCTAssertEqual(method, "thread/realtime/start")
+
+        await fulfillment(of: [openFinished], timeout: 0.2)
+        await sendController.resumeSuspendedSends()
+        do {
+            _ = try await open.value
+            XCTFail("Expected admission timeout to retire the connection")
+            await server.disconnect()
+            return
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(
+                error,
+                .transportClosed(
+                    "Codex request 'thread/realtime/start' timed out."
+                )
+            )
+        }
+
+        guard case .disconnected = await events.next() else {
+            return XCTFail("Expected timed-out admission to disconnect")
+        }
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertEqual(stopCallCount, 1)
+
+        await transport.receive(
+            try RPCWireEncoder.response(id: id, result: .object([:])),
+            handlerAt: 0
+        )
+        do {
+            _ = try await server.listModels()
+            XCTFail("Expected retired epoch to remain disconnected")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(error, .notConnected)
+        }
+    }
+
 
     func testEarlyServerRequestReplyCompletesBeforeInitializeAfterTransportStartReturns() async throws {
         let startController = TestStartController()
