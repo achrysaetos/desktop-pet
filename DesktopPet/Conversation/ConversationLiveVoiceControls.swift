@@ -24,6 +24,31 @@ enum ConversationLiveVoiceFailureLayout {
     static let maximumViewportHeight: CGFloat = 96
 }
 
+enum ConversationLiveVoicePresentationFormatting {
+    static func captionLabel(for caption: LiveVoiceCaption) -> String {
+        caption.role == .user ? "You" : "Desktop Pet"
+    }
+
+    static func visibleCaptionText(for caption: LiveVoiceCaption) -> String {
+        caption.wasTruncated ? "\(caption.text) (truncated)" : caption.text
+    }
+
+    static func captionAccessibilityValue(
+        for caption: LiveVoiceCaption
+    ) -> String {
+        caption.wasTruncated ? "\(caption.text), truncated" : caption.text
+    }
+
+    static func failureMessage(
+        in presentation: LiveVoicePresentation
+    ) -> String? {
+        guard case let .failed(failure) = presentation.state else {
+            return nil
+        }
+        return failure.message
+    }
+}
+
 enum ConversationLiveVoiceControlPolicy {
     static func microphone(
         presentation: LiveVoicePresentation,

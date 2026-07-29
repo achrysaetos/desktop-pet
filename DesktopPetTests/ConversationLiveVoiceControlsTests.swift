@@ -144,6 +144,76 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         XCTAssertGreaterThan(ConversationLiveVoiceCaptionLayout.maximumViewportHeight, 0)
     }
 
+    func testSurfaceFormattingPreservesCaptionRolesTruncationAndFailureMessage() {
+        let userCaption = LiveVoiceCaption(
+            role: .user,
+            text: "Can you hear me?",
+            isFinal: true,
+            wasTruncated: false,
+            revision: 1
+        )
+        let assistantCaption = LiveVoiceCaption(
+            role: .assistant,
+            text: "Loud and clear",
+            isFinal: true,
+            wasTruncated: true,
+            revision: 1
+        )
+
+        XCTAssertEqual(
+            ConversationLiveVoicePresentationFormatting.captionLabel(
+                for: userCaption
+            ),
+            "You"
+        )
+        XCTAssertEqual(
+            ConversationLiveVoicePresentationFormatting.captionLabel(
+                for: assistantCaption
+            ),
+            "Desktop Pet"
+        )
+        XCTAssertEqual(
+            ConversationLiveVoicePresentationFormatting.visibleCaptionText(
+                for: userCaption
+            ),
+            "Can you hear me?"
+        )
+        XCTAssertEqual(
+            ConversationLiveVoicePresentationFormatting.visibleCaptionText(
+                for: assistantCaption
+            ),
+            "Loud and clear (truncated)"
+        )
+        XCTAssertEqual(
+            ConversationLiveVoicePresentationFormatting.captionAccessibilityValue(
+                for: assistantCaption
+            ),
+            "Loud and clear, truncated"
+        )
+
+        let failure = LiveVoicePresentation(
+            state: .failed(
+                VoiceFailure(
+                    message: "Connection closed safely.",
+                    retryGate: .allowed
+                )
+            ),
+            userCaption: nil,
+            assistantCaption: nil
+        )
+        XCTAssertEqual(
+            ConversationLiveVoicePresentationFormatting.failureMessage(
+                in: failure
+            ),
+            "Connection closed safely."
+        )
+        XCTAssertNil(
+            ConversationLiveVoicePresentationFormatting.failureMessage(
+                in: presentation(.idle)
+            )
+        )
+    }
+
     func testFailedVoiceProjectionShowsSanitizedErrorAndSafeRetry() {
         let presentation = LiveVoicePresentation(
             state: .failed(

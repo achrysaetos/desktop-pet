@@ -278,19 +278,29 @@ struct ConversationSurfaceView: View {
     }
 
     private func captionRow(_ caption: LiveVoiceCaption) -> some View {
-        let label = caption.role == .user ? "You" : "Desktop Pet"
+        let label = ConversationLiveVoicePresentationFormatting.captionLabel(
+            for: caption
+        )
         return VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(caption.wasTruncated ? "\(caption.text) (truncated)" : caption.text)
+            Text(
+                ConversationLiveVoicePresentationFormatting.visibleCaptionText(
+                    for: caption
+                )
+            )
                 .font(ConversationBubbleMetrics.swiftUIFont)
                 .lineSpacing(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(label)
-        .accessibilityValue(caption.wasTruncated ? "\(caption.text), truncated" : caption.text)
+        .accessibilityValue(
+            ConversationLiveVoicePresentationFormatting.captionAccessibilityValue(
+                for: caption
+            )
+        )
     }
 
     private func voiceControlButton(_ control: ConversationLiveVoiceControl) -> some View {
@@ -369,10 +379,9 @@ struct ConversationSurfaceView: View {
     }
 
     private var liveVoiceFailureMessage: String? {
-        guard case let .failed(failure) = liveVoice.presentation.state else {
-            return nil
-        }
-        return failure.message
+        ConversationLiveVoicePresentationFormatting.failureMessage(
+            in: liveVoice.presentation
+        )
     }
 
     private var showsComposerMicrophone: Bool {

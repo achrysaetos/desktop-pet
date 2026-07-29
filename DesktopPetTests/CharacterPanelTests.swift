@@ -24,7 +24,18 @@ final class CharacterPanelTests: XCTestCase {
 
         XCTAssertTrue(fixture.voice.start(threadID: "task", remote: remote))
         let host = try XCTUnwrap(fixture.hosts.first)
+
+        fixture.coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(fixture.voice.state, .requestingPermission)
+        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "End Voice", "Quit"])
+        XCTAssertTrue(menu.items[1].isEnabled)
+
         host.emit(.captureStarted(generation: host.generation))
+        fixture.coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(fixture.voice.state, .connecting)
+        XCTAssertEqual(menu.items.map(\.title), ["Open Panel", "End Voice", "Quit"])
+        XCTAssertTrue(menu.items[1].isEnabled)
+
         fixture.voice.consume(
             .started(threadID: "task", sessionID: "task", version: .v3),
             selectedThreadID: "task"
