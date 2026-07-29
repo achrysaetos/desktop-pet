@@ -326,6 +326,20 @@ final class VoiceWebViewHostTests: XCTestCase {
             VoiceBridgeMessageDecoder.decode(oversized, currentGeneration: 9),
             .oversized
         )
+
+        let escapeHeavyEnvelope: [String: Any] = [
+            "generation": "9",
+            "type": "failure",
+            "operation": "media",
+            "message": String(repeating: "\n", count: 8 * 1024)
+        ]
+        XCTAssertEqual(
+            VoiceBridgeMessageDecoder.decode(
+                escapeHeavyEnvelope,
+                currentGeneration: 9
+            ),
+            .oversized
+        )
     }
 
     func testCommandsUseFixedBodiesAndArgumentDataOnly() {
@@ -578,6 +592,31 @@ final class VoiceWebViewHostTests: XCTestCase {
             XCTAssertEqual(error as? VoiceMediaHostError, .invalidAnswer)
         }
         XCTAssertEqual(fixture.operations.calls.count, callCount)
+
+        let invalidOffers: [Any] = [
+            ["sdp": String(repeating: "s", count: 256 * 1024 + 1)],
+            ["sdp": 7]
+        ]
+        for invalidOffer in invalidOffers {
+            let invalidFixture = try makeHost()
+            defer { invalidFixture.remove() }
+            invalidFixture.operations.results = [
+                .success(true),
+                .success(invalidOffer)
+            ]
+            invalidFixture.host.webView(
+                try XCTUnwrap(invalidFixture.host.webView),
+                didFinish: invalidFixture.host.currentNavigation
+            )
+
+            do {
+                _ = try await invalidFixture.host.requestOffer()
+                XCTFail("Expected invalid offer rejection")
+            } catch {
+                XCTAssertEqual(error as? VoiceMediaHostError, .invalidOffer)
+                XCTAssertFalse(String(describing: error).contains("ssss"))
+            }
+        }
     }
 
     func testStopStartsScriptReleaseEvenWhenNativeMutationIsHungAndTimesOut() async throws {
@@ -652,6 +691,57 @@ final class VoiceWebViewHostTests: XCTestCase {
             }.count,
             1
         )
+    }
+
+    func testStopDuringPendingStartBeginsReleaseAndSuppressesLateOffer() async throws {
+        let fixture = try makeHost()
+        defer { fixture.remove() }
+        fixture.operations.results = [
+            .success(true),
+            .pending,
+            .success(true)
+        ]
+        fixture.host.webView(
+            try XCTUnwrap(fixture.host.webView),
+            didFinish: fixture.host.currentNavigation
+        )
+        let offer = Task { @MainActor in
+            try await fixture.host.requestOffer()
+        }
+        await waitUntil {
+            fixture.operations.calls.contains {
+                $0.body
+                    == VoiceJavaScriptCommand.start(
+                        generation: 5
+                    ).invocation.body
+            }
+        }
+        fixture.operations.captureState = .active
+
+        assertSuccess(await fixture.host.stopLocalMedia().value)
+        XCTAssertEqual(fixture.operations.captureStateRequests, [.muted, .none])
+        XCTAssertEqual(
+            fixture.operations.calls.map(\.body),
+            [
+                VoiceJavaScriptCommand.bootstrap.invocation.body,
+                VoiceJavaScriptCommand.start(generation: 5).invocation.body,
+                VoiceJavaScriptCommand.stopMedia(generation: 5).invocation.body
+            ]
+        )
+        do {
+            _ = try await offer.value
+            XCTFail("Expected pending start cancellation")
+        } catch {
+            XCTAssertEqual(error as? VoiceMediaHostError, .pageUnavailable)
+        }
+
+        fixture.operations.resolvePendingCalls(
+            with: .success(["sdp": "late-secret-offer"])
+        )
+        await Task.yield()
+        XCTAssertTrue(fixture.receivedEvents.isEmpty)
+        XCTAssertEqual(fixture.operations.calls.count, 3)
+        XCTAssertEqual(fixture.operations.captureStateRequests, [.muted, .none])
     }
 
     func testNavigationFailureSettlesPendingReadiness() async throws {
@@ -851,6 +941,46 @@ final class VoiceWebViewHostTests: XCTestCase {
             "Unmounting and releasing the disposable WebView permits WebKit to stop capture."
         )
         bundleFixture.remove()
+    }
+
+    func testConcreteOperationsDoNotRetainWebViewAcrossHungJavaScript() async throws {
+        var webView: WKWebView? = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+            configuration: WKWebViewConfiguration()
+        )
+        let load = VoiceAnyLoadDelegate()
+        webView?.navigationDelegate = load
+        webView?.loadHTMLString("<html></html>", baseURL: nil)
+        await fulfillment(of: [load.finished], timeout: 5)
+        webView?.navigationDelegate = nil
+
+        let weakWebView = VoiceWeakWebViewBox(webView)
+        let operations = VoiceWebViewOperations(
+            webView: try XCTUnwrap(webView)
+        )
+        await operations.setMicrophoneCaptureState(.none)
+        let callStarted = expectation(description: "hung JavaScript began")
+        let call = Task { @MainActor in
+            callStarted.fulfill()
+            _ = try? await operations.callAsyncJavaScript(
+                "return await new Promise(() => {})",
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            )
+        }
+        await fulfillment(of: [callStarted], timeout: 1)
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        webView = nil
+        for _ in 0..<100 where weakWebView.value != nil {
+            await Task.yield()
+        }
+
+        XCTAssertNil(weakWebView.value)
+        call.cancel()
     }
 
     func testBuiltVoicePagePublishesAdapter() async throws {
@@ -1191,12 +1321,22 @@ private final class VoiceOperationsFake: VoiceWebViewOperating {
 
 private actor VoiceManualSleeper {
     private var continuations: [
-        CheckedContinuation<Void, any Error>
-    ] = []
+        UUID: CheckedContinuation<Void, any Error>
+    ] = [:]
 
     func sleep(_ duration: Duration) async throws {
-        try await withCheckedThrowingContinuation {
-            continuations.append($0)
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    continuations[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
         }
     }
 
@@ -1207,11 +1347,17 @@ private actor VoiceManualSleeper {
     }
 
     func resumeAll() {
-        let pending = continuations
+        let pending = continuations.values
         continuations.removeAll()
         for continuation in pending {
             continuation.resume()
         }
+    }
+
+    private func cancel(_ id: UUID) {
+        continuations.removeValue(forKey: id)?.resume(
+            throwing: CancellationError()
+        )
     }
 }
 
