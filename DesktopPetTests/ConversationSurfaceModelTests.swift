@@ -503,7 +503,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.messages.map(\.text), ["Newest text reply."])
     }
 
-    func testTaskReplacementDuringVoiceStoppingPreservesReadOnlyComposerUntilTerminalState() {
+    func testTaskReplacementDuringVoiceStoppingKeepsOnlyEmptyReadOnlyComposerUntilTerminalState() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 12_100)
         )
@@ -519,10 +519,32 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
         model.consumeVoice(
             LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Old private utterance",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(
+            model.voiceComposer,
+            .voice(text: "Old private utterance", status: nil)
+        )
+
+        model.consumeVoice(
+            LiveVoicePresentation(
                 state: .stopping,
                 userCaption: nil,
                 assistantCaption: nil
             )
+        )
+        XCTAssertEqual(
+            model.voiceComposer,
+            .voice(text: "", status: "Stopping Live Voice…")
         )
 
         model.consume(

@@ -83,7 +83,15 @@ struct ConversationVoiceProjection {
             return nil
         }
 
-        if case let .voice(text, _) = composer, !text.isEmpty {
+        if
+            case .stopping = presentation.state,
+            presentation.userCaption == nil
+        {
+            composer = .voice(
+                text: "",
+                status: statusText(for: presentation.state)
+            )
+        } else if case let .voice(text, _) = composer, !text.isEmpty {
             composer = .voice(text: text, status: nil)
         } else {
             composer = .voice(

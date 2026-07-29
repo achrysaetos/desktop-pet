@@ -157,6 +157,49 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         XCTAssertFalse(String(describing: projection.composer).contains(raw))
     }
 
+    func testStoppingWithoutCaptionsClearsUserTranscriptUntilTerminalState() {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 15_000)
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .listening(muted: false),
+                    user: caption(
+                        .user,
+                        "Old private utterance",
+                        isFinal: true,
+                        revision: 1
+                    )
+                ),
+                now: start
+            )
+        )
+        XCTAssertEqual(
+            projection.composer,
+            .voice(text: "Old private utterance", status: nil)
+        )
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(.stopping),
+                now: start.addingTimeInterval(1)
+            )
+        )
+        XCTAssertEqual(
+            projection.composer,
+            .voice(text: "", status: "Stopping Live Voice…")
+        )
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(.idle),
+                now: start.addingTimeInterval(2)
+            )
+        )
+        XCTAssertEqual(projection.composer, .text(failureHint: nil))
+    }
+
     func testCoalescedNewUserAndAssistantCaptionsStartReplyWithNewIdentity() throws {
         var projection = ConversationVoiceProjection()
         let start = Date(timeIntervalSinceReferenceDate: 20_000)
