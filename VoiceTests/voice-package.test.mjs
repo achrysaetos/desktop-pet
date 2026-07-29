@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -334,6 +335,74 @@ test("generated module preserves export syntax and ordinary string values", () =
     );
     assertGeneratorSucceeded(
       spawnSync(process.execPath, [module], { encoding: "utf8" }),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("generator validates transformed module syntax before publishing", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "voice-package-validation-"));
+  try {
+    const runtime = path.join(root, "runtime.mjs");
+    const page = path.join(root, "page.mjs");
+    const validOutput = path.join(root, "valid.html");
+    const rejectedOutput = path.join(root, "rejected.html");
+    const module = path.join(root, "valid.mjs");
+    const expectedImport =
+      'import { createVoiceRuntime } from "./voice-runtime.mjs";';
+    writeFileSync(
+      runtime,
+      "export function createVoiceRuntime() { return {}; }\n",
+      "utf8",
+    );
+    writeFileSync(
+      page,
+      [
+        expectedImport,
+        "const condition = false;",
+        'const text = "\\"";',
+        'if (condition) /"/.test(text);',
+        "globalThis.desktopPetVoice = createVoiceRuntime();",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    assertGeneratorSucceeded(
+      runGenerator({ runtime, page, output: validOutput }),
+    );
+    writeFileSync(
+      module,
+      inlineModule(readFileSync(validOutput, "utf8")),
+      "utf8",
+    );
+    assertGeneratorSucceeded(
+      spawnSync(process.execPath, ["--check", module], { encoding: "utf8" }),
+    );
+
+    writeFileSync(
+      page,
+      [
+        expectedImport,
+        "const condition = false;",
+        'const text = "\\"";',
+        'if (condition) /"/.test(text);',
+        'value </script/.test("x");',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const rejected = runGenerator({
+      runtime,
+      page,
+      output: rejectedOutput,
+    });
+    assert.notEqual(rejected.status, 0);
+    assert.equal(existsSync(rejectedOutput), false);
+    assert.deepEqual(
+      readdirSync(root).filter((name) => name.includes(".tmp")),
+      [],
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

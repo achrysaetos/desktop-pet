@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -246,8 +247,34 @@ function makeInlineModule(runtimeSource, pageSource) {
   );
 }
 
+function validateInlineModule(moduleSource) {
+  const validation = spawnSync(
+    process.execPath,
+    ["--check", "--input-type=module", "-"],
+    {
+      encoding: "utf8",
+      input: moduleSource,
+    },
+  );
+  if (validation.error) {
+    throw new Error(
+      "Unable to validate generated voice module syntax.",
+      { cause: validation.error },
+    );
+  }
+  if (
+    validation.status !== 0
+    || validation.signal !== null
+    || validation.stdout.length !== 0
+    || validation.stderr.length !== 0
+  ) {
+    throw new Error("Generated voice module has invalid syntax.");
+  }
+}
+
 function makeVoiceHTML(runtimeSource, pageSource) {
   const moduleSource = makeInlineModule(runtimeSource, pageSource);
+  validateInlineModule(moduleSource);
   const hash = createHash("sha256")
     .update(moduleSource, "utf8")
     .digest("base64");
