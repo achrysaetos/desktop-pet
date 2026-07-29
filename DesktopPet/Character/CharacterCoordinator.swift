@@ -180,6 +180,7 @@ final class CharacterCoordinator: NSObject {
         interactionPanel = nil
         webViewHost?.dispose()
         webViewHost = nil
+        session.liveVoice.installMediaMount(nil)
         characterPanel?.close()
         characterPanel = nil
         statusItem?.menu = nil
@@ -202,6 +203,7 @@ final class CharacterCoordinator: NSObject {
         }
 
         characterPanel = CharacterPanel(frame: frame, rendererView: nativeFallbackView)
+        session.liveVoice.installMediaMount(characterPanel)
         interactionPanel = CharacterInteractionPanel(
             rendererFrame: frame,
             clickThrough: preferences.clickThrough
@@ -222,6 +224,7 @@ final class CharacterCoordinator: NSObject {
         )
         stateAdapter.hydrate(
             presentation: session.presentationState,
+            liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
             configuration: currentSnapshotConfiguration()
         )
 
@@ -238,6 +241,22 @@ final class CharacterCoordinator: NSObject {
                 guard let self, !self.disposed else { return }
                 self.stateAdapter.update(
                     presentation: presentation,
+                    liveAssistantSpeaking:
+                        self.session.liveVoice.presentation.assistantIsSpeaking,
+                    configuration: self.currentSnapshotConfiguration()
+                )
+            }
+            .store(in: &cancellables)
+
+        session.liveVoice.$presentation
+            .map(\.assistantIsSpeaking)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] assistantIsSpeaking in
+                guard let self, !self.disposed else { return }
+                self.stateAdapter.update(
+                    presentation: self.session.presentationState,
+                    liveAssistantSpeaking: assistantIsSpeaking,
                     configuration: self.currentSnapshotConfiguration()
                 )
             }
@@ -271,6 +290,20 @@ final class CharacterCoordinator: NSObject {
             }
             .sink { [weak self] event in
                 self?.applyRenderLifecycle(event)
+            }
+            .store(in: &cancellables)
+
+        workspaceNotifications.publisher(for: NSWorkspace.willSleepNotification)
+            .sink { [weak self] _ in
+                self?.session.liveVoice.end(reason: .systemSleep)
+            }
+            .store(in: &cancellables)
+
+        workspaceNotifications.publisher(
+            for: NSWorkspace.sessionDidResignActiveNotification
+        )
+            .sink { [weak self] _ in
+                self?.session.liveVoice.end(reason: .sessionLock)
             }
             .store(in: &cancellables)
 
@@ -321,6 +354,10 @@ final class CharacterCoordinator: NSObject {
             pendingRequestCount: session.pendingRequests.count,
             reconnectVisible: reconnectVisible,
             reconnectEnabled: !session.isTurnActive && !session.isSubmittingInput,
+            voiceControls: ConversationLiveVoiceControlPolicy.activeControls(
+                presentation: session.liveVoice.presentation,
+                eligibility: session.voiceStartEligibility
+            ),
             task: .init(
                 chooseFolderEnabled: session.canChangeSelection,
                 recentTasks: session.recentThreads.map {
@@ -418,6 +455,15 @@ final class CharacterCoordinator: NSObject {
             resetPosition()
         case .retryCharacter:
             retryCharacter()
+        case let .voice(action):
+            switch action {
+            case .start, .retry:
+                _ = session.startVoice()
+            case .mute, .unmute:
+                session.toggleVoiceMute()
+            case .end:
+                session.endVoice()
+            }
         case .copyDiagnostics:
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
@@ -512,6 +558,7 @@ final class CharacterCoordinator: NSObject {
         guard !disposed else { return }
         stateAdapter.update(
             presentation: session.presentationState,
+            liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
             configuration: currentSnapshotConfiguration()
         )
     }
@@ -779,6 +826,7 @@ extension CharacterCoordinator: CharacterWebViewHostDelegate {
         if case .ready = message {
             stateAdapter.runtimeBecameReady(
                 presentation: session.presentationState,
+                liveAssistantSpeaking: session.liveVoice.presentation.assistantIsSpeaking,
                 configuration: currentSnapshotConfiguration()
             )
         }

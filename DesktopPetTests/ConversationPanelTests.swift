@@ -37,6 +37,74 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
+    func testExplicitCollapseDoesNotEndConnectingLiveVoice() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        fixture.controller.collapse()
+        XCTAssertNotEqual(fixture.voice.state, .stopping)
+        XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    func testPanelKeyLossDoesNotEndConnectingLiveVoice() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: fixture.panel
+        )
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
+        XCTAssertFalse(fixture.controller.isVisible)
+        XCTAssertNotEqual(fixture.voice.state, .stopping)
+        XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    func testAppDeactivationDoesNotEndConnectingLiveVoice() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
+        XCTAssertFalse(fixture.controller.isVisible)
+        XCTAssertNotEqual(fixture.voice.state, .stopping)
+        XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    private func makeLiveVoiceFixture() async throws -> (
+        voice: LiveVoiceCoordinator,
+        controller: ConversationPanelController,
+        panel: ConversationPanel
+    ) {
+        let mount = ConversationPanelVoiceMount()
+        let voice = LiveVoiceCoordinator(hostFactory: { generation, _, _ in
+            ConversationPanelVoiceHost(generation: generation)
+        })
+        voice.installMediaMount(mount)
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            liveVoiceAvailability: .available
+        )
+        let session = makeConversationPanelSession(service: service, liveVoice: voice)
+        await session.connect()
+        let existingPanels = Set(
+            NSApp.windows.compactMap { ($0 as? ConversationPanel).map(ObjectIdentifier.init) }
+        )
+        let controller = ConversationPanelController(session: session)
+        controller.activateFromCharacter()
+        XCTAssertTrue(session.startVoice())
+        XCTAssertTrue(voice.presentation.blocksTyping)
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        return (voice, controller, panel)
+    }
+
     func testConversationUsesSharedFloatingSurfaceMetrics() {
         XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
@@ -866,16 +934,19 @@ final class ConversationPanelTests: XCTestCase {
 @MainActor
 private func makeConversationPanelSession(
     service: ConversationPanelTestService,
-    keepsLatestReplyVisible: Bool = true
+    keepsLatestReplyVisible: Bool = true,
+    liveVoice: LiveVoiceCoordinator? = nil
 ) -> PetSession {
     PetSession(
         serviceFactory: { service },
         preferencesStore: ConversationPanelTestPreferencesStore(
             preferences: PetPreferences(
                 selectedFolderPath: "/tmp",
-                keepsLatestReplyVisible: keepsLatestReplyVisible
+                keepsLatestReplyVisible: keepsLatestReplyVisible,
+                voiceDisclosureID: LiveVoiceDisclosure.currentID
             )
-        )
+        ),
+        liveVoice: liveVoice
     )
 }
 
@@ -937,24 +1008,35 @@ private actor ConversationPanelTestService: CodexServing {
     private let interruptGate: ConversationPanelTestGate?
     private var interruptFailures: Int
     private var interruptCalls = 0
+    private let liveVoiceAvailability: LiveVoiceAvailability
 
     init(
         startedThreadIDs: [String],
         turnGate: ConversationPanelTestGate? = nil,
         interruptGate: ConversationPanelTestGate? = nil,
-        interruptFailures: Int = 0
+        interruptFailures: Int = 0,
+        liveVoiceAvailability: LiveVoiceAvailability = .unavailable(
+            .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
+        )
     ) {
         self.startedThreadIDs = startedThreadIDs
         self.turnGate = turnGate
         self.interruptGate = interruptGate
         self.interruptFailures = interruptFailures
+        self.liveVoiceAvailability = liveVoiceAvailability
     }
 
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo {
         self.eventHandler = eventHandler
-        return ConnectionInfo(codexVersion: "test", codexHome: nil, userAgent: nil, warning: nil)
+        return ConnectionInfo(
+            codexVersion: "test",
+            codexHome: nil,
+            userAgent: nil,
+            warning: nil,
+            liveVoiceAvailability: liveVoiceAvailability
+        )
     }
 
     func listRecentThreads(cwd: String, limit: Int) async throws -> [ThreadSummary] { [] }
@@ -995,6 +1077,12 @@ private actor ConversationPanelTestService: CodexServing {
         interruptFailures -= 1
         throw ConversationPanelTestError.interruptFailed
     }
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        ConversationPanelVoiceRemoteSession()
+    }
     func respond(requestId: RPCID, result: JSONValue) async throws {}
 
     func emit(_ event: CodexEvent) async {
@@ -1008,8 +1096,42 @@ private actor ConversationPanelTestService: CodexServing {
     func interruptCallCount() -> Int { interruptCalls }
 }
 
+private struct ConversationPanelVoiceRemoteSession:
+    LiveVoiceRemoteSession
+{
+    func waitUntilStarted() async throws {}
+
+    func admitStop() async throws {
+        throw RealtimeRequestError.unavailable
+    }
+}
+
 private enum ConversationPanelTestError: Error {
     case interruptFailed
+}
+
+@MainActor
+private final class ConversationPanelVoiceMount: VoiceMediaViewMounting {
+    func mountVoiceMediaView(_: NSView) {}
+    func unmountVoiceMediaView(_: NSView) {}
+}
+
+@MainActor
+private final class ConversationPanelVoiceHost: VoiceMediaHosting {
+    let generation: UInt64
+
+    init(generation: UInt64) {
+        self.generation = generation
+    }
+
+    func requestOffer() async throws -> String { "offer" }
+    func applyAnswer(_: String) async throws {}
+    func setMuted(_: Bool) async throws {}
+    func stopLocalMedia() -> Task<Result<Void, VoiceMediaHostError>, Never> {
+        Task { .success(()) }
+    }
+    func closeTransport() -> Task<Void, Never> { Task {} }
+    func dispose() {}
 }
 
 private final class ConversationPanelTestPreferencesStore:

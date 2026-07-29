@@ -18,6 +18,7 @@ enum DesktopPetMenuCommand: Equatable, Sendable {
     case setDancing(Bool)
     case resetPosition
     case retryCharacter
+    case voice(ConversationLiveVoiceAction)
     case copyDiagnostics
     case quit
 }
@@ -121,6 +122,7 @@ struct DesktopPetMenuSnapshot: Equatable, Sendable {
     let pendingRequestCount: Int
     let reconnectVisible: Bool
     let reconnectEnabled: Bool
+    let voiceControls: [ConversationLiveVoiceControl]
     let task: TaskSection
     let character: CharacterSection
     let diagnostics: Diagnostics
@@ -196,6 +198,16 @@ final class DesktopPetMenuController: NSObject, NSMenuDelegate {
                     "Reconnect",
                     command: .reconnect,
                     isEnabled: snapshot.reconnectEnabled
+                )
+            )
+        }
+
+        for control in snapshot.voiceControls {
+            menu.addItem(
+                actionItem(
+                    control.label,
+                    command: .voice(control.action),
+                    isEnabled: control.isEnabled
                 )
             )
         }

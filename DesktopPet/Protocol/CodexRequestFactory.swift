@@ -1,16 +1,47 @@
 import Foundation
 
 enum CodexRequestFactory {
-    static let initializeParams: JSONValue = .object([
-        "clientInfo": .object([
-            "name": .string("macos_pet"),
-            "title": .string("macOS Pet"),
-            "version": .string("0.1.0"),
-        ]),
-        "capabilities": .object([
+    static func initializeParams(realtimeEnabled: Bool) -> JSONValue {
+        var capabilities: [String: JSONValue] = [
             "mcpServerOpenaiFormElicitation": .bool(true),
-        ]),
-    ])
+        ]
+        if realtimeEnabled {
+            capabilities["experimentalApi"] = .bool(true)
+            capabilities["optOutNotificationMethods"] = .array([
+                .string("thread/realtime/outputAudio/delta"),
+            ])
+        }
+        return .object([
+            "clientInfo": .object([
+                "name": .string("macos_pet"),
+                "title": .string("macOS Pet"),
+                "version": .string("0.1.0"),
+            ]),
+            "capabilities": .object(capabilities),
+        ])
+    }
+
+    static func startRealtimeParams(
+        threadID: String,
+        offerSDP: String
+    ) throws -> JSONValue {
+        guard RealtimeLimits.isWithin(offerSDP, byteLimit: RealtimeLimits.sdpBytes) else {
+            throw RealtimeRequestError.offerSDPTooLarge(maximumBytes: RealtimeLimits.sdpBytes)
+        }
+        return .object([
+            "threadId": .string(threadID),
+            "version": .string("v3"),
+            "outputModality": .string("audio"),
+            "transport": .object([
+                "type": .string("webrtc"),
+                "sdp": .string(offerSDP),
+            ]),
+        ])
+    }
+
+    static func stopRealtimeParams(threadID: String) -> JSONValue {
+        .object(["threadId": .string(threadID)])
+    }
 
     static func resumeThreadParams(threadID: String, cwd: String) -> JSONValue {
         .object([

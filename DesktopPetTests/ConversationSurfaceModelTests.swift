@@ -259,6 +259,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         let hostingView = NSHostingView(
             rootView: ConversationSurfaceView(
                 session: session,
+                liveVoice: session.liveVoice,
                 model: model,
                 panelState: ConversationPanelViewState(),
                 onSubmit: { _ in },
@@ -306,6 +307,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         let hostingView = NSHostingView(
             rootView: ConversationSurfaceView(
                 session: session,
+                liveVoice: session.liveVoice,
                 model: model,
                 panelState: ConversationPanelViewState(),
                 onSubmit: { _ in },
@@ -343,6 +345,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         let hostingView = NSHostingView(
             rootView: ConversationSurfaceView(
                 session: session,
+                liveVoice: session.liveVoice,
                 model: model,
                 panelState: ConversationPanelViewState(),
                 onSubmit: { _ in },
