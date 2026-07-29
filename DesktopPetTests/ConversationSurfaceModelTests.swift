@@ -591,6 +591,152 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.voiceComposer, .text(failureHint: nil))
     }
 
+    func testIdleAndFailureFinalizePartialVoiceReplyForDismissalAndExpiry() throws {
+        let terminalCases: [
+            (
+                name: String,
+                state: LiveVoiceState,
+                composer: ConversationVoiceComposerPresentation
+            )
+        ] = [
+            (
+                "idle",
+                .idle,
+                .text(failureHint: nil)
+            ),
+            (
+                "failure",
+                .failed(
+                    VoiceFailure(
+                        message: "private transport failure",
+                        retryGate: .allowed
+                    )
+                ),
+                .text(
+                    failureHint:
+                        "Live Voice ended. Continue typing or retry."
+                )
+            ),
+        ]
+
+        for terminalCase in terminalCases {
+            let start = Date(timeIntervalSinceReferenceDate: 12_300)
+            let scheduler = TestConversationScheduler(now: start)
+            let model = ConversationSurfaceModel(scheduler: scheduler)
+            model.consumeVoice(
+                LiveVoicePresentation(
+                    state: .speaking(muted: false),
+                    userCaption: nil,
+                    assistantCaption: LiveVoiceCaption(
+                        role: .assistant,
+                        text: "Retained partial",
+                        isFinal: false,
+                        wasTruncated: false,
+                        revision: 1
+                    )
+                )
+            )
+            let partial = try XCTUnwrap(
+                model.messages.first,
+                terminalCase.name
+            )
+            XCTAssertNil(partial.finalizedAt, terminalCase.name)
+
+            let terminalTime = start.addingTimeInterval(1)
+            scheduler.now = terminalTime
+            model.consumeVoice(
+                LiveVoicePresentation(
+                    state: terminalCase.state,
+                    userCaption: nil,
+                    assistantCaption: nil
+                )
+            )
+
+            let finalized = try XCTUnwrap(
+                model.messages.first,
+                terminalCase.name
+            )
+            XCTAssertEqual(finalized.id, partial.id, terminalCase.name)
+            XCTAssertEqual(
+                finalized.finalizedAt,
+                terminalTime,
+                terminalCase.name
+            )
+            XCTAssertEqual(
+                model.voiceComposer,
+                terminalCase.composer,
+                terminalCase.name
+            )
+            model.dismissLatestReply()
+            XCTAssertEqual(scheduler.activeCount, 1, terminalCase.name)
+
+            scheduler.now = terminalTime.addingTimeInterval(
+                ConversationHistoryProjection.dismissalDuration
+            )
+            model.restoreLatestReply()
+            XCTAssertTrue(model.messages.isEmpty, terminalCase.name)
+            XCTAssertEqual(scheduler.activeCount, 0, terminalCase.name)
+        }
+    }
+
+    func testTaskReplacementDuringStoppingDoesNotRepublishOldPartialAtTerminalState() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_400)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.consume(
+            presentation(
+                taskID: "first-task",
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: "Old task partial",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                )
+            )
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .stopping,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+
+        model.consume(
+            presentation(
+                taskID: "replacement-task",
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        XCTAssertTrue(model.messages.isEmpty)
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .idle,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(model.voiceComposer, .text(failureHint: nil))
+    }
+
     private func presentation(
         taskID: String = "task",
         health: PetPresentationHealth,

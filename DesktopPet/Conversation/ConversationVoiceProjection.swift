@@ -37,17 +37,20 @@ struct ConversationVoiceProjection {
     private var activeRole: RealtimeTranscriptRole?
     private var assistantMessage: ConversationDisplayMessage?
 
+    mutating func discardTaskScopedAssistantReply() {
+        activeRole = nil
+        assistantMessage = nil
+    }
+
     mutating func consume(
         _ presentation: LiveVoicePresentation,
         now: Date
     ) -> ConversationDisplayMessage? {
         switch presentation.state {
         case .unavailable, .idle:
-            leaveVoice(failureHint: nil)
-            return nil
+            return leaveVoice(failureHint: nil, now: now)
         case .failed:
-            leaveVoice(failureHint: Self.failureHint)
-            return nil
+            return leaveVoice(failureHint: Self.failureHint, now: now)
         case .requestingPermission, .connecting, .listening, .speaking,
             .stopping:
             beginVoiceIfNeeded()
@@ -100,13 +103,25 @@ struct ConversationVoiceProjection {
         assistantMessage = nil
     }
 
-    private mutating func leaveVoice(failureHint: String?) {
+    private mutating func leaveVoice(
+        failureHint: String?,
+        now: Date
+    ) -> ConversationDisplayMessage? {
+        var finalizedPartial: ConversationDisplayMessage?
+        if
+            var message = assistantMessage,
+            message.finalizedAt == nil
+        {
+            message.finalizedAt = now
+            finalizedPartial = message
+        }
         sessionIsActive = false
         observedUserRevision = nil
         observedAssistantRevision = nil
         activeRole = nil
         assistantMessage = nil
         composer = .text(failureHint: failureHint)
+        return finalizedPartial
     }
 
     private static func changedRevision(

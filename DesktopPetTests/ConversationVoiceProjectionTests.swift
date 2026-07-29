@@ -116,11 +116,16 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         XCTAssertNotEqual(secondReply.id, firstReply.id)
         XCTAssertEqual(secondReply.text, "Another answer")
 
-        XCTAssertNil(
+        let terminalizedReply = try XCTUnwrap(
             projection.consume(
                 presentation(.idle),
                 now: start.addingTimeInterval(6)
             )
+        )
+        XCTAssertEqual(terminalizedReply.id, secondReply.id)
+        XCTAssertEqual(
+            terminalizedReply.finalizedAt,
+            start.addingTimeInterval(6)
         )
         XCTAssertEqual(projection.composer, .text(failureHint: nil))
     }
@@ -307,6 +312,80 @@ final class ConversationVoiceProjectionTests: XCTestCase {
 
         XCTAssertNotEqual(secondStreaming.id, firstFinal.id)
         XCTAssertEqual(secondFinal.id, secondStreaming.id)
+    }
+
+    func testIdleExitFinalizesRetainedPartialAssistantReply() throws {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 50_000)
+        let partial = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    assistant: caption(
+                        .assistant,
+                        "Retained partial",
+                        revision: 1
+                    )
+                ),
+                now: start
+            )
+        )
+        let terminalTime = start.addingTimeInterval(1)
+
+        let finalized = try XCTUnwrap(
+            projection.consume(
+                presentation(.idle),
+                now: terminalTime
+            )
+        )
+
+        XCTAssertEqual(finalized.id, partial.id)
+        XCTAssertEqual(finalized.text, partial.text)
+        XCTAssertEqual(finalized.finalizedAt, terminalTime)
+        XCTAssertEqual(projection.composer, .text(failureHint: nil))
+    }
+
+    func testFailureExitFinalizesRetainedPartialAssistantReplyWithGenericHint() throws {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 50_100)
+        let partial = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .speaking(muted: false),
+                    assistant: caption(
+                        .assistant,
+                        "Retained partial",
+                        revision: 1
+                    )
+                ),
+                now: start
+            )
+        )
+        let terminalTime = start.addingTimeInterval(1)
+
+        let finalized = try XCTUnwrap(
+            projection.consume(
+                presentation(
+                    .failed(
+                        VoiceFailure(
+                            message: "private transport failure",
+                            retryGate: .allowed
+                        )
+                    )
+                ),
+                now: terminalTime
+            )
+        )
+
+        XCTAssertEqual(finalized.id, partial.id)
+        XCTAssertEqual(finalized.text, partial.text)
+        XCTAssertEqual(finalized.finalizedAt, terminalTime)
+        XCTAssertEqual(
+            projection.composer,
+            .text(
+                failureHint: "Live Voice ended. Continue typing or retry."
+            )
+        )
     }
 
     private func presentation(

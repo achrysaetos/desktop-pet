@@ -176,6 +176,42 @@ final class ConversationAccessibilityTests: XCTestCase {
         )
     }
 
+    func testTerminalizedPartialVoiceReplyAnnouncesExactlyOnce() throws {
+        var voice = ConversationVoiceProjection()
+        var tracker = ConversationAccessibilityAnnouncementTracker()
+        let start = Date(timeIntervalSinceReferenceDate: 13_200)
+        let partial = try XCTUnwrap(
+            voice.consume(
+                voicePresentation(
+                    text: "Audible partial",
+                    isFinal: false,
+                    revision: 1
+                ),
+                now: start
+            )
+        )
+        XCTAssertTrue(tracker.newAnnouncements(in: [partial]).isEmpty)
+
+        let finalized = try XCTUnwrap(
+            voice.consume(
+                LiveVoicePresentation(
+                    state: .idle,
+                    userCaption: nil,
+                    assistantCaption: nil
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+
+        XCTAssertEqual(
+            tracker.newAnnouncements(in: [finalized]),
+            ["Audible partial"]
+        )
+        XCTAssertTrue(
+            tracker.newAnnouncements(in: [finalized]).isEmpty
+        )
+    }
+
     private func voicePresentation(
         text: String,
         isFinal: Bool,
