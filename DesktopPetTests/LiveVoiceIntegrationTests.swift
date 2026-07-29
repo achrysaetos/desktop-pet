@@ -370,7 +370,10 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             ]
         )
         await fixture.eventually {
-            fixture.session.liveVoice.state == .idle
+            guard case let .failed(failure) =
+                fixture.session.liveVoice.state
+            else { return false }
+            return failure.retryGate == .allowed
         }
         XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
         XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
@@ -1107,15 +1110,6 @@ private enum IntegrationVoiceOutcome: String, CaseIterable {
     case errorClose
     case nullClose
     case unknownClose
-
-    var remoteCloseAlreadySettled: Bool {
-        switch self {
-        case .requestedClose, .errorClose, .nullClose, .unknownClose:
-            true
-        default:
-            false
-        }
-    }
 }
 
 @MainActor
@@ -1642,16 +1636,14 @@ private final class LiveVoiceIntegrationFixture {
         let stop = try await nextRequest("thread/realtime/stop")
         try await respond(id: stop.id)
         host.resolveLocalStop(.success(()))
-        if !outcome.remoteCloseAlreadySettled {
-            try await notify(
-                "thread/realtime/closed",
-                [
-                    "threadId": .string(threadID),
-                    "reason": .string("requested"),
-                ]
-            )
-        }
-        await eventually {
+        try await notify(
+            "thread/realtime/closed",
+            [
+                "threadId": .string(threadID),
+                "reason": .string("requested"),
+            ]
+        )
+        await eventually(message: "\(outcome.rawValue) did not fail") {
             if case .failed = self.session.liveVoice.state { return true }
             return false
         }
@@ -1757,6 +1749,9 @@ private final class LiveVoiceIntegrationFixture {
 
     func eventually(
         timeout: TimeInterval = 1,
+        message: String = "Condition did not become true",
+        file: StaticString = #filePath,
+        line: UInt = #line,
         _ condition: @escaping @MainActor () async -> Bool
     ) async {
         let deadline = scheduler.deadline(after: timeout)
@@ -1764,7 +1759,7 @@ private final class LiveVoiceIntegrationFixture {
             if await condition() { return }
             await scheduler.advance()
         }
-        XCTFail("Condition did not become true")
+        XCTFail(message, file: file, line: line)
     }
 
     private func threadResult(id: String, cwd: String) -> JSONValue {
