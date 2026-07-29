@@ -539,6 +539,109 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertNil(model.displayedLiveStatus)
     }
 
+    func testCollapsedActiveVoiceStaysHiddenUntilTaskStatusShowsComposerInteraction() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_550)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        model.collapse()
+
+        XCTAssertEqual(model.state, .hidden)
+        XCTAssertFalse(model.showsComposerInteraction)
+
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "voice-turn",
+                responseRevision: 1
+            ),
+            responseText: { "" }
+        )
+
+        XCTAssertEqual(model.state, .passive)
+        XCTAssertTrue(model.showsComposerInteraction)
+        XCTAssertEqual(model.voiceComposerDisplayText, "Thinking…")
+        XCTAssertNil(model.displayedLiveStatus)
+    }
+
+    func testActiveVoiceTaskStatusComposerUsesTaskStatusAccessibilityLabel() {
+        let scheduler = TestConversationScheduler(
+            now: Date(timeIntervalSinceReferenceDate: 12_560)
+        )
+        let model = ConversationSurfaceModel(scheduler: scheduler)
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "voice-turn",
+                responseRevision: 1
+            ),
+            responseText: { "" }
+        )
+
+        XCTAssertEqual(
+            model.voiceComposerAccessibilityLabel,
+            "Desktop Pet task status"
+        )
+    }
+
+    func testActiveVoiceTranscriptComposerUsesTranscriptAccessibilityLabel() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Recognized question",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "Recognized question")
+        XCTAssertEqual(
+            model.voiceComposerAccessibilityLabel,
+            "Live Voice transcript"
+        )
+    }
+
+    func testEmptyActiveVoiceComposerKeepsTranscriptLabelWithoutVisibleText() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "")
+        XCTAssertEqual(
+            model.voiceComposerAccessibilityLabel,
+            "Live Voice transcript"
+        )
+    }
+
     func testVoiceTranscriptPrecedesTaskStatusAndTextModeKeepsStatusBubble() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 12_600)
