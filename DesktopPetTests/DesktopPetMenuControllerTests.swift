@@ -126,6 +126,42 @@ final class DesktopPetMenuControllerTests: XCTestCase {
         }
     }
 
+    func testVoiceControlsUseSharedLabelsAndEmitTypedActions() throws {
+        var commands: [DesktopPetMenuCommand] = []
+        let controls = [
+            ConversationLiveVoiceControl(
+                action: .mute,
+                label: "Mute",
+                systemImage: "mic.slash.fill",
+                isEnabled: true,
+                help: "Mute your microphone."
+            ),
+            ConversationLiveVoiceControl(
+                action: .end,
+                label: "End Voice",
+                systemImage: "stop.circle.fill",
+                isEnabled: false,
+                help: "Live Voice is stopping."
+            ),
+        ]
+        let controller = DesktopPetMenuController(
+            snapshotProvider: { Self.snapshot(voiceControls: controls) },
+            commandHandler: { commands.append($0) }
+        )
+        controller.menuNeedsUpdate(controller.menu)
+
+        let mute = try item("Mute", in: controller.menu)
+        XCTAssertTrue(
+            NSApp.sendAction(
+                try XCTUnwrap(mute.action),
+                to: mute.target,
+                from: mute
+            )
+        )
+        XCTAssertEqual(commands, [.voice(.mute)])
+        XCTAssertFalse(try item("End Voice", in: controller.menu).isEnabled)
+    }
+
     func testEmptyDynamicOptionsRetainUsefulDefaultsAndExplanations() throws {
         let task = DesktopPetMenuSnapshot.TaskSection(
             chooseFolderEnabled: true,
@@ -534,6 +570,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
                     pendingRequestCount: 0,
                     reconnectVisible: false,
                     reconnectEnabled: false,
+                    voiceControls: [],
                     task: task,
                     character: Self.snapshot().character,
                     diagnostics: diagnostics
@@ -616,6 +653,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
                     pendingRequestCount: 0,
                     reconnectVisible: true,
                     reconnectEnabled: true,
+                    voiceControls: [],
                     task: Self.snapshot().task,
                     character: Self.snapshot().character,
                     diagnostics: diagnostics
@@ -677,6 +715,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
         pendingRequestCount: Int = 0,
         reconnectVisible: Bool = false,
         reconnectEnabled: Bool = false,
+        voiceControls: [ConversationLiveVoiceControl] = [],
         task: DesktopPetMenuSnapshot.TaskSection? = nil,
         character: DesktopPetMenuSnapshot.CharacterSection? = nil
     ) -> DesktopPetMenuSnapshot {
@@ -684,6 +723,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
             pendingRequestCount: pendingRequestCount,
             reconnectVisible: reconnectVisible,
             reconnectEnabled: reconnectEnabled,
+            voiceControls: voiceControls,
             task: task ?? .init(
                 chooseFolderEnabled: true,
                 recentTasks: [.init(id: "thread-1", title: "Recent task")],

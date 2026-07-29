@@ -9,7 +9,7 @@ enum RPCTransportEvent: Equatable, Sendable {
 protocol RPCTransport: Sendable {
     func start(
         eventHandler: @escaping @Sendable (RPCTransportEvent) async -> Void
-    ) async throws
+    ) async throws -> RPCTransportStartInfo
     func send(_ data: Data) async throws
     func stop() async
 }

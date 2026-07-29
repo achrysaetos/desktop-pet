@@ -309,7 +309,13 @@ private actor AttentionTestService: CodexServing {
             codexVersion: "test",
             codexHome: nil,
             userAgent: nil,
-            warning: nil
+            warning: nil,
+            liveVoiceAvailability: .unavailable(
+                .unsupportedCodexVersion(
+                    expected: CodexVersionPolicy.verifiedVersion,
+                    detected: "test"
+                )
+            )
         )
     }
 
@@ -352,11 +358,25 @@ private actor AttentionTestService: CodexServing {
 
     func interrupt(threadId: String, turnId: String) async throws {}
 
+    func openRealtime(
+        threadID: String,
+        offerSDP: String
+    ) async throws -> any LiveVoiceRemoteSession {
+        AttentionStubLiveVoiceRemoteSession()
+    }
+
     func respond(requestId: RPCID, result: JSONValue) async throws {
         if let responseError { throw responseError }
     }
 
     func disconnect() async {}
+}
+
+private struct AttentionStubLiveVoiceRemoteSession:
+    LiveVoiceRemoteSession
+{
+    func waitUntilStarted() async throws {}
+    func admitStop() async throws {}
 }
 
 private final class AttentionTestPreferencesStore:

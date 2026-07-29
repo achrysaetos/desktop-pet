@@ -1,6 +1,17 @@
 import AppKit
 import SwiftUI
 
+enum DesktopPetTerminationSequence {
+    @MainActor
+    static func run(
+        shutdownSession: @escaping @MainActor () async -> Void,
+        disposeUI: @escaping @MainActor () -> Void
+    ) async {
+        await shutdownSession()
+        disposeUI()
+    }
+}
+
 @main
 struct DesktopPetApp: App {
     @NSApplicationDelegateAdaptor(DesktopPetAppDelegate.self) private var appDelegate
@@ -34,10 +45,14 @@ final class DesktopPetAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
-        characterCoordinator?.dispose()
-        characterCoordinator = nil
         Task {
-            await session.shutdown()
+            await DesktopPetTerminationSequence.run(
+                shutdownSession: { await self.session.shutdown() },
+                disposeUI: {
+                    self.characterCoordinator?.dispose()
+                    self.characterCoordinator = nil
+                }
+            )
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

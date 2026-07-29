@@ -44,9 +44,11 @@ private enum CharacterPanelAppearance {
 }
 
 @MainActor
-final class CharacterPanel: NSPanel {
+final class CharacterPanel: NSPanel, VoiceMediaViewMounting {
     private(set) var rendererView: NSView
     private var rendererConstraints: [NSLayoutConstraint] = []
+    private var voiceMediaView: NSView?
+    private var voiceMediaConstraints: [NSLayoutConstraint] = []
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -92,6 +94,42 @@ final class CharacterPanel: NSPanel {
             replacement.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ]
         NSLayoutConstraint.activate(rendererConstraints)
+    }
+
+    func mountVoiceMediaView(_ view: NSView) {
+        guard let container = contentView else { return }
+        guard voiceMediaView !== view else { return }
+        removeVoiceMediaView()
+
+        voiceMediaView = view
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.alphaValue = 0
+        view.setAccessibilityHidden(true)
+        container.addSubview(view, positioned: .below, relativeTo: rendererView)
+        voiceMediaConstraints = [
+            view.widthAnchor.constraint(equalToConstant: 1),
+            view.heightAnchor.constraint(equalToConstant: 1),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(voiceMediaConstraints)
+    }
+
+    func unmountVoiceMediaView(_ view: NSView) {
+        guard voiceMediaView === view else { return }
+        removeVoiceMediaView()
+    }
+
+    override func close() {
+        removeVoiceMediaView()
+        super.close()
+    }
+
+    private func removeVoiceMediaView() {
+        NSLayoutConstraint.deactivate(voiceMediaConstraints)
+        voiceMediaConstraints = []
+        voiceMediaView?.removeFromSuperview()
+        voiceMediaView = nil
     }
 }
 

@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-protocol CodexServing: Sendable {
+protocol CodexServing: LiveVoiceRemoteServing, Sendable {
     func connect(
         eventHandler: @escaping @Sendable (CodexEvent) async -> Void
     ) async throws -> ConnectionInfo
@@ -77,6 +77,8 @@ final class PetSession: ObservableObject {
     @Published private(set) var keepsLatestReplyVisible: Bool
     @Published private(set) var presentationState = PetPresentationState.offline
 
+    let liveVoice: LiveVoiceCoordinator
+
     private let serviceFactory: ServiceFactory
     private let preferencesStore: any PetPreferencesStoring
 
@@ -90,6 +92,8 @@ final class PetSession: ObservableObject {
     private var provisionalTurnEvents: [CodexEvent] = []
     private var bufferedSelectionEvents: [CodexEvent] = []
     private var selectionGeneration = 0
+    private var serviceCallbackGeneration: UInt64 = 0
+    private var connectionTransitionGeneration: UInt64?
     private var preferences: PetPreferences
     private var responseRevision: UInt64 = 0
     private var activeToolItemIDs: Set<String> = []
@@ -97,10 +101,12 @@ final class PetSession: ObservableObject {
     init(
         serviceFactory: @escaping ServiceFactory,
         preferencesStore: any PetPreferencesStoring,
-        cwd: String? = nil
+        cwd: String? = nil,
+        liveVoice: LiveVoiceCoordinator? = nil
     ) {
         self.serviceFactory = serviceFactory
         self.preferencesStore = preferencesStore
+        self.liveVoice = liveVoice ?? .live()
         preferences = preferencesStore.load()
         if preferences.selectedFolderPath == nil, let cwd, !cwd.isEmpty {
             preferences.selectedFolderPath = cwd
@@ -117,12 +123,104 @@ final class PetSession: ObservableObject {
         )
     }
 
+    var needsVoiceDisclosure: Bool {
+        preferences.voiceDisclosureID != LiveVoiceDisclosure.currentID
+    }
+
+    var voiceStartEligibility: VoiceStartEligibility {
+        guard connectionState == .connected, service != nil else {
+            return .unavailable(.notConnected)
+        }
+        guard let availability = connectionInfo?.liveVoiceAvailability else {
+            return .unavailable(.notConnected)
+        }
+        if case let .unavailable(reason) = availability {
+            return .unavailable(reason)
+        }
+        guard let threadID = threadInfo?.id, !threadID.isEmpty else {
+            return .blocked("Choose a task before starting Live Voice.")
+        }
+        guard !isSwitchingThread else {
+            return .blocked(
+                "Wait for the task switch to finish before starting Live Voice."
+            )
+        }
+        guard !isSubmittingInput else {
+            return .blocked(
+                "Wait for Desktop Pet to finish preparing before starting Live Voice."
+            )
+        }
+        guard !isTurnActive else {
+            return .blocked(
+                "Wait for the active task to finish before starting Live Voice."
+            )
+        }
+        guard !liveVoice.retainsRemoteOwnership else {
+            return .blocked("Live Voice is stopping.")
+        }
+
+        switch liveVoice.state {
+        case let .unavailable(reason):
+            return .unavailable(reason)
+        case .idle:
+            return .eligible(threadID: threadID)
+        case let .failed(failure):
+            return failure.retryGate == .allowed
+                ? .eligible(threadID: threadID)
+                : .blocked(
+                    "Reconnect to Codex before starting Live Voice again."
+                )
+        case .stopping:
+            return .blocked("Live Voice is stopping.")
+        case .requestingPermission, .connecting, .listening, .speaking:
+            return .blocked("Live Voice is already active.")
+        }
+    }
+
+    func acceptVoiceDisclosure() {
+        preferences.voiceDisclosureID = LiveVoiceDisclosure.currentID
+        preferencesStore.save(preferences)
+    }
+
+    @discardableResult
+    func startVoice() -> Bool {
+        guard !needsVoiceDisclosure else { return false }
+        guard
+            case let .eligible(threadID) = voiceStartEligibility,
+            let service
+        else { return false }
+        return liveVoice.start(
+            threadID: threadID,
+            remote: service
+        )
+    }
+
+    func endVoice() {
+        liveVoice.end(reason: .user)
+    }
+
+    func toggleVoiceMute() {
+        _ = liveVoice.toggleMute()
+    }
+
     func connect() async {
-        guard connectionState != .connecting, !isSwitchingThread else { return }
-        selectionGeneration &+= 1
-        let connectionGeneration = selectionGeneration
-        bufferedSelectionEvents = []
+        guard
+            connectionTransitionGeneration == nil,
+            connectionState != .connecting,
+            !isSwitchingThread
+        else { return }
+        let transactionGeneration = advanceServiceCallbackGeneration()
+        connectionTransitionGeneration = transactionGeneration
         connectionState = .connecting
+        publishPresentationState()
+        liveVoice.end(reason: .reconnect)
+        await liveVoice.waitForLocalMediaStop()
+        guard isCurrentConnectionTransition(transactionGeneration) else { return }
+        await Task.yield()
+        guard isCurrentConnectionTransition(transactionGeneration) else { return }
+        selectionGeneration &+= 1
+        let selectionSnapshot = selectionGeneration
+        bufferedSelectionEvents = []
         connectionInfo = nil
         lastError = nil
         operationalError = nil
@@ -148,15 +246,31 @@ final class PetSession: ObservableObject {
         publishPresentationState()
         if let service {
             await service.disconnect()
+            guard isCurrentConnectionTransition(transactionGeneration) else { return }
         }
+        liveVoice.connectionDidReset(
+            availability: .unavailable(.notConnected)
+        )
 
+        guard isCurrentConnectionTransition(transactionGeneration) else { return }
         let newService = serviceFactory()
         service = newService
 
         do {
-            connectionInfo = try await newService.connect { [weak self] event in
-                await self?.receive(event)
+            let connectedInfo = try await newService.connect { [weak self] event in
+                await self?.receive(
+                    event,
+                    serviceCallbackGeneration: transactionGeneration
+                )
             }
+            guard isCurrentConnectionTransition(transactionGeneration) else {
+                await newService.disconnect()
+                return
+            }
+            connectionInfo = connectedInfo
+            liveVoice.connectionDidReset(
+                availability: connectedInfo.liveVoiceAvailability
+            )
 
             guard let folder = Self.normalizedDirectory(preferences.selectedFolderPath) else {
                 if preferences.selectedFolderPath != nil || preferences.threadID != nil {
@@ -164,10 +278,15 @@ final class PetSession: ObservableObject {
                     preferences.threadID = nil
                     preferencesStore.save(preferences)
                 }
+                guard isCurrentConnectionTransition(transactionGeneration) else {
+                    await newService.disconnect()
+                    return
+                }
                 connectionState = .connected
+                connectionTransitionGeneration = nil
                 bufferedSelectionEvents = []
                 publishPresentationState()
-                await refreshModels(using: newService, generation: connectionGeneration)
+                await refreshModels(using: newService, generation: selectionSnapshot)
                 return
             }
 
@@ -175,19 +294,51 @@ final class PetSession: ObservableObject {
             let loaded: ThreadInfo
             if let savedThreadID = preferences.threadID, !savedThreadID.isEmpty {
                 do {
-                    loaded = try await newService.resumeThread(threadId: savedThreadID, cwd: folder)
+                    loaded = try await newService.resumeThread(
+                        threadId: savedThreadID,
+                        cwd: folder
+                    )
+                    guard isCurrentConnectionTransition(transactionGeneration) else {
+                        await newService.disconnect()
+                        return
+                    }
                 } catch {
+                    guard isCurrentConnectionTransition(transactionGeneration) else {
+                        await newService.disconnect()
+                        return
+                    }
                     guard Self.isUnavailableResume(error) else { throw error }
                     loaded = try await newService.startThread(cwd: folder)
+                    guard isCurrentConnectionTransition(transactionGeneration) else {
+                        await newService.disconnect()
+                        return
+                    }
                 }
             } else {
                 loaded = try await newService.startThread(cwd: folder)
+                guard isCurrentConnectionTransition(transactionGeneration) else {
+                    await newService.disconnect()
+                    return
+                }
+            }
+            guard isCurrentConnectionTransition(transactionGeneration) else {
+                await newService.disconnect()
+                return
             }
             let generation = commitSelection(folder: folder, thread: loaded)
             connectionState = .connected
+            connectionTransitionGeneration = nil
             publishPresentationState()
             await refreshDiscovery(using: newService, cwd: folder, generation: generation)
         } catch {
+            guard isCurrentConnectionTransition(transactionGeneration) else {
+                await newService.disconnect()
+                return
+            }
+            let failureGeneration = advanceServiceCallbackGeneration()
+            connectionTransitionGeneration = failureGeneration
+            await newService.disconnect()
+            guard isCurrentConnectionTransition(failureGeneration) else { return }
             bufferedSelectionEvents = []
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
@@ -196,8 +347,11 @@ final class PetSession: ObservableObject {
             effectiveModel = nil
             effectiveReviewer = nil
             pendingOverrides = .inherited
-            await newService.disconnect()
+            liveVoice.connectionDidReset(
+                availability: .unavailable(.notConnected)
+            )
             service = nil
+            connectionTransitionGeneration = nil
             publishPresentationState()
         }
     }
@@ -219,13 +373,26 @@ final class PetSession: ObservableObject {
     }
 
     func shutdown() async {
+        let shutdownGeneration = advanceServiceCallbackGeneration()
+        connectionTransitionGeneration = shutdownGeneration
         selectionGeneration &+= 1
+        liveVoice.end(reason: .applicationTermination)
+        await liveVoice.waitForLocalMediaStop()
+        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
+        await Task.yield()
+        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         bufferedSelectionEvents = []
         clearPendingRequests()
         clearFileChangeContexts()
         if let service {
             await service.disconnect()
+            guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         }
+        liveVoice.connectionDidReset(
+            availability: .unavailable(.notConnected)
+        )
+        await liveVoice.waitForTerminalHostDisposal()
+        guard isCurrentConnectionTransition(shutdownGeneration) else { return }
         service = nil
         connectionState = .disconnected
         connectionInfo = nil
@@ -241,6 +408,7 @@ final class PetSession: ObservableObject {
         isSubmittingInput = false
         turnStatus = nil
         activeToolItemIDs.removeAll()
+        connectionTransitionGeneration = nil
         publishPresentationState()
     }
 
@@ -251,6 +419,7 @@ final class PetSession: ObservableObject {
             !isTurnActive,
             !isSwitchingThread,
             !isSubmittingInput,
+            !liveVoice.presentation.blocksTyping,
             let service,
             let threadID = threadInfo?.id
         else { return false }
@@ -333,6 +502,7 @@ final class PetSession: ObservableObject {
             connectionState == .connected,
             isTurnActive,
             !isSubmittingInput,
+            !liveVoice.presentation.blocksTyping,
             let service,
             let threadID = threadInfo?.id,
             let turnID = petOwnedTurnID
@@ -538,6 +708,7 @@ final class PetSession: ObservableObject {
         guard let service else { return }
         bufferedSelectionEvents = []
         isSwitchingThread = true
+        liveVoice.end(reason: .selectionChange)
         lastError = nil
         publishPresentationState()
         defer {
@@ -546,6 +717,7 @@ final class PetSession: ObservableObject {
         }
 
         do {
+            await liveVoice.waitForLocalMediaStop()
             let candidate = try await operation()
             let previous = threadInfo
             operationalError = nil
@@ -670,7 +842,44 @@ final class PetSession: ObservableObject {
         return rpcError.code == -32600
     }
 
+    @discardableResult
+    private func advanceServiceCallbackGeneration() -> UInt64 {
+        serviceCallbackGeneration &+= 1
+        return serviceCallbackGeneration
+    }
+
+    private func isCurrentConnectionTransition(_ generation: UInt64) -> Bool {
+        serviceCallbackGeneration == generation
+            && connectionTransitionGeneration == generation
+    }
+
+    private func receive(
+        _ event: CodexEvent,
+        serviceCallbackGeneration: UInt64
+    ) {
+        guard serviceCallbackGeneration == self.serviceCallbackGeneration else {
+            return
+        }
+        receive(event)
+    }
+
     func receive(_ event: CodexEvent) {
+        switch event {
+        case let .realtime(realtime):
+            liveVoice.consume(
+                realtime,
+                selectedThreadID: threadInfo?.id
+            )
+            return
+        case let .realtimeProtocolError(threadID, message):
+            liveVoice.consumeProtocolError(
+                threadID: threadID,
+                message: message
+            )
+            return
+        default:
+            break
+        }
         if bufferSelectionEventIfNeeded(event) { return }
         if bufferProvisionalTurnEventIfNeeded(event) { return }
         defer { publishPresentationState() }
@@ -762,7 +971,16 @@ final class PetSession: ObservableObject {
             lastError = message
             operationalError = message
 
+        case .realtime, .realtimeProtocolError:
+            break
+
         case let .disconnected(message):
+            advanceServiceCallbackGeneration()
+            connectionTransitionGeneration = nil
+            liveVoice.end(reason: .disconnect)
+            liveVoice.connectionDidReset(
+                availability: .unavailable(.notConnected)
+            )
             selectionGeneration &+= 1
             connectionState = .disconnected
             connectionInfo = nil
@@ -820,7 +1038,8 @@ final class PetSession: ObservableObject {
             let .retryingError(threadID, turnID, _, _):
             (threadID, turnID)
         case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
-            .requestResolved, .compatibilityError, .disconnected:
+            .requestResolved, .compatibilityError, .realtime, .realtimeProtocolError,
+            .disconnected:
             nil
         }
     }
@@ -835,7 +1054,8 @@ final class PetSession: ObservableObject {
             case .turnCompleted:
                 isActive = false
             case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
-                .requestResolved, .compatibilityError, .disconnected:
+                .requestResolved, .compatibilityError, .realtime, .realtimeProtocolError,
+                .disconnected:
                 break
             }
         }
@@ -868,7 +1088,7 @@ final class PetSession: ObservableObject {
         case let .compatibilityError(threadID, _, _):
             threadID
         case .connected, .threadReady, .agentDelta, .itemStarted, .itemCompleted,
-            .retryingError, .disconnected:
+            .retryingError, .realtime, .realtimeProtocolError, .disconnected:
             nil
         }
     }
