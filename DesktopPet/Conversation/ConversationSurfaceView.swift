@@ -23,6 +23,26 @@ enum ConversationSurfaceMetrics {
     static let overflowTolerance: CGFloat = 0.5
 }
 
+enum ConversationSurfaceSection: Hashable {
+    case replies
+    case interaction
+    case tail
+}
+
+enum ConversationSurfaceLayout {
+    static func sections(
+        for side: CharacterConversationSide,
+        hasBubbleContent: Bool
+    ) -> [ConversationSurfaceSection] {
+        switch side {
+        case .above:
+            [.replies, .interaction] + (hasBubbleContent ? [.tail] : [])
+        case .below:
+            (hasBubbleContent ? [.tail] : []) + [.interaction, .replies]
+        }
+    }
+}
+
 @MainActor
 final class ConversationPanelViewState: ObservableObject {
     @Published var side: CharacterConversationSide = .above
@@ -46,26 +66,14 @@ struct ConversationSurfaceView: View {
 
     var body: some View {
         VStack(spacing: 7) {
-            if panelState.side == .below, hasBubbleContent {
-                thoughtTail
-            }
-
-            ForEach(model.messages) { message in
-                thought(message)
-            }
-
-            if model.state != .waiting, let liveStatus = model.liveStatus {
-                thought(liveStatus)
-            }
-
-            if model.state == .composing {
-                composer
-            } else if model.state == .waiting {
-                waiting
-            }
-
-            if panelState.side == .above, hasBubbleContent {
-                thoughtTail
+            ForEach(
+                ConversationSurfaceLayout.sections(
+                    for: panelState.side,
+                    hasBubbleContent: hasBubbleContent
+                ),
+                id: \.self
+            ) { section in
+                surfaceSection(section)
             }
         }
         .padding(.horizontal, 8)
@@ -90,6 +98,30 @@ struct ConversationSurfaceView: View {
                         + ConversationSurfaceMetrics.overflowTolerance
             }
             onScrollableContentChange(hasOverflow)
+        }
+    }
+
+    @ViewBuilder
+    private func surfaceSection(_ section: ConversationSurfaceSection) -> some View {
+        switch section {
+        case .replies:
+            ForEach(model.messages) { message in
+                thought(message)
+            }
+
+            if model.state != .waiting, let liveStatus = model.liveStatus {
+                thought(liveStatus)
+            }
+
+        case .interaction:
+            if model.state == .composing {
+                composer
+            } else if model.state == .waiting {
+                waiting
+            }
+
+        case .tail:
+            thoughtTail
         }
     }
 

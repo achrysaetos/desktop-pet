@@ -4,6 +4,28 @@ import XCTest
 
 @MainActor
 final class ConversationPanelTests: XCTestCase {
+    func testConversationSurfaceSectionsAreVerticalMirrors() {
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .above, hasBubbleContent: true),
+            [.replies, .interaction, .tail]
+        )
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .below, hasBubbleContent: true),
+            [.tail, .interaction, .replies]
+        )
+    }
+
+    func testConversationSurfaceSectionsOmitOnlyTheTailWithoutBubbleContent() {
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .above, hasBubbleContent: false),
+            [.replies, .interaction]
+        )
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .below, hasBubbleContent: false),
+            [.interaction, .replies]
+        )
+    }
+
     func testConversationUsesSharedFloatingSurfaceMetrics() {
         XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
