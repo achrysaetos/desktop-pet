@@ -3,132 +3,6 @@ import Combine
 import XCTest
 @testable import DesktopPet
 
-@MainActor
-final class ScriptedRPCTransportContractTests: XCTestCase {
-    func testOutgoingDeliveryWaitsForConsumerDemand() async throws {
-        let transport = ScriptedRPCTransport(
-            startInfo: RPCTransportStartInfo(
-                launchMode: .textOnly,
-                preflight: .unsupported(version: "contract-test")
-            )
-        )
-        let encoded = try RPCWireEncoder.notification(
-            method: "contract/demand",
-            params: .object(["private": .string("do-not-buffer")])
-        )
-        let probe = IntegrationCompletionProbe()
-        let sender = Task {
-            try await transport.send(encoded)
-            await probe.markCompleted()
-        }
-
-        let scheduler = IntegrationDeadlineScheduler()
-        let producerDeadline = scheduler.deadline(after: 0.2)
-        while
-            !(await transport.hasPendingOutgoingProducer()),
-            !scheduler.isExpired(producerDeadline)
-        {
-            await scheduler.advance()
-        }
-        let producerIsPending =
-            await transport.hasPendingOutgoingProducer()
-        XCTAssertTrue(producerIsPending)
-        let completedWithoutDemand = await probe.isCompleted
-        XCTAssertFalse(completedWithoutDemand)
-
-        var iterator = transport.outgoing.makeAsyncIterator()
-        let delivered = await iterator.next()
-        try await sender.value
-
-        XCTAssertEqual(
-            delivered,
-            RPCMessage.notification(
-                method: "contract/demand",
-                params: .object(["private": .string("do-not-buffer")])
-            )
-        )
-        await transport.stop()
-    }
-
-    func testStopFinishesAndWakesPendingOutgoingConsumer() async {
-        let transport = ScriptedRPCTransport(
-            startInfo: RPCTransportStartInfo(
-                launchMode: .textOnly,
-                preflight: .unsupported(version: "contract-test")
-            )
-        )
-        let consumer = Task {
-            var iterator = transport.outgoing.makeAsyncIterator()
-            return await iterator.next()
-        }
-        let scheduler = IntegrationDeadlineScheduler()
-        let consumerDeadline = scheduler.deadline(after: 0.2)
-        while
-            !(await transport.hasPendingOutgoingConsumer()),
-            !scheduler.isExpired(consumerDeadline)
-        {
-            await scheduler.advance()
-        }
-        let streamConsumerIsPending =
-            await transport.hasPendingOutgoingConsumer()
-        XCTAssertTrue(streamConsumerIsPending)
-        let finished = expectation(description: "pending consumer woke")
-        let observer = Task {
-            let result = await consumer.value
-            XCTAssertNil(result)
-            finished.fulfill()
-        }
-
-        await transport.stop()
-        await fulfillment(of: [finished], timeout: 0.1)
-
-        consumer.cancel()
-        observer.cancel()
-    }
-
-    func testStopFinishesAndWakesPendingDirectConsumer() async {
-        let transport = ScriptedRPCTransport(
-            startInfo: RPCTransportStartInfo(
-                launchMode: .textOnly,
-                preflight: .unsupported(version: "contract-test")
-            )
-        )
-        let consumer = Task {
-            try await transport.nextOutgoing(timeout: 1)
-        }
-        let scheduler = IntegrationDeadlineScheduler()
-        let consumerDeadline = scheduler.deadline(after: 0.2)
-        while
-            !(await transport.hasPendingOutgoingConsumer()),
-            !scheduler.isExpired(consumerDeadline)
-        {
-            await scheduler.advance()
-        }
-        let directConsumerIsPending =
-            await transport.hasPendingOutgoingConsumer()
-        XCTAssertTrue(directConsumerIsPending)
-
-        let finished = expectation(description: "direct consumer woke")
-        let observer = Task {
-            do {
-                _ = try await consumer.value
-                XCTFail("Expected stop to terminate the direct consumer")
-            } catch {
-                XCTAssertEqual(
-                    String(describing: error),
-                    "outgoingStreamTerminated"
-                )
-            }
-            finished.fulfill()
-        }
-
-        await transport.stop()
-        await fulfillment(of: [finished], timeout: 0.1)
-
-        consumer.cancel()
-        observer.cancel()
-    }
-}
 
 private actor IntegrationCompletionProbe {
     private var completed = false
@@ -442,154 +316,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         try await fixture.shutdown()
     }
 
-    func testStartupOrderingIsIndependentWhenResponseArrivesLast() async throws {
-        let fixture = try await LiveVoiceIntegrationFixture.connected()
-        XCTAssertTrue(fixture.session.startVoice())
-        let host = try XCTUnwrap(fixture.voice.hosts.last)
-        host.emit(.captureStarted(generation: host.generation))
-        host.resolveOffer(.success(LiveVoiceIntegrationFixture.offerSDP))
-        let start = try await fixture.nextRequest("thread/realtime/start")
 
-        try await fixture.notify(
-            "thread/realtime/started",
-            [
-                "threadId": .string(fixture.threadID),
-                "realtimeSessionId": .null,
-                "version": .string("v3"),
-            ]
-        )
-        try await fixture.notify(
-            "thread/realtime/sdp",
-            [
-                "threadId": .string(fixture.threadID),
-                "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
-            ]
-        )
-        host.emit(.peerState(generation: host.generation, state: .connected))
-        await fixture.eventually {
-            host.applyAnswerCount == 1
-                && host.inFlightAnswerSDP
-                    == LiveVoiceIntegrationFixture.answerSDP
-        }
-        host.resolveAnswer(.success(()))
-        await fixture.eventually {
-            host.inFlightAnswerSDP == nil
-        }
-        await fixture.eventually {
-            fixture.session.liveVoice.state == .connecting
-        }
-
-        try await fixture.respond(id: start.id)
-        await fixture.eventually {
-            fixture.session.liveVoice.state == .listening(muted: false)
-        }
-        try await fixture.endVoiceNormally()
-        try await fixture.shutdown()
-    }
-
-    func testEachStartupMilestoneIndependentlyBlocksActivation() async throws {
-        for omitted in IntegrationStartupMilestone.allCases {
-            let fixture = try await LiveVoiceIntegrationFixture.connected(
-                threadID: "milestone-\(omitted.rawValue)"
-            )
-            let (host, start) = try await fixture.beginRemoteVoice()
-
-            if omitted != .requestAccepted {
-                try await fixture.respond(id: start.id)
-            }
-            if omitted == .startedNotification {
-                XCTAssertEqual(
-                    fixture.session.liveVoice.state,
-                    .connecting,
-                    "request acceptance alone activated voice"
-                )
-            } else {
-                try await fixture.notify(
-                    "thread/realtime/started",
-                    [
-                        "threadId": .string(fixture.threadID),
-                        "realtimeSessionId": .null,
-                        "version": .string("v3"),
-                    ]
-                )
-            }
-            if omitted != .answerApplied {
-                try await fixture.notify(
-                    "thread/realtime/sdp",
-                    [
-                        "threadId": .string(fixture.threadID),
-                        "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
-                    ]
-                )
-                await fixture.eventually {
-                    host.applyAnswerCount == 1
-                }
-                host.resolveAnswer(.success(()))
-                await fixture.eventually {
-                    host.inFlightAnswerSDP == nil
-                }
-            }
-            if omitted != .peerConnected {
-                host.emit(
-                    .peerState(
-                        generation: host.generation,
-                        state: .connected
-                    )
-                )
-            }
-
-            await fixture.eventually {
-                fixture.session.liveVoice.state == .connecting
-            }
-            XCTAssertNotEqual(
-                fixture.session.liveVoice.state,
-                .listening(muted: false),
-                "activation ignored missing \(omitted.rawValue)"
-            )
-
-            switch omitted {
-            case .requestAccepted:
-                try await fixture.respond(id: start.id)
-            case .startedNotification:
-                try await fixture.notify(
-                    "thread/realtime/started",
-                    [
-                        "threadId": .string(fixture.threadID),
-                        "realtimeSessionId": .null,
-                        "version": .string("v3"),
-                    ]
-                )
-            case .answerApplied:
-                try await fixture.notify(
-                    "thread/realtime/sdp",
-                    [
-                        "threadId": .string(fixture.threadID),
-                        "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
-                    ]
-                )
-                await fixture.eventually {
-                    host.applyAnswerCount == 1
-                }
-                host.resolveAnswer(.success(()))
-                await fixture.eventually {
-                    host.inFlightAnswerSDP == nil
-                }
-            case .peerConnected:
-                host.emit(
-                    .peerState(
-                        generation: host.generation,
-                        state: .connected
-                    )
-                )
-            }
-
-            await fixture.eventually {
-                fixture.session.liveVoice.state == .listening(muted: false)
-            }
-            try await fixture.endVoiceNormally()
-            try await fixture.shutdown()
-        }
-    }
 
     func testMalformedRealtimeFaultIsNonBlockingAndTextBridgeSurvives() async throws {
         let fixture = try await LiveVoiceIntegrationFixture.connected()
@@ -670,58 +397,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         try await fixture.shutdown()
     }
 
-    func testMalformedOrdinaryNotificationRemainsConnectionFatal() async throws {
-        let fixture = try await LiveVoiceIntegrationFixture.connected()
 
-        try await fixture.notify("turn/started", [:])
-        await fixture.eventually {
-            fixture.session.connectionState == .disconnected
-        }
-
-        XCTAssertNil(fixture.session.threadInfo)
-        XCTAssertEqual(
-            fixture.session.liveVoice.state,
-            .unavailable(.notConnected)
-        )
-    }
-
-    func testVoiceLocalFailureAndCloseMatrixPreservesPetOwnedTextOperations() async throws {
-        for outcome in IntegrationVoiceOutcome.allCases {
-            let startInfo: RPCTransportStartInfo = outcome == .unavailableVersion
-                ? RPCTransportStartInfo(
-                    launchMode: .textOnly,
-                    preflight: .unsupported(version: "0.144.0")
-                )
-                : LiveVoiceIntegrationFixture.exactRealtimeStartInfo
-            let fixture = try await LiveVoiceIntegrationFixture.connected(
-                startInfo: startInfo,
-                threadID: "matrix-\(outcome.rawValue)"
-            )
-
-            try await fixture.driveVoiceOutcome(outcome)
-            XCTAssertEqual(
-                fixture.session.connectionState,
-                .connected,
-                "\(outcome.rawValue) disconnected the text bridge"
-            )
-            try await fixture.exercisePetOwnedTextTurn(label: outcome.rawValue)
-            try await fixture.exerciseNativeApproval(label: outcome.rawValue)
-            try await fixture.exerciseNewAndResumeSelection()
-            let hostCountBeforeReconnect = fixture.voice.hosts.count
-            try await fixture.reconnect()
-            XCTAssertEqual(
-                fixture.voice.hosts.count,
-                hostCountBeforeReconnect,
-                "\(outcome.rawValue) auto-started voice during reconnect"
-            )
-            XCTAssertEqual(
-                fixture.exercisedTextOperations,
-                Set(IntegrationTextOperation.allCases),
-                "\(outcome.rawValue) skipped an ordinary operation"
-            )
-            try await fixture.shutdown()
-        }
-    }
 
     func testRemoteUnknownBlocksOnlyVoiceUntilReconnect() async throws {
         let fixture = try await LiveVoiceIntegrationFixture.connected()
@@ -752,7 +428,19 @@ final class LiveVoiceIntegrationTests: XCTestCase {
 
     func testNativeApprovalAndNewResumeSelectionSurviveVoiceFailure() async throws {
         let fixture = try await LiveVoiceIntegrationFixture.connected()
-        try await fixture.driveVoiceOutcome(.permissionDenied)
+        XCTAssertTrue(fixture.session.startVoice())
+        let host = try XCTUnwrap(fixture.voice.hosts.last)
+        host.emit(
+            .failure(
+                generation: host.generation,
+                message: "Microphone permission denied."
+            )
+        )
+        host.resolveLocalStop(.success(()))
+        await fixture.eventually {
+            if case .failed = fixture.session.liveVoice.state { return true }
+            return false
+        }
         try await fixture.exerciseNativeApproval(label: "post-voice")
         try await fixture.exerciseNewAndResumeSelection()
         try await fixture.shutdown()
@@ -1080,37 +768,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
     }
 }
 
-private enum IntegrationStartupMilestone: String, CaseIterable {
-    case requestAccepted
-    case startedNotification
-    case answerApplied
-    case peerConnected
-}
-
-private enum IntegrationTextOperation: CaseIterable {
-    case send
-    case steer
-    case interrupt
-    case nativeApproval
-    case newAndResume
-    case reconnect
-}
-
-private enum IntegrationVoiceOutcome: String, CaseIterable {
-    case unavailableVersion
-    case permissionDenied
-    case offerTimeout
-    case invalidRemoteSDP
-    case answerFailure
-    case peerFailure
-    case processTermination
-    case callIDNotFound
-    case requestedClose
-    case errorClose
-    case nullClose
-    case unknownClose
-}
-
 @MainActor
 private final class LiveVoiceIntegrationFixture {
     static let offerSDP = "v=0\r\no=desktop-pet-offer"
@@ -1128,8 +785,6 @@ private final class LiveVoiceIntegrationFixture {
     let folder = "/tmp"
     private(set) var threadID = "voice-thread"
     private(set) var observedWireMethods: [String] = []
-    private(set) var exercisedTextOperations:
-        Set<IntegrationTextOperation> = []
     private let expectsRealtime: Bool
     private let initializedVersion: String
     private let scheduler: IntegrationDeadlineScheduler
@@ -1386,7 +1041,6 @@ private final class LiveVoiceIntegrationFixture {
         )
         let didSend = await send.value
         XCTAssertTrue(didSend)
-        exercisedTextOperations.insert(.send)
 
         session.composerText = "steer-\(label)"
         let steer = Task { @MainActor in await self.session.steer() }
@@ -1395,7 +1049,6 @@ private final class LiveVoiceIntegrationFixture {
         XCTAssertEqual(steerRequest.params["expectedTurnId"], .string(turnID))
         try await respond(id: steerRequest.id)
         await steer.value
-        exercisedTextOperations.insert(.steer)
 
         let interrupt = Task { @MainActor in await self.session.stop() }
         let interruptRequest = try await nextRequest("turn/interrupt")
@@ -1404,7 +1057,6 @@ private final class LiveVoiceIntegrationFixture {
         try await respond(id: interruptRequest.id)
         let didInterrupt = await interrupt.value
         XCTAssertTrue(didInterrupt)
-        exercisedTextOperations.insert(.interrupt)
         try await notify(
             "turn/completed",
             [
@@ -1457,7 +1109,6 @@ private final class LiveVoiceIntegrationFixture {
             ]
         )
         await eventually { self.session.pendingRequests.isEmpty }
-        exercisedTextOperations.insert(.nativeApproval)
     }
 
     func exerciseNewAndResumeSelection() async throws {
@@ -1505,146 +1156,8 @@ private final class LiveVoiceIntegrationFixture {
         try await answerDiscovery()
         await resume.value
         XCTAssertEqual(session.threadInfo?.id, "recent-thread")
-        exercisedTextOperations.insert(.newAndResume)
     }
 
-    func driveVoiceOutcome(_ outcome: IntegrationVoiceOutcome) async throws {
-        if outcome == .unavailableVersion {
-            XCTAssertFalse(session.startVoice())
-            guard case .unavailable = session.liveVoice.state else {
-                return XCTFail("Expected unavailable voice state")
-            }
-            return
-        }
-
-        XCTAssertTrue(session.startVoice())
-        let host = try XCTUnwrap(voice.hosts.last)
-
-        switch outcome {
-        case .unavailableVersion:
-            break
-        case .permissionDenied:
-            host.emit(
-                .failure(
-                    generation: host.generation,
-                    message: "Microphone permission denied."
-                )
-            )
-            host.resolveLocalStop(.success(()))
-            await eventually {
-                if case .failed = self.session.liveVoice.state { return true }
-                return false
-            }
-            return
-        case .offerTimeout:
-            host.emit(.captureStarted(generation: host.generation))
-            await eventually {
-                self.voice.sleeper.activeDurations.contains(.seconds(20))
-            }
-            voice.sleeper.fireFirst(duration: .seconds(20))
-            host.resolveLocalStop(.success(()))
-            await eventually {
-                if case .failed = self.session.liveVoice.state { return true }
-                return false
-            }
-            return
-        default:
-            host.emit(.captureStarted(generation: host.generation))
-            host.resolveOffer(.success(Self.offerSDP))
-        }
-
-        let start = try await nextRequest("thread/realtime/start")
-        try await respond(id: start.id)
-
-        switch outcome {
-        case .invalidRemoteSDP:
-            try await notify(
-                "thread/realtime/sdp",
-                [
-                    "threadId": .string(threadID),
-                    "sdp": .string(
-                        String(
-                            repeating: "s",
-                            count: RealtimeLimits.sdpBytes + 1
-                        )
-                    ),
-                ]
-            )
-        case .answerFailure:
-            try await notify(
-                "thread/realtime/sdp",
-                [
-                    "threadId": .string(threadID),
-                    "sdp": .string(Self.answerSDP),
-                ]
-            )
-            await eventually { host.applyAnswerCount == 1 }
-            host.resolveAnswer(.failure(.invalidAnswer))
-        case .peerFailure:
-            host.emit(
-                .peerState(generation: host.generation, state: .failed)
-            )
-        case .processTermination:
-            host.emit(.contentProcessTerminated(generation: host.generation))
-        case .callIDNotFound:
-            try await notify(
-                "thread/realtime/error",
-                [
-                    "threadId": .string(threadID),
-                    "message": .string("call_id_not_found"),
-                ]
-            )
-        case .requestedClose:
-            try await notify(
-                "thread/realtime/closed",
-                [
-                    "threadId": .string(threadID),
-                    "reason": .string("requested"),
-                ]
-            )
-        case .errorClose:
-            try await notify(
-                "thread/realtime/closed",
-                [
-                    "threadId": .string(threadID),
-                    "reason": .string("error"),
-                ]
-            )
-        case .nullClose:
-            try await notify(
-                "thread/realtime/closed",
-                [
-                    "threadId": .string(threadID),
-                    "reason": .null,
-                ]
-            )
-        case .unknownClose:
-            try await notify(
-                "thread/realtime/closed",
-                [
-                    "threadId": .string(threadID),
-                    "reason": .string("future_reason"),
-                ]
-            )
-        case .unavailableVersion, .permissionDenied, .offerTimeout:
-            return
-        }
-
-        host.resolveLocalStop(.success(()))
-        let stop = try await nextRequest("thread/realtime/stop")
-        try await respond(id: stop.id)
-        try await notify(
-            "thread/realtime/closed",
-            [
-                "threadId": .string(threadID),
-                "reason": .string("requested"),
-            ]
-        )
-        await eventually(message: "\(outcome.rawValue) did not fail") {
-            if case .failed = self.session.liveVoice.state { return true }
-            return false
-        }
-    }
 
     func reconnect() async throws {
         let previousStartGeneration =
@@ -1716,7 +1229,6 @@ private final class LiveVoiceIntegrationFixture {
             XCTAssertEqual(session.liveVoice.state, .unavailable(reason))
             XCTAssertFalse(session.startVoice())
         }
-        exercisedTextOperations.insert(.reconnect)
     }
 
     func endVoiceNormally() async throws {

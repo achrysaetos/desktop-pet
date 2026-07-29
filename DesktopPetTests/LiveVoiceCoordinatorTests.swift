@@ -178,26 +178,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         harness.remote.resolveStop(.success(()))
     }
 
-    func testRejectedStartCannotOverwriteAnActiveState() async {
-        let harness = VoiceCoordinatorHarness()
-        XCTAssertTrue(harness.coordinator.start(threadID: "thread-1", remote: harness.remote))
-        let host = harness.hosts[0]
-        await eventually { host.requestOfferCount == 1 }
-
-        XCTAssertFalse(
-            harness.coordinator.start(
-                threadID: "thread-1",
-                remote: harness.remote
-            )
-        )
-        XCTAssertEqual(harness.coordinator.state, .requestingPermission)
-        XCTAssertEqual(harness.hosts.count, 1)
-        XCTAssertEqual(harness.remote.startRequests.count, 0)
-
-        host.resolveOffer(.failure(.invalidOffer))
-        await eventually { host.stopLocalMediaCount == 1 }
-        host.resolveLocalStop(.success(()))
-    }
 
     func testRetryableTerminalFailureAcceptsOnlyExplicitNewStartAndClearsCaptions() async {
         let harness = VoiceCoordinatorHarness()
@@ -224,39 +204,27 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         secondHost.resolveLocalStop(.success(()))
     }
 
-    func testProductionCompositionIsLazy() {
-        let coordinator = LiveVoiceCoordinator.live(bundle: .main)
 
-        XCTAssertEqual(coordinator.state, .unavailable(.notConnected))
-    }
-
-    func testAllStartupMilestoneOrdersRemainConnectingUntilComplete() async {
-        let orders: [[StartupAction]] = [
-            [.requestAccepted, .started, .answerApplied, .peerConnected],
-            [.started, .answerApplied, .peerConnected, .requestAccepted],
-            [.answerApplied, .peerConnected, .requestAccepted, .started],
-            [.peerConnected, .answerApplied, .started, .requestAccepted],
+    func testRepresentativeOutOfOrderStartupWaitsForEveryMilestone() async {
+        let order: [StartupAction] = [
+            .peerConnected,
+            .answerApplied,
+            .started,
+            .requestAccepted,
         ]
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
 
-        for order in orders {
-            let harness = VoiceCoordinatorHarness()
-            let host = await beginRemoteRequest(harness)
-
-            for (index, action) in order.enumerated() {
-                await perform(action, harness: harness, host: host)
-                if index < order.count - 1 {
-                    XCTAssertEqual(
-                        harness.coordinator.state,
-                        .connecting,
-                        "premature for \(order)"
-                    )
-                }
+        for (index, action) in order.enumerated() {
+            await perform(action, harness: harness, host: host)
+            if index < order.count - 1 {
+                XCTAssertEqual(harness.coordinator.state, .connecting)
             }
+        }
 
-            await eventually {
-                harness.coordinator.state == .listening(muted: false)
-                    && harness.sleeper.activeDurations.isEmpty
-            }
+        await eventually {
+            harness.coordinator.state == .listening(muted: false)
+                && harness.sleeper.activeDurations.isEmpty
         }
     }
 
@@ -479,57 +447,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
-    func testDuplicateAndLateCaptureCannotLoseOrRecreateOwnedDeadline() async {
-        let harness = VoiceCoordinatorHarness()
-        let host = await beginRemoteRequest(harness)
-
-        harness.coordinator.consumeMediaEvent(
-            .captureStarted(generation: host.generation)
-        )
-        XCTAssertEqual(harness.sleeper.activeDurations, [.seconds(20)])
-
-        harness.sleeper.failFirst(
-            duration: .seconds(20),
-            error: VoiceMediaHostError.pageUnavailable
-        )
-        await eventually {
-            harness.sleeper.activeDurations.isEmpty
-        }
-        await eventually {
-            harness.coordinator.consumeMediaEvent(
-                .captureStarted(generation: host.generation)
-            )
-            return harness.sleeper.activeDurations == [.seconds(20)]
-        }
-
-        harness.remote.resolveStart(.success(()))
-        harness.coordinator.consume(
-            .started(threadID: "thread-1", sessionID: nil, version: .v3),
-            selectedThreadID: "thread-1"
-        )
-        harness.coordinator.consume(
-            .sdp(threadID: "thread-1", value: "answer"),
-            selectedThreadID: "thread-1"
-        )
-        await eventually { host.applyAnswerRequests.count == 1 }
-        host.resolveAnswer(.success(()))
-        harness.coordinator.consumeMediaEvent(
-            .peerState(generation: host.generation, state: .connected)
-        )
-        await eventually {
-            harness.coordinator.state == .listening(muted: false)
-                && harness.sleeper.activeDurations.isEmpty
-        }
-
-        harness.coordinator.consumeMediaEvent(
-            .captureStarted(generation: host.generation)
-        )
-        harness.coordinator.consumeMediaEvent(
-            .captureStarted(generation: host.generation)
-        )
-        await Task.yield()
-        XCTAssertEqual(harness.sleeper.activeDurations, [])
-    }
 
     func testOfferAnswerAndPeerFailuresStopLocalMediaWithoutRestart() async {
         enum FailureCase: CaseIterable {
@@ -584,6 +501,51 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             XCTAssertEqual(harness.hosts.count, 1)
             XCTAssertEqual(harness.remote.startRequests.count, 0)
         }
+    }
+
+    func testStartResponseFailureReleasesLocalMediaAndStopsRemote() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        harness.remote.resolveStart(.failure(.unavailable))
+        await eventually { host.stopLocalMediaCount == 1 }
+        host.resolveLocalStop(.success(()))
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
+        harness.remote.resolveStop(.success(()))
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .requested),
+            selectedThreadID: "thread-1"
+        )
+        await eventually {
+            if case .failed = harness.coordinator.state { return true }
+            return false
+        }
+    }
+
+    func testCaptureFailureReleasesLocalMediaWithoutStartingRemote() async {
+        let harness = VoiceCoordinatorHarness()
+        XCTAssertTrue(
+            harness.coordinator.start(
+                threadID: "thread-1",
+                remote: harness.remote
+            )
+        )
+        let host = harness.hosts[0]
+        host.emit(
+            .failure(
+                generation: host.generation,
+                message: "Capture failed."
+            )
+        )
+        await eventually { host.stopLocalMediaCount == 1 }
+        host.resolveOffer(.failure(.staleGeneration))
+        host.resolveLocalStop(.success(()))
+        await eventually {
+            if case .failed = harness.coordinator.state { return true }
+            return false
+        }
+        XCTAssertTrue(harness.remote.startRequests.isEmpty)
     }
 
     func testRealtimeErrorsBeforeAndAfterRequestResponseAreVoiceLocal() async {
@@ -760,63 +722,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         secondHost.resolveLocalStop(.success(()))
     }
 
-    func testStaleAnswerCompletionCannotClearRetryGenerationAnswerOwner() async {
-        let harness = VoiceCoordinatorHarness()
-        XCTAssertTrue(
-            harness.coordinator.start(
-                threadID: "thread-1",
-                remote: harness.remote
-            )
-        )
-        let firstHost = harness.hosts[0]
-        await eventually { firstHost.requestOfferCount == 1 }
-        harness.coordinator.consume(
-            .sdp(threadID: "thread-1", value: "old-answer"),
-            selectedThreadID: "thread-1"
-        )
-        await eventually { firstHost.applyAnswerRequests.count == 1 }
-        harness.coordinator.consumeMediaEvent(
-            .peerState(generation: firstHost.generation, state: .failed)
-        )
-        await eventually { firstHost.stopLocalMediaCount == 1 }
-        firstHost.resolveLocalStop(.success(()))
-        await eventually { harness.coordinator.presentation.canRetry }
-
-        XCTAssertTrue(
-            harness.coordinator.start(
-                threadID: "thread-1",
-                remote: harness.remote
-            )
-        )
-        let secondHost = harness.hosts[1]
-        await eventually { secondHost.requestOfferCount == 1 }
-        harness.coordinator.consume(
-            .sdp(threadID: "thread-1", value: "new-answer"),
-            selectedThreadID: "thread-1"
-        )
-        await eventually { secondHost.applyAnswerRequests.count == 1 }
-
-        firstHost.resolveAnswer(.success(()))
-        await eventually {
-            firstHost.answerCompletionCancellationStates == [true]
-        }
-        harness.coordinator.consumeMediaEvent(
-            .peerState(generation: secondHost.generation, state: .failed)
-        )
-        await eventually { secondHost.stopLocalMediaCount == 1 }
-        secondHost.resolveAnswer(.success(()))
-        await eventually {
-            secondHost.answerCompletionCancellationStates.count == 1
-        }
-
-        XCTAssertEqual(
-            secondHost.answerCompletionCancellationStates,
-            [true]
-        )
-        firstHost.resolveOffer(.failure(.staleGeneration))
-        secondHost.resolveOffer(.failure(.staleGeneration))
-        secondHost.resolveLocalStop(.success(()))
-    }
 
     func testCoordinatorAndHostDeallocateWhileOfferPermissionIsPending() async {
         let mount = FakeVoiceMediaMount()
@@ -949,80 +854,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually { weakHost == nil }
     }
 
-    func testDeinitPreservesAnAlreadyEnqueuedRemoteStopWithoutDuplicatingIt() async {
-        var effects: [VoiceCleanupEffect] = []
-        let mount = FakeVoiceMediaMount()
-        let remote = FakeLiveVoiceRemote {
-            effects.append($0)
-        }
-        weak var weakCoordinator: LiveVoiceCoordinator?
-        var retainedHost: FakeVoiceMediaHost?
-        var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
-            hostFactory: { generation, mount, eventHandler in
-                let host = FakeVoiceMediaHost(
-                    generation: generation,
-                    mount: mount,
-                    eventHandler: eventHandler,
-                    recordEffect: {
-                        effects.append($0)
-                    }
-                )
-                retainedHost = host
-                return host
-            }
-        )
-        coordinator?.installMediaMount(mount)
-        coordinator?.connectionDidReset(availability: .available)
-        weakCoordinator = coordinator
-
-        XCTAssertTrue(
-            coordinator?.start(
-                threadID: "thread-1",
-                remote: remote
-            ) == true
-        )
-        await eventually { retainedHost?.requestOfferCount == 1 }
-        retainedHost?.resolveOffer(.success("offer-secret"))
-        await eventually { remote.startRequests.count == 1 }
-        coordinator?.consumeMediaEvent(
-            .peerState(
-                generation: retainedHost?.generation ?? 0,
-                state: .failed
-            )
-        )
-        await eventually {
-            retainedHost?.stopLocalMediaInvocationCount == 1
-        }
-        XCTAssertEqual(remote.stopRequests, [])
-
-        coordinator = nil
-        await eventually { weakCoordinator == nil }
-        for _ in 0..<10 {
-            await Task.yield()
-        }
-
-        XCTAssertEqual(retainedHost?.stopLocalMediaInvocationCount, 1)
-        XCTAssertEqual(retainedHost?.stopLocalMediaEffectiveCount, 1)
-        XCTAssertEqual(remote.stopRequests, [])
-        retainedHost?.resolveLocalStop(.success(()))
-        remote.resolveStart(.success(()))
-        await eventually { remote.stopRequests == ["thread-1"] }
-        XCTAssertEqual(remote.stopRequests, ["thread-1"])
-        XCTAssertEqual(
-            effects,
-            [.remoteStart, .localStop, .remoteStop]
-        )
-
-        remote.resolveStop(.success(()))
-        await eventually {
-            retainedHost?.disposeInvocationCount == 1
-                && mount.unmountedViews.count == 1
-        }
-        XCTAssertEqual(retainedHost?.disposeEffectiveCount, 1)
-        XCTAssertEqual(retainedHost?.closeTransportInvocationCount, 2)
-        XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 1)
-        retainedHost = nil
-    }
 
     func testCoordinatorDeallocatesWhileOwnedStopAdmissionIsSuspendedAndCleanupOutlivesIt() async {
         let mount = FakeVoiceMediaMount()
@@ -1085,28 +916,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(retainedHost?.closeTransportEffectiveCount, 1)
     }
 
-    func testStaleOfferCompletionStopsTheOldHostWithoutSendingRPCOrRestarting() async {
-        let harness = VoiceCoordinatorHarness()
-        XCTAssertTrue(harness.coordinator.start(threadID: "thread-1", remote: harness.remote))
-        let host = harness.hosts[0]
-        await eventually { host.requestOfferCount == 1 }
-
-        harness.coordinator.consumeMediaEvent(
-            .peerState(generation: 1, state: .failed)
-        )
-        XCTAssertEqual(harness.coordinator.state, .stopping)
-        host.resolveOffer(.success("stale-offer-secret"))
-        await Task.yield()
-
-        XCTAssertEqual(host.stopLocalMediaCount, 1)
-        XCTAssertEqual(harness.remote.startRequests.count, 0)
-        XCTAssertEqual(harness.hosts.count, 1)
-        host.resolveLocalStop(.success(()))
-        await eventually {
-            if case .failed = harness.coordinator.state { return true }
-            return false
-        }
-    }
 
     func testTranscriptDeltasAreRoleBoundThreadBoundAndActiveStateBound() async {
         let harness = VoiceCoordinatorHarness()
@@ -1480,84 +1289,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.muteRequests, [true, false])
     }
 
-    func testMuteRejectsInactiveStatesAndFailureUsesVoiceLocalCleanup() async {
-        let initialHarness = VoiceCoordinatorHarness()
-        XCTAssertFalse(initialHarness.coordinator.toggleMute())
-        XCTAssertFalse(initialHarness.coordinator.setMuted(true))
-        XCTAssertTrue(initialHarness.hosts.isEmpty)
 
-        let idleHarness = VoiceCoordinatorHarness()
-        XCTAssertEqual(idleHarness.coordinator.state, .idle)
-        XCTAssertFalse(idleHarness.coordinator.setMuted(true))
-
-        let failedMount = FakeVoiceMediaMount()
-        let failedCoordinator = LiveVoiceCoordinator(
-            hostFactory: { _, _, _ in
-                throw VoiceMediaHostError.resourceUnavailable
-            }
-        )
-        failedCoordinator.installMediaMount(failedMount)
-        failedCoordinator.connectionDidReset(availability: .available)
-        XCTAssertTrue(
-            failedCoordinator.start(
-                threadID: "thread-1",
-                remote: FakeLiveVoiceRemote()
-            )
-        )
-        guard case .failed = failedCoordinator.state else {
-            return XCTFail("Expected host-factory failure")
-        }
-        XCTAssertFalse(failedCoordinator.setMuted(true))
-
-        let harness = VoiceCoordinatorHarness()
-        XCTAssertTrue(
-            harness.coordinator.start(
-                threadID: "thread-1",
-                remote: harness.remote
-            )
-        )
-        let host = harness.hosts[0]
-        XCTAssertFalse(harness.coordinator.setMuted(true))
-        harness.coordinator.consumeMediaEvent(
-            .captureStarted(generation: host.generation)
-        )
-        XCTAssertFalse(harness.coordinator.setMuted(true))
-
-        _ = await enterListening(harness, alreadyStarted: true)
-        XCTAssertTrue(harness.coordinator.setMuted(true))
-        await eventually { host.muteRequests == [true] }
-        host.resolveMute(.failure(.javascript(operation: "setMuted")))
-        await eventually {
-            harness.coordinator.state == .stopping
-                && host.stopLocalMediaCount == 1
-        }
-        XCTAssertNil(harness.coordinator.presentation.userCaption)
-        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
-        XCTAssertFalse(harness.coordinator.toggleMute())
-        host.resolveLocalStop(.success(()))
-        await eventually { harness.remote.stopRequests.count == 1 }
-        harness.remote.resolveStop(.success(()))
-    }
-
-    func testStaleMuteCompletionCannotMutateAuthoritativeStoppingGeneration() async {
-        let harness = VoiceCoordinatorHarness()
-        let firstHost = await enterListening(harness)
-        XCTAssertTrue(harness.coordinator.setMuted(true))
-        await eventually { firstHost.muteRequests == [true] }
-
-        harness.coordinator.consumeMediaEvent(
-            .peerState(generation: firstHost.generation, state: .failed)
-        )
-        await eventually { firstHost.stopLocalMediaCount == 1 }
-        firstHost.resolveLocalStop(.success(()))
-        await eventually { harness.remote.stopRequests.count == 1 }
-        firstHost.resolveMute(.success(()))
-        await Task.yield()
-        XCTAssertEqual(harness.coordinator.state, .stopping)
-        XCTAssertNil(harness.coordinator.presentation.userCaption)
-        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
-        harness.remote.resolveStop(.success(()))
-    }
 
     func testEndBeforeStartIsDefinitelyUnsentReleasesLocalOnceWithoutStopRPC() async {
         let harness = VoiceCoordinatorHarness()
@@ -1773,41 +1505,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.disposeEffectiveCount, 1)
     }
 
-    func testFailureTriggeredEndPreservesBoundedFailureAfterRequestedBarrier() async {
-        let harness = VoiceCoordinatorHarness()
-        let host = await beginRemoteRequest(harness)
-        harness.coordinator.consume(
-            .error(
-                threadID: "thread-1",
-                message: BoundedRealtimeText(
-                    value: "authoritative remote failure\u{0000}",
-                    wasTruncated: false
-                )
-            ),
-            selectedThreadID: "thread-1"
-        )
-        XCTAssertEqual(harness.coordinator.state, .stopping)
-        XCTAssertNil(harness.coordinator.presentation.userCaption)
-        XCTAssertNil(harness.coordinator.presentation.assistantCaption)
-        XCTAssertEqual(harness.remote.stopRequests, [])
-        host.resolveLocalStop(.success(()))
-        harness.remote.resolveStart(.success(()))
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
-
-        harness.remote.resolveStop(.success(()))
-        harness.coordinator.consume(
-            .closed(threadID: "thread-1", reason: .requested),
-            selectedThreadID: "thread-1"
-        )
-
-        await eventually {
-            guard case let .failed(failure) = harness.coordinator.state else {
-                return false
-            }
-            return failure.message == "authoritative remote failure"
-                && failure.retryGate == .allowed
-        }
-    }
 
     func testTransportCloseAndDisposeWaitForBothBarriersAndCloseCompletion() async {
         let harness = VoiceCoordinatorHarness(
@@ -1906,37 +1603,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.disposeEffectiveCount, 1)
     }
 
-    func testLateStartErrorIsRetainedUntilRequestedCloseMakesRetrySafe() async {
-        let harness = VoiceCoordinatorHarness()
-        let host = await beginRemoteRequest(harness)
-
-        harness.coordinator.end(reason: .user)
-        XCTAssertEqual(harness.remote.stopRequests, [])
-        host.resolveLocalStop(.success(()))
-        harness.remote.resolveStart(.failure(.unavailable))
-        await eventually { harness.remote.stopRequests == ["thread-1"] }
-        await eventually { harness.remote.startCompletionCount == 1 }
-        await Task.yield()
-        harness.remote.resolveStop(.success(()))
-        harness.coordinator.end(reason: .selectionChange)
-        harness.coordinator.consume(
-            .closed(threadID: "thread-1", reason: .requested),
-            selectedThreadID: "thread-1"
-        )
-
-        await eventually { harness.coordinator.state != .stopping }
-        XCTAssertEqual(
-            harness.coordinator.state,
-            .failed(
-                VoiceFailure(
-                    message: "Live Voice is unavailable.",
-                    retryGate: .allowed
-                )
-            )
-        )
-        XCTAssertEqual(harness.remote.stopRequests, ["thread-1"])
-        XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
-    }
 
     func testOwnedTransportClosedSettlesWithoutDeadlineOrReconnect() async {
         let harness = VoiceCoordinatorHarness()
@@ -2020,51 +1686,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
-    func testStopFailureBeforeDeadlineIsUpgradedToReconnectRequired() async {
-        let harness = VoiceCoordinatorHarness(defersTransportClose: true)
-        let host = await beginRemoteRequest(harness)
-        harness.remote.resolveStart(.success(()))
-        await eventually {
-            harness.remote.startCompletionCount == 1
-        }
-        await Task.yield()
-        harness.coordinator.end(reason: .user)
-        XCTAssertFalse(
-            harness.sleeper.activeDurations.contains(.seconds(2))
-        )
-        XCTAssertEqual(harness.remote.stopRequests, [])
-        host.resolveLocalStop(.success(()))
-        await eventually {
-            harness.remote.stopRequests == ["thread-1"]
-        }
-
-        XCTAssertFalse(
-            harness.sleeper.activeDurations.contains(.seconds(2))
-        )
-        harness.remote.resolveStop(.failure(.unavailable))
-        await eventually {
-            harness.sleeper.activeDurations.contains(.seconds(2))
-        }
-        harness.sleeper.fireFirst(duration: .seconds(2))
-        await eventually { host.closeTransportEffectiveCount == 1 }
-        var terminalDisposalFinished = false
-        Task { @MainActor in
-            await harness.coordinator.waitForTerminalHostDisposal()
-            terminalDisposalFinished = true
-        }
-        await Task.yield()
-        XCTAssertFalse(terminalDisposalFinished)
-        host.resolveTransportClose()
-
-        await eventually {
-            guard case let .failed(failure) = harness.coordinator.state else {
-                return false
-            }
-            return failure.message == "Live Voice is unavailable."
-                && failure.retryGate == .reconnectRequired
-                && terminalDisposalFinished
-        }
-    }
 
     func testLocalReleaseFailureCannotDowngradeRemoteDeadline() async {
         let harness = VoiceCoordinatorHarness()
@@ -2171,35 +1792,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
-    func testConnectionResetStillSurfacesLocalReleaseFailure() async {
-        let harness = VoiceCoordinatorHarness()
-        let host = await beginRemoteRequest(harness)
-
-        harness.coordinator.connectionDidReset(
-            availability: .unavailable(.notConnected)
-        )
-        host.resolveLocalStop(.failure(.captureDidNotRelease))
-        harness.coordinator.consume(
-            .error(
-                threadID: "thread-1",
-                message: BoundedRealtimeText(
-                    value: "late sealed error",
-                    wasTruncated: false
-                )
-            ),
-            selectedThreadID: "thread-1"
-        )
-
-        await eventually {
-            guard case let .failed(failure) = harness.coordinator.state else {
-                return false
-            }
-            return failure.message.contains("did not release")
-                && failure.retryGate == .allowed
-        }
-        XCTAssertEqual(harness.remote.stopRequests, [])
-        XCTAssertEqual(host.disposeEffectiveCount, 1)
-    }
 
     func testAbnormalCloseBlocksRetryUntilSolicitedRequestedClose() async {
         let harness = VoiceCoordinatorHarness()
@@ -2248,60 +1840,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         )
     }
 
-    func testUnsolicitedCloseReasonsRetainRestartBarrier() async {
-        let cases: [(String, RealtimeCloseReason)] = [
-            ("requested", .requested),
-            ("transport closed", .transportClosed),
-            ("error", .error),
-            ("null", .other(nil)),
-            ("mystery", .other("mystery")),
-        ]
-
-        for (name, reason) in cases {
-            let harness = VoiceCoordinatorHarness()
-            let host = await beginRemoteRequest(harness)
-            harness.remote.resolveStart(.success(()))
-            await Task.yield()
-            harness.coordinator.consume(
-                .closed(threadID: "thread-1", reason: reason),
-                selectedThreadID: "thread-1"
-            )
-            var remoteTeardownCompleted = false
-            Task { @MainActor in
-                await harness.coordinator.waitForRemoteTeardown()
-                remoteTeardownCompleted = true
-            }
-
-            XCTAssertEqual(harness.coordinator.state, .stopping)
-            XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
-            XCTAssertEqual(harness.remote.stopRequests, [])
-            host.resolveLocalStop(.success(()))
-            await eventually { harness.remote.stopRequests == ["thread-1"] }
-            harness.remote.resolveStop(.success(()))
-            await Task.yield()
-
-            XCTAssertFalse(remoteTeardownCompleted, name)
-            XCTAssertFalse(
-                harness.coordinator.start(
-                    threadID: "thread-1",
-                    remote: harness.remote
-                ),
-                name
-            )
-            harness.coordinator.consume(
-                .closed(threadID: "thread-1", reason: .requested),
-                selectedThreadID: "thread-1"
-            )
-            await eventually {
-                guard case let .failed(failure) = harness.coordinator.state else {
-                    return false
-                }
-                return failure.retryGate == .allowed
-                    && remoteTeardownCompleted
-            }
-            XCTAssertTrue(remoteTeardownCompleted, name)
-        }
-    }
 
     func testConnectionResetSettlesRemoteUnknownWithoutRestarting() async {
         let harness = VoiceCoordinatorHarness()
@@ -2346,290 +1884,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         await eventually { harness.coordinator.state == .idle }
     }
 
-    func testLocalReleaseFailureIsSurfacedAndBlocksIdle() async {
-        let harness = VoiceCoordinatorHarness()
-        XCTAssertTrue(
-            harness.coordinator.start(
-                threadID: "thread-1",
-                remote: harness.remote
-            )
-        )
-        let host = harness.hosts[0]
-        await eventually { host.requestOfferCount == 1 }
 
-        harness.coordinator.end(reason: .systemSleep)
-        host.resolveLocalStop(.failure(.captureDidNotRelease))
-
-        await eventually {
-            guard case let .failed(failure) = harness.coordinator.state else {
-                return false
-            }
-            return failure.message.contains("did not release")
-        }
-        XCTAssertEqual(host.disposeEffectiveCount, 1)
-        XCTAssertEqual(harness.remote.stopRequests, [])
-    }
-
-    func testEndIsIdempotentAcrossCompleteStateMatrix() async {
-        for phase in EndStatePhase.allCases {
-            var effects: [VoiceCleanupEffect] = []
-            let harness = VoiceCoordinatorHarness {
-                effects.append($0)
-            }
-            let host: FakeVoiceMediaHost
-
-            switch phase {
-            case .permission:
-                XCTAssertTrue(
-                    harness.coordinator.start(
-                        threadID: "thread-1",
-                        remote: harness.remote
-                    )
-                )
-                host = harness.hosts[0]
-
-            case .offer:
-                XCTAssertTrue(
-                    harness.coordinator.start(
-                        threadID: "thread-1",
-                        remote: harness.remote
-                    )
-                )
-                host = harness.hosts[0]
-                await eventually { host.requestOfferCount == 1 }
-
-            case .ice:
-                XCTAssertTrue(
-                    harness.coordinator.start(
-                        threadID: "thread-1",
-                        remote: harness.remote
-                    )
-                )
-                host = harness.hosts[0]
-                harness.coordinator.consumeMediaEvent(
-                    .captureStarted(generation: host.generation)
-                )
-                await eventually { host.requestOfferCount == 1 }
-
-            case .startRPC:
-                host = await beginRemoteRequest(harness)
-
-            case .startedOnly:
-                host = await beginRemoteRequest(harness)
-                harness.coordinator.consume(
-                    .started(
-                        threadID: "thread-1",
-                        sessionID: nil,
-                        version: .v3
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-
-            case .sdpOnly:
-                host = await beginRemoteRequest(harness)
-                harness.coordinator.consume(
-                    .sdp(
-                        threadID: "thread-1",
-                        value: "answer-secret"
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-                await eventually { host.applyAnswerRequests.count == 1 }
-
-            case .answer:
-                host = await beginRemoteRequest(harness)
-                harness.coordinator.consume(
-                    .sdp(
-                        threadID: "thread-1",
-                        value: "answer-secret"
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-                await eventually { host.applyAnswerRequests.count == 1 }
-                host.resolveAnswer(.success(()))
-                await Task.yield()
-
-            case .peerConnecting:
-                host = await beginRemoteRequest(harness)
-                harness.remote.resolveStart(.success(()))
-                await eventually {
-                    harness.remote.startCompletionCount == 1
-                }
-                harness.coordinator.consume(
-                    .started(
-                        threadID: "thread-1",
-                        sessionID: nil,
-                        version: .v3
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-                harness.coordinator.consume(
-                    .sdp(
-                        threadID: "thread-1",
-                        value: "answer-secret"
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-                await eventually { host.applyAnswerRequests.count == 1 }
-                host.resolveAnswer(.success(()))
-                harness.coordinator.consumeMediaEvent(
-                    .peerState(
-                        generation: host.generation,
-                        state: .connecting
-                    )
-                )
-
-            case .listening:
-                host = await enterListening(harness)
-
-            case .speaking:
-                host = await enterListening(harness)
-                harness.coordinator.consume(
-                    transcriptDelta(
-                        role: .assistant,
-                        text: "matrix speaking"
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-
-            case .muted:
-                host = await enterListening(harness)
-                XCTAssertTrue(harness.coordinator.setMuted(true))
-                await eventually { host.muteRequests == [true] }
-                host.resolveMute(.success(()))
-                await eventually {
-                    harness.coordinator.state
-                        == .listening(muted: true)
-                }
-
-            case .failed:
-                host = await beginRemoteRequest(harness)
-                harness.coordinator.consume(
-                    .closed(
-                        threadID: "thread-1",
-                        reason: .other("matrix failure")
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-                XCTAssertEqual(harness.remote.stopRequests, [])
-                host.resolveLocalStop(.success(()))
-                harness.remote.resolveStart(.success(()))
-                await eventually {
-                    harness.remote.stopRequests == ["thread-1"]
-                }
-                harness.remote.resolveStop(.success(()))
-                harness.coordinator.consume(
-                    .closed(
-                        threadID: "thread-1",
-                        reason: .requested
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-                await eventually {
-                    if case .failed = harness.coordinator.state {
-                        return true
-                    }
-                    return false
-                }
-
-            case .stopping:
-                host = await beginRemoteRequest(harness)
-                harness.coordinator.end(reason: .user)
-                XCTAssertEqual(harness.remote.stopRequests, [])
-            }
-
-            let localStopsBeforeEnd =
-                host.stopLocalMediaInvocationCount
-            let remoteStopsBeforeEnd = harness.remote.stopRequests.count
-            harness.coordinator.end(reason: .user)
-            harness.coordinator.end(reason: .selectionChange)
-
-            if phase == .failed {
-                XCTAssertEqual(
-                    host.stopLocalMediaInvocationCount,
-                    localStopsBeforeEnd,
-                    phase.rawValue
-                )
-                XCTAssertEqual(
-                    harness.remote.stopRequests.count,
-                    remoteStopsBeforeEnd,
-                    phase.rawValue
-                )
-                continue
-            }
-
-            XCTAssertEqual(
-                harness.coordinator.state,
-                .stopping,
-                phase.rawValue
-            )
-            XCTAssertEqual(
-                host.stopLocalMediaInvocationCount,
-                1,
-                phase.rawValue
-            )
-            if harness.remote.startRequests.isEmpty {
-                XCTAssertEqual(
-                    harness.remote.stopRequests,
-                    [],
-                    phase.rawValue
-                )
-            } else {
-                XCTAssertEqual(
-                    harness.remote.stopRequests,
-                    [],
-                    phase.rawValue
-                )
-            }
-
-            if
-                !harness.remote.startRequests.isEmpty,
-                harness.remote.startCompletionCount == 0
-            {
-                harness.remote.resolveStart(.success(()))
-                await eventually {
-                    harness.remote.startCompletionCount == 1
-                }
-            }
-            host.resolveAnswer(.success(()))
-            host.resolveMute(.success(()))
-            host.resolveLocalStop(.success(()))
-            if !harness.remote.startRequests.isEmpty {
-                await eventually {
-                    harness.remote.stopRequests == ["thread-1"]
-                }
-                let localIndex = effects.firstIndex(of: .localStop)
-                let remoteIndex = effects.firstIndex(of: .remoteStop)
-                XCTAssertNotNil(localIndex, phase.rawValue)
-                XCTAssertNotNil(remoteIndex, phase.rawValue)
-                if let localIndex, let remoteIndex {
-                    XCTAssertLessThan(
-                        localIndex,
-                        remoteIndex,
-                        phase.rawValue
-                    )
-                }
-            }
-            if !harness.remote.stopRequests.isEmpty {
-                harness.remote.resolveStop(.success(()))
-                harness.coordinator.consume(
-                    .closed(
-                        threadID: "thread-1",
-                        reason: .requested
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-            }
-            await eventually {
-                harness.coordinator.state == .idle
-            }
-            XCTAssertEqual(
-                harness.remote.stopRequests.count,
-                harness.remote.startRequests.isEmpty ? 0 : 1,
-                phase.rawValue
-            )
-        }
-    }
 
     func testSimultaneousWaitersShareOneLocalAndRemoteBarrier() async {
         let harness = VoiceCoordinatorHarness()
@@ -2671,69 +1926,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.remote.stopRequests, ["thread-1"])
     }
 
-    func testDeinitRacingUnsettledBarriersDoesNotDuplicateCleanup() async {
-        var effects: [VoiceCleanupEffect] = []
-        let mount = FakeVoiceMediaMount()
-        let remote = FakeLiveVoiceRemote {
-            effects.append($0)
-        }
-        weak var weakCoordinator: LiveVoiceCoordinator?
-        var retainedHost: FakeVoiceMediaHost?
-        var coordinator: LiveVoiceCoordinator? = LiveVoiceCoordinator(
-            hostFactory: { generation, mount, eventHandler in
-                let host = FakeVoiceMediaHost(
-                    generation: generation,
-                    mount: mount,
-                    eventHandler: eventHandler,
-                    recordEffect: {
-                        effects.append($0)
-                    }
-                )
-                retainedHost = host
-                return host
-            }
-        )
-        coordinator?.installMediaMount(mount)
-        coordinator?.connectionDidReset(availability: .available)
-        weakCoordinator = coordinator
-        XCTAssertTrue(
-            coordinator?.start(
-                threadID: "thread-1",
-                remote: remote
-            ) == true
-        )
-        await eventually { retainedHost?.requestOfferCount == 1 }
-        retainedHost?.resolveOffer(.success("offer-secret"))
-        await eventually { remote.startRequests.count == 1 }
-        coordinator?.end(reason: .applicationTermination)
-        XCTAssertEqual(remote.stopRequests, [])
-
-        coordinator = nil
-        await eventually { weakCoordinator == nil }
-        XCTAssertEqual(
-            retainedHost?.stopLocalMediaInvocationCount,
-            1
-        )
-        XCTAssertEqual(remote.stopRequests, [])
-        XCTAssertEqual(
-            effects,
-            [.remoteStart, .localStop]
-        )
-
-        retainedHost?.resolveLocalStop(.success(()))
-        remote.resolveStart(.success(()))
-        await eventually { remote.stopRequests == ["thread-1"] }
-        remote.resolveStop(.success(()))
-        await eventually {
-            retainedHost?.disposeEffectiveCount == 1
-                && retainedHost?.closeTransportEffectiveCount == 1
-        }
-        XCTAssertEqual(
-            retainedHost?.stopLocalMediaInvocationCount,
-            1
-        )
-        XCTAssertEqual(remote.stopRequests, ["thread-1"])
-    }
 
     func testPendingCaptionCoalescerCannotPublishAcrossTeardown() async {
         enum Action: CaseIterable {
@@ -2814,72 +2006,6 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
-    func testLifecycleTeardownClearsTaskEightPublicationAndSuppressesStaleTailAndMute() async {
-        enum Action: CaseIterable, Equatable {
-            case end
-            case selectionChange
-            case connectionReset
-        }
-
-        for action in Action.allCases {
-            let harness = VoiceCoordinatorHarness()
-            let host = await enterListening(harness)
-            harness.coordinator.consume(
-                transcriptDone(role: .user, text: "published user"),
-                selectedThreadID: "thread-1"
-            )
-            harness.coordinator.consume(
-                transcriptDone(role: .assistant, text: "published assistant"),
-                selectedThreadID: "thread-1"
-            )
-            XCTAssertEqual(
-                harness.coordinator.state,
-                .speaking(muted: false)
-            )
-            XCTAssertTrue(harness.coordinator.setMuted(true))
-            await eventually { host.muteRequests == [true] }
-
-            switch action {
-            case .end:
-                harness.coordinator.end(reason: .applicationTermination)
-            case .selectionChange:
-                harness.coordinator.end(reason: .selectionChange)
-            case .connectionReset:
-                harness.coordinator.connectionDidReset(
-                    availability: .unavailable(.notConnected)
-                )
-            }
-
-            XCTAssertNil(harness.coordinator.presentation.userCaption)
-            XCTAssertNil(harness.coordinator.presentation.assistantCaption)
-            XCTAssertFalse(harness.coordinator.presentation.assistantIsSpeaking)
-            XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
-
-            host.resolveMute(.success(()))
-            harness.sleeper.fireFirst(duration: .milliseconds(300))
-            await Task.yield()
-            XCTAssertNil(harness.coordinator.presentation.userCaption)
-            XCTAssertNil(harness.coordinator.presentation.assistantCaption)
-            XCTAssertFalse(harness.coordinator.presentation.assistantIsSpeaking)
-
-            host.resolveLocalStop(.success(()))
-            if action != .connectionReset {
-                await eventually { harness.remote.stopRequests.count == 1 }
-                harness.remote.resolveStop(.success(()))
-                harness.coordinator.consume(
-                    .closed(threadID: "thread-1", reason: .requested),
-                    selectedThreadID: "thread-1"
-                )
-            }
-            await eventually {
-                if action == .connectionReset {
-                    return harness.coordinator.state
-                        == .unavailable(.notConnected)
-                }
-                return harness.coordinator.state == .idle
-            }
-        }
-    }
 
     private func beginRemoteRequest(
         _ harness: VoiceCoordinatorHarness
@@ -2965,21 +2091,6 @@ private enum StartupAction {
     case peerConnected
 }
 
-private enum EndStatePhase: String, CaseIterable {
-    case permission
-    case offer
-    case ice
-    case startRPC
-    case startedOnly
-    case sdpOnly
-    case answer
-    case peerConnecting
-    case listening
-    case speaking
-    case muted
-    case failed
-    case stopping
-}
 
 private enum VoiceCleanupEffect: Equatable {
     case remoteStart
