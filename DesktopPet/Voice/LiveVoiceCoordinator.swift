@@ -1405,7 +1405,10 @@ final class LiveVoiceCoordinator: ObservableObject {
             teardown.threadID == threadID,
             remoteBarrier?.settled != true
         else { return }
-        if reason == .requested, teardown.stopEnqueued {
+        if
+            (reason == .requested || reason == .transportClosed),
+            teardown.stopEnqueued
+        {
             teardown.requestedCloseSeen = true
             if teardown.observedAbnormalClose == nil {
                 teardown.terminalFailure = nil

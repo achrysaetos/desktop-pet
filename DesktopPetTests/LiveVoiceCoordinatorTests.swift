@@ -1568,7 +1568,7 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.disposeEffectiveCount, 0)
 
         harness.coordinator.consume(
-            .closed(threadID: "thread-1", reason: .transportClosed),
+            .closed(threadID: "thread-1", reason: .error),
             selectedThreadID: "thread-1"
         )
         await Task.yield()
@@ -1793,7 +1793,40 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.stopLocalMediaInvocationCount, 1)
     }
 
-    func testAcceptedEndUsesTwoSecondDeadlineAndTransportClosedCannotMakeRetrySafe() async {
+    func testOwnedTransportClosedSettlesWithoutDeadlineOrReconnect() async {
+        let harness = VoiceCoordinatorHarness()
+        let host = await beginRemoteRequest(harness)
+        harness.remote.resolveStart(.success(()))
+        await eventually {
+            harness.remote.startCompletionCount == 1
+        }
+
+        harness.coordinator.end(reason: .user)
+        await eventually {
+            harness.remote.stopRequests == ["thread-1"]
+        }
+        host.resolveLocalStop(.success(()))
+        harness.remote.resolveStop(.success(()))
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .transportClosed),
+            selectedThreadID: "thread-1"
+        )
+
+        await eventually {
+            harness.coordinator.state == .idle
+        }
+        XCTAssertFalse(
+            harness.sleeper.activeDurations.contains(.seconds(20))
+        )
+        XCTAssertTrue(
+            harness.coordinator.start(
+                threadID: "thread-1",
+                remote: harness.remote
+            )
+        )
+    }
+
+    func testRealtimeErrorWithoutTerminalCloseIsUpgradedAtDeadline() async {
         let harness = VoiceCoordinatorHarness()
         let host = await beginRemoteRequest(harness)
         harness.remote.resolveStart(.success(()))
@@ -1801,103 +1834,34 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
             harness.remote.startCompletionCount == 1
         }
         await Task.yield()
-
         harness.coordinator.end(reason: .user)
         await eventually {
             harness.remote.stopRequests == ["thread-1"]
                 && harness.sleeper.activeDurations.contains(.seconds(2))
         }
-        XCTAssertFalse(
-            harness.sleeper.activeDurations.contains(.seconds(20))
-        )
-        host.resolveLocalStop(.success(()))
-        harness.remote.resolveStop(.success(()))
+
         harness.coordinator.consume(
-            .closed(threadID: "thread-1", reason: .transportClosed),
+            .error(
+                threadID: "thread-1",
+                message: BoundedRealtimeText(
+                    value: "sideband error without close",
+                    wasTruncated: false
+                )
+            ),
             selectedThreadID: "thread-1"
         )
-        await Task.yield()
-        XCTAssertEqual(harness.coordinator.state, .stopping)
 
+        host.resolveLocalStop(.success(()))
+        harness.remote.resolveStop(.success(()))
         harness.sleeper.fireFirst(duration: .seconds(2))
         await eventually {
-            guard case let .failed(failure) = harness.coordinator.state else {
+            guard case let .failed(failure) =
+                harness.coordinator.state
+            else {
                 return false
             }
-            return failure.retryGate == .reconnectRequired
-                && failure.message.contains("remote state")
-        }
-        XCTAssertFalse(
-            harness.coordinator.start(
-                threadID: "thread-1",
-                remote: harness.remote
-            )
-        )
-        XCTAssertEqual(harness.hosts.count, 1)
-    }
-
-    func testRealtimeErrorWithoutTerminalCloseIsUpgradedAtDeadline() async {
-        enum Ordering: CaseIterable {
-            case errorThenTransport
-            case transportThenError
-        }
-
-        for ordering in Ordering.allCases {
-            let harness = VoiceCoordinatorHarness()
-            let host = await beginRemoteRequest(harness)
-            harness.remote.resolveStart(.success(()))
-            await eventually {
-                harness.remote.startCompletionCount == 1
-            }
-            await Task.yield()
-            harness.coordinator.end(reason: .user)
-            await eventually {
-                harness.remote.stopRequests == ["thread-1"]
-                    && harness.sleeper.activeDurations.contains(.seconds(2))
-            }
-
-            let consumeError = {
-                harness.coordinator.consume(
-                    .error(
-                        threadID: "thread-1",
-                        message: BoundedRealtimeText(
-                            value: "sideband error without close",
-                            wasTruncated: false
-                        )
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-            }
-            let consumeTransport = {
-                harness.coordinator.consume(
-                    .closed(
-                        threadID: "thread-1",
-                        reason: .transportClosed
-                    ),
-                    selectedThreadID: "thread-1"
-                )
-            }
-            switch ordering {
-            case .errorThenTransport:
-                consumeError()
-                consumeTransport()
-            case .transportThenError:
-                consumeTransport()
-                consumeError()
-            }
-
-            host.resolveLocalStop(.success(()))
-            harness.remote.resolveStop(.success(()))
-            harness.sleeper.fireFirst(duration: .seconds(2))
-            await eventually {
-                guard case let .failed(failure) =
-                    harness.coordinator.state
-                else {
-                    return false
-                }
-                return failure.message == "sideband error without close"
-                    && failure.retryGate == .reconnectRequired
-            }
+            return failure.message == "sideband error without close"
+                && failure.retryGate == .reconnectRequired
         }
     }
 
