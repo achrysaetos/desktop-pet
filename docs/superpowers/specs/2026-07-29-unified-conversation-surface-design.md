@@ -30,6 +30,9 @@ text submission.
 - Display live user speech in the existing composer.
 - Display live assistant speech in the existing reply bubble.
 - Replace Send and Start Voice with Microphone and Stop while voice is active.
+- Keep the composer visually identical to text mode and never render
+  voice-lifecycle status text such as requesting permission, connecting,
+  listening, muted, or stopping.
 - Preserve live voice mute, unmute, stop, retry, teardown, and transcript
   functionality.
 - Remove parallel voice-specific presentation and formatting.
@@ -83,7 +86,7 @@ surface:
 - the current user utterance to display in the composer;
 - the current assistant utterance to display as a normal
   `ConversationDisplayMessage`;
-- whether voice is starting, active, stopping, or failed;
+- whether the composer is in read-only voice mode;
 - which unified composer controls are available.
 
 `LiveVoiceCoordinator` remains the sole owner of realtime connection, audio,
@@ -151,8 +154,9 @@ When voice is inactive, the existing composer remains editable and presents:
 - Send;
 - Start Voice.
 
-When voice is starting or active, the same composer becomes read-only and
-displays the current recognized user utterance. Its controls become:
+When voice is starting or active, the same composer keeps its normal text-mode
+appearance but becomes read-only. Recognized user speech is its input value.
+Its controls become:
 
 - Microphone, which toggles mute and unmute;
 - Stop, which ends the voice session.
@@ -161,18 +165,27 @@ Controls may be temporarily disabled while connection or teardown work makes an
 action invalid. Their identity and placement do not change, so mute and stop do
 not create a separate control row or box.
 
-Before recognized speech exists, the composer may show its short connection or
-teardown status in place of transcript text. That status is presentation-only
-and never enters the editable composer binding.
+Voice lifecycle is communicated only by the controls and their enabled state.
+The composer does not render visible voice-specific status text for requesting
+permission, connecting, listening, mute, or stopping. Before recognized speech
+exists, its input area remains empty.
+
+Ordinary task status remains mode-independent. If a voice-initiated task is
+thinking or working, that ordinary status occupies the existing interaction
+slot exactly as it does in text mode. It never appears as an additional reply
+bubble beside the composer, and it does not create voice-specific styling.
 
 Voice turn behavior is:
 
-1. Start Voice enters the shared composer in voice mode.
+1. Start Voice keeps the shared composer in place and switches only its
+   editability and controls.
 2. Recognized user speech streams into the composer.
-3. When assistant speech begins, the composer clears.
-4. Assistant speech streams into the ordinary reply bubble.
-5. The next user utterance fills the composer while the assistant reply remains.
-6. Stop ends voice, clears the composer display, retains the last assistant
+3. Ordinary thinking or working uses the same interaction presentation as a
+   text turn.
+4. When assistant speech begins, the composer clears.
+5. Assistant speech streams into the ordinary reply bubble.
+6. The next user utterance fills the composer while the assistant reply remains.
+7. Stop ends voice, clears the composer display, retains the last assistant
    reply, and restores Send and Start Voice.
 
 The voice projection tracks only enough turn identity to distinguish a new user
@@ -266,6 +279,9 @@ Controller and control-policy tests cover:
 5. Active voice exposes Microphone and Stop.
 6. Microphone toggles mute and unmute.
 7. Transitional states disable only invalid controls.
+8. Voice lifecycle states never produce visible status text in the composer.
+9. Thinking and working use the normal interaction surface during voice and
+   never render as an additional reply bubble.
 
 Accessibility and security tests cover:
 
