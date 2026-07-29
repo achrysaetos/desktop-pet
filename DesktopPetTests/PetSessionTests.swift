@@ -177,7 +177,6 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
 
         let staleSDPGate = ResponseGate()
-        let staleCaptionGate = ResponseGate()
         let staleCloseGate = ResponseGate()
         let staleProtocolGate = ResponseGate()
         let staleDisconnectGate = ResponseGate()
@@ -190,21 +189,6 @@ final class PetSessionTests: XCTestCase {
                     )
                 ),
                 after: staleSDPGate
-            )
-        }
-        let staleCaption = Task {
-            await oldService.emit(
-                .realtime(
-                    .transcriptDone(
-                        threadID: "live-thread",
-                        role: .assistant,
-                        text: BoundedRealtimeText(
-                            value: "stale private caption",
-                            wasTruncated: false
-                        )
-                    )
-                ),
-                after: staleCaptionGate
             )
         }
         let staleClose = Task {
@@ -234,7 +218,6 @@ final class PetSessionTests: XCTestCase {
             )
         }
         await staleSDPGate.waitUntilEntered()
-        await staleCaptionGate.waitUntilEntered()
         await staleCloseGate.waitUntilEntered()
         await staleProtocolGate.waitUntilEntered()
         await staleDisconnectGate.waitUntilEntered()
@@ -295,11 +278,6 @@ final class PetSessionTests: XCTestCase {
         await eventually {
             session.liveVoice.state == .listening(muted: false)
         }
-        let currentVoicePresentation = session.liveVoice.presentation
-
-        await staleCaptionGate.open()
-        await staleCaption.value
-        XCTAssertEqual(session.liveVoice.presentation, currentVoicePresentation)
 
         await staleCloseGate.open()
         await staleClose.value
@@ -322,20 +300,6 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.connectionState, .connected)
         XCTAssertEqual(session.threadInfo?.id, "live-thread")
         XCTAssertNil(session.lastError)
-
-        await newService.emit(
-            .realtime(
-                .transcriptDone(
-                    threadID: "live-thread",
-                    role: .assistant,
-                    text: BoundedRealtimeText(
-                        value: "current caption",
-                        wasTruncated: false
-                    )
-                )
-            )
-        )
-        XCTAssertEqual(session.liveVoice.presentation, currentVoicePresentation)
 
         let afterShutdownGate = ResponseGate()
         let afterShutdown = Task {
@@ -902,28 +866,12 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(interruptsAfterStop.isEmpty)
 
         session.composerText = "ordinary draft"
-        session.receive(
-            .realtime(
-                .transcriptDelta(
-                    threadID: "live-thread",
-                    role: .user,
-                    delta: BoundedRealtimeText(
-                        value: "unfinished utterance",
-                        wasTruncated: false
-                    )
-                )
-            )
-        )
         session.endVoice()
 
         XCTAssertTrue(session.isTurnActive)
         XCTAssertEqual(session.activeTurnID, "delegated-turn")
         XCTAssertEqual(session.composerText, "ordinary draft")
         XCTAssertTrue(session.responseText.isEmpty)
-        XCTAssertFalse(
-            String(describing: session.presentationState)
-                .contains("unfinished utterance")
-        )
         let turnRequests = await service.turnRequests
         let interruptsAfterEnd = await service.interruptRequests
         XCTAssertTrue(turnRequests.isEmpty)

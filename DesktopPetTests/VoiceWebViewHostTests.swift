@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import WebKit
 import XCTest
 @testable import DesktopPet
@@ -65,6 +66,49 @@ final class VoiceWebViewHostTests: XCTestCase {
         )
 
         XCTAssertNil(VoiceWebViewHost.resourceURL(in: fixture.bundle))
+    }
+
+    func testShippedVoicePageBootstrapsThroughProductionHost() async throws {
+        let mount = VoiceMountSpy()
+        let host = try XCTUnwrap(
+            VoiceWebViewHost(
+                generation: 1,
+                bundle: .main,
+                mount: mount,
+                eventHandler: { _ in },
+                operationsFactory: { VoiceWebViewOperations(webView: $0) },
+                sleep: { try await Task.sleep(for: $0) }
+            )
+        )
+        XCTAssertEqual(
+            host.documentURL,
+            VoiceWebViewHost.resourceURL(in: .main)
+        )
+        let webView = try XCTUnwrap(host.webView)
+        let bootstrap = VoiceJavaScriptCommand.bootstrap.invocation
+        var didBootstrap = false
+
+        for _ in 0..<100 {
+            do {
+                let result = try await webView.callAsyncJavaScript(
+                    bootstrap.body,
+                    arguments: bootstrap.arguments,
+                    in: nil,
+                    contentWorld: .page
+                )
+                if isJavaScriptTrue(result) {
+                    didBootstrap = true
+                    break
+                }
+            } catch {}
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertTrue(
+            didBootstrap,
+            "The shipped voice page did not install desktopPetVoice"
+        )
+        assertSuccess(await host.stopAndDispose().value)
     }
 
     func testPermissionGateGrantsOneExactMainFrameMicrophoneRequest() throws {
@@ -430,6 +474,14 @@ final class VoiceWebViewHostTests: XCTestCase {
             return XCTFail("Expected failure", file: file, line: line)
         }
         XCTAssertEqual(error, expected, file: file, line: line)
+    }
+
+    private func isJavaScriptTrue(_ value: Any?) -> Bool {
+        guard
+            let number = value as? NSNumber,
+            CFGetTypeID(number) == CFBooleanGetTypeID()
+        else { return false }
+        return number.boolValue
     }
 
 }
