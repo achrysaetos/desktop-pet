@@ -905,6 +905,9 @@ final class PetSession: ObservableObject {
             else { return }
             appendResponse(delta)
 
+        case .reasoningSummaryDelta:
+            break
+
         case let .itemStarted(threadID, turnID, item):
             guard
                 threadID == threadInfo?.id,
@@ -1039,7 +1042,7 @@ final class PetSession: ObservableObject {
             (threadID, turnID)
         case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
             .requestResolved, .compatibilityError, .realtime, .realtimeProtocolError,
-            .disconnected:
+            .disconnected, .reasoningSummaryDelta:
             nil
         }
     }
@@ -1055,7 +1058,7 @@ final class PetSession: ObservableObject {
                 isActive = false
             case .connected, .threadReady, .threadStatusChanged, .pendingRequest,
                 .requestResolved, .compatibilityError, .realtime, .realtimeProtocolError,
-                .disconnected:
+                .disconnected, .reasoningSummaryDelta:
                 break
             }
         }
@@ -1088,7 +1091,8 @@ final class PetSession: ObservableObject {
         case let .compatibilityError(threadID, _, _):
             threadID
         case .connected, .threadReady, .agentDelta, .itemStarted, .itemCompleted,
-            .retryingError, .realtime, .realtimeProtocolError, .disconnected:
+            .reasoningSummaryDelta, .retryingError, .realtime, .realtimeProtocolError,
+            .disconnected:
             nil
         }
     }
