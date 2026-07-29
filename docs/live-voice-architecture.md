@@ -1,6 +1,6 @@
 # Live Voice Architecture
 
-Status: approved for surgical cleanup on 2026-07-29
+Status: maintained architecture
 
 ## Goal
 
@@ -9,10 +9,9 @@ Provide live voice for the selected Codex thread through the exact Codex
 that preserves the approved call, privacy, caption, accessibility, text-mode,
 and teardown behavior.
 
-This cleanup fixes the two known P1 lifecycle defects, adopts one
-session-owned lifecycle and direct resource packaging, then removes
-implementation-history documentation and tests that pin private machinery.
-It does not broaden the feature or address unrelated P2 work.
+The implementation uses an epoch-bound remote session, one session-owned
+lifecycle, local-first teardown, and direct resource packaging. It does not
+broaden the feature or address unrelated P2 work.
 
 ## Constraints
 
@@ -32,30 +31,6 @@ It does not broaden the feature or address unrelated P2 work.
   in this pass.
 - Keep startup-timeout, speaking-tail, optional-field compatibility,
   distribution signing, and other P2 work out of scope.
-
-## Considered Approaches
-
-### Patch the current coordinator
-
-Adding more booleans and task fences would be the smallest immediate diff, but
-would preserve the fragmented start, stop, barrier, and task-owner model that
-created the admission race. Rejected.
-
-### Replace the coordinator with the competing implementation
-
-This would quickly reduce line count, but would also import its WebView
-retention, peer-close ordering, requested-close admission, privacy, caption,
-and accessibility regressions. Rejected.
-
-### Establish the admission contract, then consolidate ownership
-
-First make start admission and its connection epoch explicit at the app-server
-boundary. Then replace only the coordinator's internal ownership with one
-session lifecycle while preserving its public presentation and host
-boundaries. Finally simplify packaging and prune historical artifacts.
-
-This staged transplant is selected because every boundary can be reviewed and
-tested independently.
 
 ## Data Flow
 
@@ -204,13 +179,24 @@ after local-release failure.
 
 ## Resource Packaging
 
-The application bundles exactly two canonical files:
+Xcode copies exactly two canonical source files:
 
 - `VoiceResources/Voice/voice.html`
 - `VoiceResources/Voice/voice-runtime.mjs`
 
-The runtime remains directly importable by Node tests and bootstraps itself
-when loaded by the static HTML page. Xcode copies both files directly.
+The app bundle contains exactly `Voice/voice.html` and
+`Voice/voice-runtime.mjs`. The HTML loads the runtime as one classic external
+local script:
+
+```html
+<script src="voice-runtime.mjs"></script>
+```
+
+The runtime contains no ESM export. It assigns `createVoiceRuntime` to
+`globalThis`, installs `globalThis.desktopPetVoice` only when the page DOM and
+WebKit bridge are present, and dispatches `desktopPetVoiceReady`. Node tests
+use `await import(...)` on this same canonical file and obtain
+`createVoiceRuntime` from `globalThis`.
 
 The HTML generator, page source module, committed generated copy workflow, and
 mandatory Xcode Node phase are removed. Node remains a test dependency, not an
@@ -219,17 +205,15 @@ application-build dependency.
 Resource validation retains:
 
 - an exact two-file inventory;
-- regular-file and symlink rejection;
+- enumeration of all entries, including hidden entries;
+- a real, non-symlink `Voice` directory;
+- regular, non-symlink canonical child files;
 - a restrictive static CSP;
 - local-file-only navigation;
 - production WebKit bootstrap coverage; and
 - bundled-resource verification in the repository gate.
 
 ## Tests
-
-All existing behavioral tests remain during the admission and coordinator
-changes. Pruning occurs only after the replacement architecture passes the
-complete gate.
 
 Retained contract coverage includes:
 
@@ -249,11 +233,6 @@ Retained contract coverage includes:
 - one complete fake-server wire path; and
 - the canonical Debug, Swift, Release, Node, Character, and bundle gate.
 
-Tests of private task-owner identities, barrier arrangement, generator output,
-Xcode object IDs, fake implementation mechanics, duplicated milestone
-permutations, and superseded source-text invariants are removed or
-consolidated.
-
 ## Documentation
 
 This document and `docs/live-voice-release-checklist.md` are the maintained
@@ -262,20 +241,6 @@ live-voice documentation.
 The four superseded live-voice design and implementation-plan files under
 `docs/superpowers/` are removed. No process-history plan remains in the final
 product tree.
-
-## Delivery Sequence
-
-1. Accept a valid owned `transport_closed` stop settlement.
-2. Introduce and test the epoch-bound remote-session handle.
-3. Replace coordinator internals with the single session lifecycle.
-4. Switch to direct two-resource packaging.
-5. Remove superseded live-voice documentation.
-6. Prune implementation-coupled tests.
-7. Run the complete automated gate and record the remaining manual release
-   evidence separately.
-
-Each step is independently reviewable and leaves the complete relevant suite
-green. Test pruning never precedes the behavior it protects.
 
 ## Acceptance Criteria
 

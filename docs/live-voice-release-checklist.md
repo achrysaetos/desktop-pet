@@ -25,6 +25,7 @@ observation.
 ## Lifecycle and recovery
 
 - [ ] End during permission, each connecting milestone, active speech, and stopping.
+- [ ] Confirm local microphone release completes before the epoch-bound remote Stop is admitted, while the peer and WebView remain owned until remote settlement or deadline.
 - [ ] Confirm normal stop waits for the owned terminal close (`requested` or `transport_closed`); abnormal close reasons and pre-stop close notifications remain reconnect-gated.
 - [ ] Test network loss and the upstream `call_id_not_found` path.
 - [ ] Change thread/folder, reconnect, sleep the system, lock/unlock, and quit in every voice phase. Confirm screen sleep alone leaves voice running.
