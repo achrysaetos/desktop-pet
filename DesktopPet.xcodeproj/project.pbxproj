@@ -85,7 +85,7 @@
 			buildPhases = (
 				F00000000000000000000012 /* Sources */,
 				F00000000000000000000011 /* Frameworks */,
-				F00000000000000000000052 /* Check Voice Resources */,
+				F00000000000000000000052 /* Generate Voice Resources */,
 				F00000000000000000000013 /* Resources */,
 				F00000000000000000000017 /* Build Character Resources */,
 			);
@@ -171,29 +171,27 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		F00000000000000000000052 /* Check Voice Resources */ = {
+		F00000000000000000000052 /* Generate Voice Resources */ = {
 			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputFileListPaths = (
 			);
 			inputPaths = (
-				"$(SRCROOT)/VoiceResources/Voice",
 				"$(SRCROOT)/VoiceResources/scripts/generate-voice-html.mjs",
-				"$(SRCROOT)/VoiceResources/Voice/voice-runtime.mjs",
-				"$(SRCROOT)/VoiceResources/Voice/voice-page.mjs",
-				"$(SRCROOT)/VoiceResources/Voice/voice.html",
+				"$(SRCROOT)/VoiceResources/Source/voice-runtime.mjs",
+				"$(SRCROOT)/VoiceResources/Source/voice-page.mjs",
 			);
-			name = "Check Voice Resources";
+			name = "Generate Voice Resources";
 			outputFileListPaths = (
 			);
 			outputPaths = (
+				"$(SRCROOT)/VoiceResources/Voice/voice.html",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "/usr/bin/env node \"${SRCROOT}/VoiceResources/scripts/generate-voice-html.mjs\" --check\n";
+			shellScript = "/usr/bin/env node \"${SRCROOT}/VoiceResources/scripts/generate-voice-html.mjs\" --runtime \"${SRCROOT}/VoiceResources/Source/voice-runtime.mjs\" --page \"${SRCROOT}/VoiceResources/Source/voice-page.mjs\" --output \"${SRCROOT}/VoiceResources/Voice/voice.html\"\n";
 			showEnvVarsInLog = 0;
 		};
 		F00000000000000000000017 /* Build Character Resources */ = {

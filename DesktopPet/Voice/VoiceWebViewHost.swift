@@ -594,39 +594,13 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
 
     static func resourceURL(in bundle: Bundle) -> URL? {
         guard
-            let resourceRoot = bundle.resourceURL?.standardizedFileURL,
-            resourceRoot.isFileURL
-        else { return nil }
-        let directory = resourceRoot
-            .appendingPathComponent("Voice", isDirectory: true)
-            .standardizedFileURL
-        guard isDirectoryWithoutSymlink(directory) else { return nil }
-        let names = ["voice.html", "voice-runtime.mjs", "voice-page.mjs"]
-        guard
-            let inventory = try? FileManager.default.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: nil,
-                options: []
-            ),
-            inventory.count == names.count,
-            Set(inventory.map(\.lastPathComponent)) == Set(names)
-        else { return nil }
-        for name in names {
-            let candidate = directory.appendingPathComponent(name).standardizedFileURL
-            guard
-                candidate.deletingLastPathComponent() == directory,
-                isRegularFileWithoutSymlink(candidate),
-                candidate.resolvingSymlinksInPath().deletingLastPathComponent()
-                    == directory.resolvingSymlinksInPath()
-            else { return nil }
-        }
-        let documentURL = directory.appendingPathComponent("voice.html").standardizedFileURL
-        guard
-            bundle.url(
+            let documentURL = bundle.url(
                 forResource: "voice",
                 withExtension: "html",
                 subdirectory: "Voice"
-            )?.standardizedFileURL == documentURL
+            )?.standardizedFileURL,
+            documentURL.isFileURL,
+            documentURL.lastPathComponent == "voice.html"
         else { return nil }
         return documentURL
     }
@@ -994,24 +968,6 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
             CFGetTypeID(number) == CFBooleanGetTypeID()
         else { return false }
         return number.boolValue
-    }
-
-    private static func isRegularFileWithoutSymlink(_ url: URL) -> Bool {
-        guard
-            let values = try? url.resourceValues(
-                forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-            )
-        else { return false }
-        return values.isRegularFile == true && values.isSymbolicLink != true
-    }
-
-    private static func isDirectoryWithoutSymlink(_ url: URL) -> Bool {
-        guard
-            let values = try? url.resourceValues(
-                forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
-            )
-        else { return false }
-        return values.isDirectory == true && values.isSymbolicLink != true
     }
 }
 

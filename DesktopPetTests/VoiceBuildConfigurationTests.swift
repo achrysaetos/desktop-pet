@@ -18,15 +18,19 @@ final class VoiceBuildConfigurationTests: XCTestCase {
             "INFOPLIST_KEY_NSMicrophoneUsageDescription = \"\(Self.microphoneUsageDescription)\";"
         XCTAssertEqual(project.components(separatedBy: expectedSetting).count - 1, 2)
 
-        for configuration in [
-            "F00000000000000000000042 /* Debug */",
-            "F00000000000000000000043 /* Release */",
-        ] {
-            let line = try XCTUnwrap(
-                project.split(separator: "\n").first {
-                    $0.contains(configuration)
-                }
-            )
+        let targetConfigurationLines = project.split(separator: "\n").filter {
+            $0.contains(expectedSetting)
+        }
+        XCTAssertEqual(targetConfigurationLines.count, 2)
+        XCTAssertEqual(
+            Set(targetConfigurationLines.compactMap { line in
+                if line.contains("/* Debug */") { return "Debug" }
+                if line.contains("/* Release */") { return "Release" }
+                return nil
+            }),
+            ["Debug", "Release"]
+        )
+        for line in targetConfigurationLines {
             XCTAssertTrue(line.contains(expectedSetting))
             XCTAssertTrue(line.contains("ENABLE_APP_SANDBOX = NO;"))
             XCTAssertFalse(line.contains("ENABLE_HARDENED_RUNTIME = YES;"))
@@ -37,7 +41,45 @@ final class VoiceBuildConfigurationTests: XCTestCase {
         XCTAssertFalse(project.contains("com.apple.security.device.audio-input"))
     }
 
-    func testBuiltTestHostAppContainsExactFreshVoiceBundle() throws {
+    func testVoiceGeneratorDeclaresExplicitInputsAndOutput() throws {
+        let project = try String(
+            contentsOf: sourceRoot.appendingPathComponent(
+                "DesktopPet.xcodeproj/project.pbxproj"
+            ),
+            encoding: .utf8
+        )
+        let marker = "/* Generate Voice Resources */ = {"
+        let phaseStart = try XCTUnwrap(project.range(of: marker)?.lowerBound)
+        let phaseEnd = try XCTUnwrap(
+            project.range(
+                of: "\n\t\t};",
+                range: phaseStart..<project.endIndex
+            )?.upperBound
+        )
+        let phase = String(project[phaseStart..<phaseEnd])
+
+        let expectedInputs = [
+            "$(SRCROOT)/VoiceResources/scripts/generate-voice-html.mjs",
+            "$(SRCROOT)/VoiceResources/Source/voice-runtime.mjs",
+            "$(SRCROOT)/VoiceResources/Source/voice-page.mjs",
+        ]
+        XCTAssertEqual(
+            try paths(named: "inputPaths", in: phase),
+            expectedInputs
+        )
+        XCTAssertEqual(
+            try paths(named: "outputPaths", in: phase),
+            ["$(SRCROOT)/VoiceResources/Voice/voice.html"]
+        )
+        XCTAssertTrue(phase.contains("--runtime"))
+        XCTAssertTrue(phase.contains("--page"))
+        XCTAssertTrue(phase.contains("--output"))
+        XCTAssertFalse(phase.contains("alwaysOutOfDate"))
+        XCTAssertFalse(phase.contains("VoiceResources/Voice/voice-runtime.mjs"))
+        XCTAssertFalse(phase.contains("VoiceResources/Voice/voice-page.mjs"))
+    }
+
+    func testBuiltTestHostAppContainsGeneratedVoiceDocumentAndMicrophonePolicy() throws {
         let bundle = Bundle(for: VoiceWebViewHost.self)
         XCTAssertEqual(
             bundle.object(
@@ -54,43 +96,37 @@ final class VoiceBuildConfigurationTests: XCTestCase {
             )
         )
         let voiceDirectory = htmlURL.deletingLastPathComponent()
-        let expectedNames: Set<String> = [
-            "voice.html",
-            "voice-page.mjs",
-            "voice-runtime.mjs",
-        ]
         let resourceNames = try Set(
             FileManager.default.contentsOfDirectory(
                 at: voiceDirectory,
-                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ).map(\.lastPathComponent)
         )
-        XCTAssertEqual(resourceNames, expectedNames)
-
-        for name in expectedNames {
-            let values = try voiceDirectory.appendingPathComponent(name).resourceValues(
-                forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-            )
-            XCTAssertEqual(values.isRegularFile, true, "\(name) must be a regular file")
-            XCTAssertEqual(values.isSymbolicLink, false, "\(name) must not be a symlink")
-        }
+        XCTAssertEqual(resourceNames, ["voice.html"])
 
         let html = try String(contentsOf: htmlURL, encoding: .utf8)
         XCTAssertTrue(html.contains("Content-Security-Policy"))
-        let page = try String(
-            contentsOf: voiceDirectory.appendingPathComponent("voice-page.mjs"),
-            encoding: .utf8
-        )
-        let imports = page.matches(
-            of: /(?m)^\s*import\s+.*?\s+from\s+["']([^"']+)["'];?\s*$/
-        ).map { String($0.1) }
-        XCTAssertEqual(imports, ["./voice-runtime.mjs"])
+        XCTAssertTrue(html.contains("<script type=\"module\">"))
     }
 
     private var sourceRoot: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
+    }
+
+    private func paths(named name: String, in phase: String) throws -> [String] {
+        let start = try XCTUnwrap(phase.range(of: "\(name) = (\n")?.upperBound)
+        let end = try XCTUnwrap(
+            phase.range(
+                of: "\n\t\t\t);",
+                range: start..<phase.endIndex
+            )?.lowerBound
+        )
+        return phase[start..<end].split(separator: "\n").map {
+            $0.trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\","))
+        }
     }
 }

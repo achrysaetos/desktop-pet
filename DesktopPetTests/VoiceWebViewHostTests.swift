@@ -42,73 +42,24 @@ final class VoiceWebViewHostTests: XCTestCase {
         XCTAssertTrue(script?.isForMainFrameOnly == true)
     }
 
-    func testAppDeclaresMicrophoneUsageDescription() {
-        XCTAssertEqual(
-            Bundle(for: VoiceWebViewHost.self).object(
-                forInfoDictionaryKey: "NSMicrophoneUsageDescription"
-            ) as? String,
-            "Desktop Pet uses your microphone only during a Live Voice session you start."
-        )
-    }
-
-    func testResourceValidationRequiresExactRegularVoiceSiblings() throws {
+    func testResourceLookupResolvesOnlyStandardizedExpectedVoiceDocument() throws {
         let fixture = try VoiceBundleFixture()
         defer { fixture.remove() }
 
-        XCTAssertEqual(
-            VoiceWebViewHost.resourceURL(in: fixture.bundle)?.standardizedFileURL,
-            fixture.voiceDirectory
-                .appendingPathComponent("voice.html")
-                .standardizedFileURL
-        )
-
-        try FileManager.default.removeItem(
-            at: fixture.voiceDirectory.appendingPathComponent("voice-page.mjs")
-        )
-        XCTAssertNil(VoiceWebViewHost.resourceURL(in: fixture.bundle))
-    }
-
-    func testResourceValidationRejectsSymlinksAndNonregularResources() throws {
-        let symlinkFixture = try VoiceBundleFixture()
-        defer { symlinkFixture.remove() }
-        let pageURL = symlinkFixture.voiceDirectory
-            .appendingPathComponent("voice-page.mjs")
-        let outsideURL = symlinkFixture.root.appendingPathComponent("outside.mjs")
-        try FileManager.default.removeItem(at: pageURL)
-        try "outside".write(to: outsideURL, atomically: true, encoding: .utf8)
-        try FileManager.default.createSymbolicLink(at: pageURL, withDestinationURL: outsideURL)
-        XCTAssertNil(VoiceWebViewHost.resourceURL(in: symlinkFixture.bundle))
-
-        let directoryFixture = try VoiceBundleFixture()
-        defer { directoryFixture.remove() }
-        let runtimeURL = directoryFixture.voiceDirectory
-            .appendingPathComponent("voice-runtime.mjs")
-        try FileManager.default.removeItem(at: runtimeURL)
-        try FileManager.default.createDirectory(
-            at: runtimeURL,
-            withIntermediateDirectories: false
-        )
-        XCTAssertNil(VoiceWebViewHost.resourceURL(in: directoryFixture.bundle))
-    }
-
-    func testResourceValidationRejectsExtraFilesAndDirectories() throws {
-        let fileFixture = try VoiceBundleFixture()
-        defer { fileFixture.remove() }
         try "unexpected".write(
-            to: fileFixture.voiceDirectory.appendingPathComponent("extra.txt"),
+            to: fixture.voiceDirectory.appendingPathComponent("extra.txt"),
             atomically: true,
             encoding: .utf8
         )
-        XCTAssertNil(VoiceWebViewHost.resourceURL(in: fileFixture.bundle))
-
-        let directoryFixture = try VoiceBundleFixture()
-        defer { directoryFixture.remove() }
-        try FileManager.default.createDirectory(
-            at: directoryFixture.voiceDirectory
-                .appendingPathComponent("Unexpected", isDirectory: true),
-            withIntermediateDirectories: false
+        let expected = fixture.voiceDirectory
+            .appendingPathComponent("voice.html")
+            .standardizedFileURL
+        let resolved = try XCTUnwrap(
+            VoiceWebViewHost.resourceURL(in: fixture.bundle)
         )
-        XCTAssertNil(VoiceWebViewHost.resourceURL(in: directoryFixture.bundle))
+        XCTAssertTrue(resolved.isFileURL)
+        XCTAssertEqual(resolved.lastPathComponent, "voice.html")
+        XCTAssertEqual(resolved, expected)
     }
 
     func testInvalidResourceReturnsNilBeforeMounting() throws {
@@ -2003,25 +1954,22 @@ private final class VoiceBundleFixture: @unchecked Sendable {
         )
         try plistData.write(to: contents.appendingPathComponent("Info.plist"))
 
-        for name in ["voice.html", "voice-page.mjs", "voice-runtime.mjs"] {
-            let destination = voiceDirectory.appendingPathComponent(name)
-            if
-                copyProductionResources,
-                let source = Bundle.main.url(
-                    forResource: name.components(separatedBy: ".").dropLast()
-                        .joined(separator: "."),
-                    withExtension: name.components(separatedBy: ".").last,
-                    subdirectory: "Voice"
-                )
-            {
-                try FileManager.default.copyItem(at: source, to: destination)
-            } else {
-                try "<html></html>".write(
-                    to: destination,
-                    atomically: true,
-                    encoding: .utf8
-                )
-            }
+        let destination = voiceDirectory.appendingPathComponent("voice.html")
+        if
+            copyProductionResources,
+            let source = Bundle.main.url(
+                forResource: "voice",
+                withExtension: "html",
+                subdirectory: "Voice"
+            )
+        {
+            try FileManager.default.copyItem(at: source, to: destination)
+        } else {
+            try "<html></html>".write(
+                to: destination,
+                atomically: true,
+                encoding: .utf8
+            )
         }
         bundle = try XCTUnwrap(Bundle(url: bundleURL))
     }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createVoiceRuntime } from "../VoiceResources/Voice/voice-runtime.mjs";
+import { createVoiceRuntime } from "../VoiceResources/Source/voice-runtime.mjs";
 
 function deferred() {
   let resolve;
