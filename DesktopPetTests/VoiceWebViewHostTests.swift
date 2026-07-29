@@ -92,6 +92,63 @@ final class VoiceWebViewHostTests: XCTestCase {
         XCTAssertTrue(mount.mountedViews.isEmpty)
     }
 
+    func testHiddenExtraVoiceResourceReturnsNilBeforeMounting() throws {
+        let fixture = try VoiceBundleFixture()
+        defer { fixture.remove() }
+        try "unexpected".write(
+            to: fixture.voiceDirectory.appendingPathComponent(
+                ".payload.js"
+            ),
+            atomically: true,
+            encoding: .utf8
+        )
+        let mount = VoiceMountSpy()
+
+        let host = VoiceWebViewHost(
+            generation: 1,
+            bundle: fixture.bundle,
+            mount: mount,
+            eventHandler: { _ in },
+            operationsFactory: { _ in VoiceOperationsFake() },
+            sleep: { _ in }
+        )
+        defer { host?.dispose() }
+
+        XCTAssertNil(host)
+        XCTAssertTrue(mount.mountedViews.isEmpty)
+    }
+
+    func testSymlinkedVoiceDirectoryReturnsNilBeforeMounting() throws {
+        let fixture = try VoiceBundleFixture()
+        defer { fixture.remove() }
+        let externalDirectory = fixture.root.appendingPathComponent(
+            "ExternalVoice",
+            isDirectory: true
+        )
+        try FileManager.default.moveItem(
+            at: fixture.voiceDirectory,
+            to: externalDirectory
+        )
+        try FileManager.default.createSymbolicLink(
+            at: fixture.voiceDirectory,
+            withDestinationURL: externalDirectory
+        )
+        let mount = VoiceMountSpy()
+
+        let host = VoiceWebViewHost(
+            generation: 1,
+            bundle: fixture.bundle,
+            mount: mount,
+            eventHandler: { _ in },
+            operationsFactory: { _ in VoiceOperationsFake() },
+            sleep: { _ in }
+        )
+        defer { host?.dispose() }
+
+        XCTAssertNil(host)
+        XCTAssertTrue(mount.mountedViews.isEmpty)
+    }
+
     func testSymlinkedCanonicalVoiceResourcesReturnNilBeforeMounting() throws {
         for name in ["voice.html", "voice-runtime.mjs"] {
             let fixture = try VoiceBundleFixture()

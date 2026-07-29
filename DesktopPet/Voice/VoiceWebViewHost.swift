@@ -569,6 +569,17 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
         let voiceDirectory = resourceURL
             .appendingPathComponent("Voice", isDirectory: true)
             .standardizedFileURL
+        guard
+            let directoryValues = try? voiceDirectory.resourceValues(
+                forKeys: [
+                    .isDirectoryKey,
+                    .isSymbolicLinkKey,
+                ]
+            ),
+            directoryValues.isDirectory == true,
+            directoryValues.isSymbolicLink != true
+        else { return nil }
+
         let resourceKeys: Set<URLResourceKey> = [
             .isRegularFileKey,
             .isSymbolicLinkKey,
@@ -577,7 +588,7 @@ final class VoiceWebViewHost: NSObject, VoiceMediaHosting {
             let resources = try? FileManager.default.contentsOfDirectory(
                 at: voiceDirectory,
                 includingPropertiesForKeys: Array(resourceKeys),
-                options: [.skipsHiddenFiles]
+                options: []
             ),
             resources.count == requiredResourceNames.count,
             Set(resources.map(\.lastPathComponent))
