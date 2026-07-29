@@ -8,9 +8,10 @@ Provide live voice for the selected Codex thread through the Codex 0.145.0
 V3 realtime protocol while keeping the implementation small, auditable, and
 safe around microphone ownership and remote-session teardown.
 
-The first consolidation pass fixes release-blocking lifecycle and memory
-risks. Optional P2 work, including caption removal, character animation
-changes, distribution signing, and broader UX changes, remains deferred.
+The consolidation fixes release-blocking lifecycle and memory risks, then
+removes optional v1 machinery that does not serve Start, Mute, End, remote
+audio, accessibility, privacy, or deterministic teardown. Distribution
+signing and broader product-policy changes remain deferred.
 
 ## Considered approaches
 
@@ -23,24 +24,25 @@ This is the smallest immediate diff, but it preserves the same task-owner and
 barrier structure that caused the ordering and watchdog gaps. It is rejected
 because each fix increases the future audit surface.
 
-### 2. Consolidate lifecycle ownership
+### 2. Consolidate lifecycle ownership and reduce the v1 surface
 
 Keep the proven protocol and WebKit boundaries, but represent one call as one
 session-owned lifecycle. Give remote signaling an explicit ordered admission
 contract, apply one absolute startup deadline, and make event delivery
-bounded.
+bounded. Retain only the user-visible behavior needed for a reliable voice
+call.
 
 This is the selected approach. It fixes the release blockers at the boundaries
-where they originate and permits mechanical deletion of overlapping state.
+where they originate and permits mechanical deletion of overlapping state,
+captions, transcript-derived speaking animation, duplicate retry policy, and
+generated-resource machinery.
 
-### 3. Reduce immediately to a bare voice MVP
+### 3. Rewrite as a bare voice prototype
 
-In addition to approach 2, remove captions, speaking animation, retry UX,
-generated resource machinery, and most existing tests in the same pass.
+Replace the implementation wholesale with only a happy-path WebRTC call.
 
-This would produce the smallest final feature but combines correctness work
-with several user-visible changes. It is deferred until the lifecycle
-consolidation is stable.
+This would minimize line count but discard the lifecycle, accessibility, and
+privacy behavior already proven necessary. It is rejected.
 
 ## Architecture
 
@@ -66,6 +68,11 @@ The data flow remains:
 
 No second app-server, thread model, transcript store, or native WebRTC
 dependency is introduced.
+
+The retained UI surface is explicit Start, Mute or Unmute, End, a concise
+state/failure label, and native fallback access to End. Captions and
+transcript-derived character speaking state are omitted from v1 because they
+are not required for the call and do not measure actual audio playback.
 
 ## Required invariants
 
@@ -124,6 +131,9 @@ The host uses typed public WebKit async APIs. Bridge messages use a small fixed
 schema with a control-message-sized bound. Cleanup is exposed as one
 idempotent stop-and-dispose operation rather than several public proof paths.
 
+The runtime is shipped in one canonical source form without a committed
+generated copy or a mandatory Node build phase.
+
 ## App-server boundary
 
 Voice adds only:
@@ -154,6 +164,10 @@ Tests are behavior-first and deterministic:
 Scheduler repetition, `Task.yield()` loops, source-text parsers, and tests of
 test fakes are not substitutes for these behavioral contracts.
 
+Implementation plans and superseded design process documents are not shipped
+as product artifacts. This architecture record and the release checklist are
+the maintained documentation.
+
 ## Privacy and release scope
 
 The app does not add its own voice logging or persistence. Stock Codex may
@@ -173,5 +187,8 @@ identity pinning are tracked as later release work.
 - Event buffering has a fixed upper bound and preserves non-droppable events.
 - Local microphone capture is released before remote teardown is awaited.
 - Text-mode behavior and fallback remain unchanged.
+- Start, Mute or Unmute, End, remote audio, accessibility, failure state, and
+  native fallback End remain functional without captions or speaking
+  inference.
 - Production and test code are materially smaller or simpler after the
   consolidation; no new parallel lifecycle mechanism is added.
