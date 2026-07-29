@@ -126,11 +126,11 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         super.init()
 
         configurePanel()
-        observeState()
         model.consume(session.presentationState, responseText: { [weak session] in
             session?.responseText ?? ""
         })
         model.consumeVoice(session.liveVoice.presentation)
+        observeState()
         updatePanelPresentation()
     }
 

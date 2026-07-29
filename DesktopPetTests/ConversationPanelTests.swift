@@ -74,6 +74,63 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
 
+    func testControllerAnnouncesPreexistingFinalVoiceReplyOnce() async throws {
+        var host: ConversationPanelVoiceHost?
+        let mount = ConversationPanelVoiceMount()
+        let voice = LiveVoiceCoordinator(hostFactory: { generation, _, _ in
+            let created = ConversationPanelVoiceHost(generation: generation)
+            host = created
+            return created
+        })
+        voice.installMediaMount(mount)
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            liveVoiceAvailability: .available
+        )
+        let session = makeConversationPanelSession(
+            service: service,
+            liveVoice: voice
+        )
+        await session.connect()
+        XCTAssertTrue(session.startVoice())
+        let generation = try XCTUnwrap(host?.generation)
+        voice.consume(
+            .started(threadID: "task", sessionID: nil, version: .v3),
+            selectedThreadID: "task"
+        )
+        voice.consume(
+            .sdp(threadID: "task", value: "answer"),
+            selectedThreadID: "task"
+        )
+        voice.consumeMediaEvent(
+            .peerState(generation: generation, state: .connected)
+        )
+        for _ in 0..<100 where voice.state != .listening(muted: false) {
+            await Task.yield()
+        }
+        XCTAssertEqual(voice.state, .listening(muted: false))
+        voice.consume(
+            .transcriptDone(
+                threadID: "task",
+                role: .assistant,
+                text: BoundedRealtimeText(
+                    value: "Already final",
+                    wasTruncated: false
+                )
+            ),
+            selectedThreadID: "task"
+        )
+
+        let announcer = ConversationPanelTestAccessibilityAnnouncer()
+        let controller = ConversationPanelController(
+            session: session,
+            accessibilityAnnouncer: announcer
+        )
+        defer { controller.dispose() }
+
+        XCTAssertEqual(announcer.messages, ["Already final"])
+    }
+
     private func makeLiveVoiceFixture() async throws -> (
         voice: LiveVoiceCoordinator,
         controller: ConversationPanelController,
@@ -1230,4 +1287,15 @@ private final class ConversationPanelTestPreferencesStore:
 
     func load() -> PetPreferences { preferences }
     func save(_ preferences: PetPreferences) { self.preferences = preferences }
+}
+
+@MainActor
+private final class ConversationPanelTestAccessibilityAnnouncer:
+    ConversationAccessibilityAnnouncing
+{
+    private(set) var messages: [String] = []
+
+    func announce(_ message: String) {
+        messages.append(message)
+    }
 }
