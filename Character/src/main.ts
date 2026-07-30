@@ -8,6 +8,7 @@ import {
 import { AssetRepository, createAssetLoader } from "./assetRepository";
 import {
   AVATARS,
+  isMotionCompatibleWithAvatar,
   MOTIONS,
   motionDefinition,
   type AvatarId,
@@ -107,7 +108,8 @@ function renderState(snapshot: ControllerSnapshot): void {
   avatarSelect.disabled = snapshot.avatar === null;
 
   for (const [id, button] of motionButtons) {
-    button.disabled = snapshot.avatar === null;
+    button.disabled = snapshot.avatar === null ||
+      !isMotionCompatibleWithAvatar(id, snapshot.avatar);
     button.setAttribute("aria-pressed", String(snapshot.motion === id));
   }
 

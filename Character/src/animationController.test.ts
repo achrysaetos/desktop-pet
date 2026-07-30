@@ -16,7 +16,12 @@ import {
   type OneShotLifecycle,
   type PlaybackAdapters,
 } from "./animationController";
-import { MOTIONS, type AvatarId, type MotionId } from "./catalog";
+import {
+  MOTIONS,
+  motionDefinitionsForAvatar,
+  type AvatarId,
+  type MotionId,
+} from "./catalog";
 
 function fakeVrm(name: string): VRM {
   const scene = new Group();
@@ -264,7 +269,7 @@ describe("AnimationController", () => {
 
     harness.controller.requestMotion("acknowledging", active);
     harness.controller.requestMotion("head_shake", replaced);
-    harness.controller.requestMotion("arms_dance", replacement);
+    harness.controller.requestMotion("female_dance_i", replacement);
 
     expect(replaced.cancelled).toHaveBeenCalledOnce();
     expect(replaced.started).not.toHaveBeenCalled();
@@ -284,7 +289,7 @@ describe("AnimationController", () => {
       started: vi.fn(),
       completed: vi.fn(),
       cancelled: vi.fn(() => {
-        thirdAccepted = harness.controller.requestMotion("arms_dance", third);
+        thirdAccepted = harness.controller.requestMotion("female_dance_i", third);
       }),
     };
     const incoming = lifecycleSpy();
@@ -408,7 +413,9 @@ describe("AnimationController", () => {
 
     expect(harness.assets.loadMotions).toHaveBeenCalledOnce();
     expect(harness.assets.loadAvatar).toHaveBeenCalledWith("female");
-    expect(harness.clips.size).toBe(MOTIONS.length);
+    expect(harness.clips.size).toBe(
+      motionDefinitionsForAvatar("female").length,
+    );
     expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
     expect(harness.committed).toEqual([harness.avatars.female]);
     expect(harness.controller.snapshot).toEqual({
@@ -429,6 +436,31 @@ describe("AnimationController", () => {
     expect(mixer?.existingAction(poseClip!)?.isRunning()).toBe(true);
   });
 
+  it("builds and accepts only dances compatible with the active avatar", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize("female");
+
+    const femaleClipIds = harness.createdClips
+      .filter(({ vrm }) => vrm === harness.avatars.female)
+      .map(({ id }) => id);
+    expect(femaleClipIds).toContain("female_dance_i");
+    expect(femaleClipIds).not.toContain("male_dance_i");
+
+    const rejectedMaleDance = lifecycleSpy();
+    expect(
+      harness.controller.requestMotion("male_dance_i", rejectedMaleDance),
+    ).toBe(false);
+    expect(rejectedMaleDance.started).not.toHaveBeenCalled();
+    expect(rejectedMaleDance.cancelled).not.toHaveBeenCalled();
+
+    await harness.controller.switchAvatar("male");
+    const maleClipIds = harness.createdClips
+      .filter(({ vrm }) => vrm === harness.avatars.male)
+      .map(({ id }) => id);
+    expect(maleClipIds).toContain("male_dance_i");
+    expect(maleClipIds).not.toContain("female_dance_i");
+  });
+
   it("rebuilds clips for an accepted avatar without reloading motions", async () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
@@ -439,9 +471,13 @@ describe("AnimationController", () => {
 
     expect(harness.assets.loadMotions).toHaveBeenCalledOnce();
     expect(harness.assets.loadAvatar).toHaveBeenNthCalledWith(2, "male");
-    expect(harness.createdClips).toHaveLength(MOTIONS.length * 2);
-    expect(harness.createdClips.slice(MOTIONS.length).map(({ vrm }) => vrm)).toEqual(
-      Array(MOTIONS.length).fill(harness.avatars.male),
+    const femaleMotionCount = motionDefinitionsForAvatar("female").length;
+    const maleMotionCount = motionDefinitionsForAvatar("male").length;
+    expect(harness.createdClips).toHaveLength(
+      femaleMotionCount + maleMotionCount,
+    );
+    expect(harness.createdClips.slice(femaleMotionCount).map(({ vrm }) => vrm)).toEqual(
+      Array(maleMotionCount).fill(harness.avatars.male),
     );
     expect(harness.disposed).toEqual([harness.avatars.female]);
     expect(harness.scene.children).toEqual([harness.avatars.male.scene]);
@@ -473,7 +509,9 @@ describe("AnimationController", () => {
     await expect(first).resolves.toBe("superseded");
 
     expect(harness.loadAvatar).toHaveBeenCalledTimes(2);
-    expect(harness.createdClips).toHaveLength(MOTIONS.length);
+    expect(harness.createdClips).toHaveLength(
+      motionDefinitionsForAvatar("female").length,
+    );
     expect(harness.disposed).toEqual([harness.avatars.male]);
     expect(harness.scene.children).toEqual([harness.avatars.female.scene]);
     expect(harness.controller.snapshot).toMatchObject({
@@ -572,23 +610,25 @@ describe("AnimationController", () => {
     const mixer = harness.mixers[0]!;
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
-    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
+    const femaleDance = mixer.existingAction(
+      harness.clips.get("female_dance_i")!,
+    )!;
     harness.controller.update(0.125);
 
-    expect(harness.controller.snapshot.motion).toBe("arms_dance");
+    expect(harness.controller.snapshot.motion).toBe("female_dance_i");
     expect(pose.isRunning()).toBe(true);
-    expect(arms_dance.isRunning()).toBe(true);
+    expect(femaleDance.isRunning()).toBe(true);
     expect(pose.getEffectiveWeight()).toBeCloseTo(0.5, 5);
-    expect(arms_dance.getEffectiveWeight()).toBeCloseTo(0.5, 5);
-    expect(arms_dance.clampWhenFinished).toBe(true);
+    expect(femaleDance.getEffectiveWeight()).toBeCloseTo(0.5, 5);
+    expect(femaleDance.clampWhenFinished).toBe(true);
     expect(harness.avatars.female.update).toHaveBeenCalledWith(0.125);
 
     harness.controller.update(0.125);
 
     expect(pose.isRunning()).toBe(false);
-    expect(arms_dance.isRunning()).toBe(true);
-    expect(arms_dance.getEffectiveWeight()).toBeCloseTo(1, 5);
+    expect(femaleDance.isRunning()).toBe(true);
+    expect(femaleDance.getEffectiveWeight()).toBeCloseTo(1, 5);
   });
 
   it("serializes rapid requests and keeps only the latest pending motion", async () => {
@@ -596,25 +636,27 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.125);
     harness.controller.requestMotion("standing_greeting", lifecycleSpy());
     harness.controller.requestMotion("quick_formal_bow", lifecycleSpy());
     harness.controller.update(0.125);
 
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
-    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+    const femaleDance = mixer.existingAction(
+      harness.clips.get("female_dance_i")!,
+    )!;
     const standingGreeting = mixer.existingAction(harness.clips.get("standing_greeting")!)!;
     const quickFormalBow = mixer.existingAction(harness.clips.get("quick_formal_bow")!)!;
     expect(harness.controller.snapshot.motion).toBe("quick_formal_bow");
     expect(pose.isRunning()).toBe(false);
-    expect(arms_dance.isRunning()).toBe(true);
+    expect(femaleDance.isRunning()).toBe(true);
     expect(standingGreeting.isRunning()).toBe(false);
     expect(quickFormalBow.isRunning()).toBe(true);
 
     harness.controller.update(0.25);
 
-    expect(arms_dance.isRunning()).toBe(false);
+    expect(femaleDance.isRunning()).toBe(false);
     expect(standingGreeting.isRunning()).toBe(false);
     expect(quickFormalBow.isRunning()).toBe(true);
   });
@@ -623,13 +665,16 @@ describe("AnimationController", () => {
     const harness = createHarness();
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.125);
     harness.controller.requestMotion("standing_greeting", lifecycleSpy());
 
-    expect(harness.transitionStarts).toEqual(["arms_dance"]);
+    expect(harness.transitionStarts).toEqual(["female_dance_i"]);
     harness.controller.update(0.125);
-    expect(harness.transitionStarts).toEqual(["arms_dance", "standing_greeting"]);
+    expect(harness.transitionStarts).toEqual([
+      "female_dance_i",
+      "standing_greeting",
+    ]);
   });
 
   it("coalesces a duplicate request for the active one-shot", async () => {
@@ -637,51 +682,58 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.25);
     harness.controller.update(1);
-    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
-    const timeBeforeDuplicate = arms_dance.time;
+    const femaleDance = mixer.existingAction(
+      harness.clips.get("female_dance_i")!,
+    )!;
+    const timeBeforeDuplicate = femaleDance.time;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
 
-    expect(arms_dance.time).toBe(timeBeforeDuplicate);
-    expect(harness.controller.snapshot.motion).toBe("arms_dance");
+    expect(femaleDance.time).toBe(timeBeforeDuplicate);
+    expect(harness.controller.snapshot.motion).toBe("female_dance_i");
   });
 
   it("returns a completed one-shot to the previous persistent motion", async () => {
     const harness = createHarness();
-    harness.durations.set("arms_dance", 0.5);
+    harness.durations.set("female_dance_i", 0.5);
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
     const pose = mixer.existingAction(harness.clips.get("standing_idle")!)!;
-    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+    const femaleDance = mixer.existingAction(
+      harness.clips.get("female_dance_i")!,
+    )!;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.25);
     harness.controller.update(0.3);
 
     expect(harness.controller.snapshot.motion).toBe("standing_idle");
-    expect(arms_dance.paused).toBe(true);
-    expect(arms_dance.isScheduled()).toBe(true);
+    expect(femaleDance.paused).toBe(true);
+    expect(femaleDance.isScheduled()).toBe(true);
     expect(pose.isRunning()).toBe(true);
 
     harness.controller.update(0.25);
 
-    expect(arms_dance.isRunning()).toBe(false);
+    expect(femaleDance.isRunning()).toBe(false);
     expect(pose.isRunning()).toBe(true);
   });
 
   it("notifies when a completed one-shot starts its return crossfade", async () => {
     const harness = createHarness();
-    harness.durations.set("arms_dance", 0.5);
+    harness.durations.set("female_dance_i", 0.5);
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.25);
     harness.controller.update(0.3);
 
-    expect(harness.transitionStarts).toEqual(["arms_dance", "standing_idle"]);
+    expect(harness.transitionStarts).toEqual([
+      "female_dance_i",
+      "standing_idle",
+    ]);
   });
 
   it("ignores a finished event from a superseded one-shot", async () => {
@@ -689,11 +741,13 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const mixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.25);
-    const arms_dance = mixer.existingAction(harness.clips.get("arms_dance")!)!;
+    const femaleDance = mixer.existingAction(
+      harness.clips.get("female_dance_i")!,
+    )!;
     harness.controller.requestMotion("standing_greeting", lifecycleSpy());
-    mixer.dispatchEvent({ type: "finished", action: arms_dance, direction: 1 });
+    mixer.dispatchEvent({ type: "finished", action: femaleDance, direction: 1 });
     harness.controller.update(0.25);
 
     expect(harness.controller.snapshot.motion).toBe("standing_greeting");
@@ -704,10 +758,10 @@ describe("AnimationController", () => {
     await harness.controller.initialize("female");
     const oldMixer = harness.mixers[0]!;
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.25);
     const oldGreeting = oldMixer.existingAction(
-      harness.clips.get("arms_dance")!,
+      harness.clips.get("female_dance_i")!,
     )!;
 
     await harness.controller.switchAvatar("male");
@@ -727,14 +781,14 @@ describe("AnimationController", () => {
 
   it("keeps a pending one-shot when the fading target is requested again", async () => {
     const harness = createHarness();
-    harness.durations.set("arms_dance", 0.5);
+    harness.durations.set("female_dance_i", 0.5);
     await harness.controller.initialize("female");
 
-    harness.controller.requestMotion("arms_dance", lifecycleSpy());
+    harness.controller.requestMotion("female_dance_i", lifecycleSpy());
     harness.controller.update(0.125);
     harness.controller.requestMotion("standing_greeting", lifecycleSpy());
     expect(
-      harness.controller.requestMotion("arms_dance", lifecycleSpy()),
+      harness.controller.requestMotion("female_dance_i", lifecycleSpy()),
     ).toBe(false);
     harness.controller.update(0.125);
     harness.controller.update(0.3);

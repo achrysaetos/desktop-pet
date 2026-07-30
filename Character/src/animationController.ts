@@ -11,9 +11,10 @@ import type { VRMAnimation } from "@pixiv/three-vrm-animation";
 import { LoopOnce, LoopRepeat } from "three";
 
 import {
-  MOTIONS,
   PERSISTENT_MOTION_ID,
+  isMotionCompatibleWithAvatar,
   motionDefinition,
+  motionDefinitionsForAvatar,
   type AvatarId,
   type MotionId,
   type PersistentMotionId,
@@ -213,6 +214,11 @@ export class AnimationController {
       return false;
     }
 
+    const avatar = this.state.avatar;
+    if (avatar === null || !isMotionCompatibleWithAvatar(id, avatar)) {
+      return false;
+    }
+
     const role = motionDefinition(id).role;
     if (
       (role === "persistent" && lifecycle !== undefined) ||
@@ -352,7 +358,7 @@ export class AnimationController {
         return "superseded";
       }
 
-      const replacement = this.buildBundle(vrm);
+      const replacement = this.buildBundle(vrm, id);
       vrm = null;
       try {
         this.options.preflightAvatar?.(replacement.vrm);
@@ -402,7 +408,7 @@ export class AnimationController {
     }
   }
 
-  private buildBundle(vrm: VRM): PlaybackBundle {
+  private buildBundle(vrm: VRM, avatar: AvatarId): PlaybackBundle {
     if (this.motions === null) {
       throw new Error("Cached motions are unavailable");
     }
@@ -413,7 +419,7 @@ export class AnimationController {
     const actions = new Map<MotionId, AnimationAction>();
 
     try {
-      for (const { id } of MOTIONS) {
+      for (const { id } of motionDefinitionsForAvatar(avatar)) {
         const animation = this.motions.get(id);
         if (animation === undefined) {
           throw new Error(`Missing cached motion: ${id}`);
