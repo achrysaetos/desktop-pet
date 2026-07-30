@@ -29,6 +29,10 @@ enum ConversationSurfaceSection: Hashable {
     case tail
 }
 
+private struct ConversationReplyTailID: Hashable {
+    let messageID: UUID
+}
+
 enum ConversationSurfaceLayout {
     static func tailDiameters(for side: CharacterConversationSide) -> [CGFloat] {
         switch side {
@@ -156,15 +160,22 @@ struct ConversationSurfaceView: View {
 
     private func thought(_ message: ConversationDisplayMessage) -> some View {
         HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-            ScrollView(.vertical, showsIndicators: false) {
-                replyText(message.text)
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: ConversationReplyHeightPreferenceKey.self,
-                                value: [message.id: proxy.size.height]
-                            )
-                        }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        replyText(message.text)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(
+                                        key: ConversationReplyHeightPreferenceKey.self,
+                                        value: [message.id: geometry.size.height]
+                                    )
+                                }
+                            }
+
+                        Color.clear
+                            .frame(height: 0)
+                            .id(ConversationReplyTailID(messageID: message.id))
                     }
                 }
                 .frame(
@@ -172,6 +183,13 @@ struct ConversationSurfaceView: View {
                     alignment: .top
                 )
                 .fixedSize(horizontal: false, vertical: true)
+                .onAppear {
+                    scrollReplyToEnd(proxy, messageID: message.id)
+                }
+                .onChange(of: message.text) { _, _ in
+                    scrollReplyToEnd(proxy, messageID: message.id)
+                }
+            }
         }
             .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -179,6 +197,20 @@ struct ConversationSurfaceView: View {
             .opacity(message.opacity)
             .accessibilityLabel("Desktop Pet says")
             .accessibilityValue(message.text)
+    }
+
+    private func scrollReplyToEnd(
+        _ proxy: ScrollViewProxy,
+        messageID: UUID
+    ) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(
+                ConversationReplyTailID(messageID: messageID),
+                anchor: .bottom
+            )
+        }
     }
 
     private func replyText(_ text: String) -> some View {

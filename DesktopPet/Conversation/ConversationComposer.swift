@@ -84,34 +84,13 @@ enum ConversationComposerFocusPolicy {
 }
 
 enum ConversationComposerHeight {
-    static func resolve(text: String, lineHeight: CGFloat) -> CGFloat {
-        CGFloat(min(hardLineCount(in: text), 4)) * lineHeight
-    }
+    static let maximumHeight: CGFloat = 105
 
-    private static func hardLineCount(in text: String) -> Int {
-        var count = 1
-        var previousWasCarriageReturn = false
-
-        for scalar in text.unicodeScalars {
-            switch scalar.value {
-            case 0x0A:
-                if !previousWasCarriageReturn {
-                    count += 1
-                }
-                previousWasCarriageReturn = false
-            case 0x0D, 0x85, 0x2028, 0x2029:
-                count += 1
-                previousWasCarriageReturn = scalar.value == 0x0D
-            default:
-                previousWasCarriageReturn = false
-            }
-
-            if count == 4 {
-                return count
-            }
-        }
-
-        return count
+    static func resolve(
+        contentHeight: CGFloat,
+        lineHeight: CGFloat
+    ) -> CGFloat {
+        min(max(contentHeight, lineHeight), maximumHeight)
     }
 }
 
@@ -201,6 +180,14 @@ struct ConversationComposerTextView: NSViewRepresentable {
             width: 0,
             height: CGFloat.greatestFiniteMagnitude
         )
+        textView.minSize = NSSize(
+            width: 0,
+            height: ConversationBubbleMetrics.appKitLineHeight
+        )
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.setAccessibilityLabel(accessibilityLabel)
@@ -219,7 +206,7 @@ struct ConversationComposerTextView: NSViewRepresentable {
         if textView.string != text {
             textView.string = text
         }
-        context.coordinator.updateHeight(for: textView)
+        context.coordinator.updateLayout(for: textView, in: scrollView)
 
         let handledFocusRequest = context.coordinator.focusRequest
         context.coordinator.focusRequest = focusRequest
@@ -242,30 +229,85 @@ struct ConversationComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ConversationComposerTextView
         var focusRequest = -1
+        private var pendingHeight: CGFloat?
+        private var isHeightPublicationScheduled = false
 
         init(parent: ConversationComposerTextView) {
             self.parent = parent
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
-            updateHeight(for: textView)
+            guard
+                let textView = notification.object as? NSTextView,
+                let scrollView = textView.enclosingScrollView
+            else { return }
+            updateLayout(for: textView, in: scrollView)
             guard parent.isEditable else { return }
             if parent.text != textView.string {
                 parent.text = textView.string
             }
         }
 
-        func updateHeight(for textView: NSTextView) {
-            guard let layoutManager = textView.layoutManager else { return }
-            let font = textView.font ?? ConversationBubbleMetrics.appKitFont
-            let lineHeight = layoutManager.defaultLineHeight(for: font)
+        func updateLayout(
+            for textView: NSTextView,
+            in scrollView: NSScrollView
+        ) {
+            guard
+                let layoutManager = textView.layoutManager,
+                let textContainer = textView.textContainer
+            else { return }
+
+            let lineHeight = layoutManager.defaultLineHeight(
+                for: textView.font ?? ConversationBubbleMetrics.appKitFont
+            )
+            let viewportWidth = scrollView.contentSize.width
+            guard viewportWidth > 0 else {
+                publishHeight(lineHeight)
+                return
+            }
+
+            textContainer.containerSize = NSSize(
+                width: viewportWidth,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            layoutManager.ensureLayout(for: textContainer)
+            let contentHeight = layoutManager.usedRect(for: textContainer).height
             let resolved = ConversationComposerHeight.resolve(
-                text: textView.string,
+                contentHeight: contentHeight,
                 lineHeight: lineHeight
             )
-            if abs(parent.height - resolved) > 0.5 {
-                parent.height = resolved
+            textView.setFrameSize(
+                NSSize(
+                    width: viewportWidth,
+                    height: max(contentHeight, resolved)
+                )
+            )
+            publishHeight(resolved)
+            textView.scrollRangeToVisible(
+                NSRange(location: textView.string.utf16.count, length: 0)
+            )
+        }
+
+        private func publishHeight(_ height: CGFloat) {
+            if
+                !isHeightPublicationScheduled,
+                abs(parent.height - height) <= 0.5
+            {
+                return
+            }
+
+            pendingHeight = height
+            guard !isHeightPublicationScheduled else { return }
+            isHeightPublicationScheduled = true
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isHeightPublicationScheduled = false
+                guard let height = self.pendingHeight else { return }
+                self.pendingHeight = nil
+                if abs(self.parent.height - height) > 0.5 {
+                    self.parent.height = height
+                }
             }
         }
     }

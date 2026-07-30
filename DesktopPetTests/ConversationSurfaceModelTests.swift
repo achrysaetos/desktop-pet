@@ -307,6 +307,140 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
     }
 
+    func testStreamedTextReplyAlwaysReturnsToDocumentEndWithoutIndicators() throws {
+        let model = ConversationSurfaceModel()
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 1
+            ),
+            responseText: {
+                String(repeating: "Initial streamed line.\n", count: 80)
+            }
+        )
+        let session = PetSession(
+            serviceFactory: { fatalError("The surface test does not connect.") },
+            preferencesStore: ConversationSurfaceTestPreferencesStore()
+        )
+        let hostingView = NSHostingView(
+            rootView: ConversationSurfaceView(
+                session: session,
+                liveVoice: session.liveVoice,
+                model: model,
+                panelState: ConversationPanelViewState(),
+                onSubmit: { _ in },
+                onStop: {},
+                onCollapse: {},
+                onContentSizeChange: {},
+                onScrollableContentChange: { _ in }
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 180)
+        let window = NSWindow(
+            contentRect: hostingView.frame,
+            styleMask: [],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hostingView
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        settleReplyLayout(hostingView)
+
+        let scrollView = try XCTUnwrap(
+            firstDescendant(of: NSScrollView.self, in: hostingView)
+        )
+        scrollToTop(scrollView)
+        XCTAssertFalse(replyIsAtDocumentEnd(scrollView))
+
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 2
+            ),
+            responseText: {
+                String(repeating: "Updated streamed line.\n", count: 120)
+            }
+        )
+        settleReplyLayout(hostingView)
+
+        XCTAssertTrue(replyIsAtDocumentEnd(scrollView))
+        XCTAssertFalse(scrollView.hasVerticalScroller)
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
+    }
+
+    func testStreamedVoiceReplyUsesTheSameDocumentEndFollowing() throws {
+        let model = ConversationSurfaceModel()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: String(repeating: "Initial voice line.\n", count: 80),
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                )
+            )
+        )
+        let session = PetSession(
+            serviceFactory: { fatalError("The surface test does not connect.") },
+            preferencesStore: ConversationSurfaceTestPreferencesStore()
+        )
+        let hostingView = NSHostingView(
+            rootView: ConversationSurfaceView(
+                session: session,
+                liveVoice: session.liveVoice,
+                model: model,
+                panelState: ConversationPanelViewState(),
+                onSubmit: { _ in },
+                onStop: {},
+                onCollapse: {},
+                onContentSizeChange: {},
+                onScrollableContentChange: { _ in }
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 300, height: 180)
+        let window = NSWindow(
+            contentRect: hostingView.frame,
+            styleMask: [],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hostingView
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        settleReplyLayout(hostingView)
+
+        let scrollView = try XCTUnwrap(
+            firstDescendant(of: NSScrollView.self, in: hostingView)
+        )
+        scrollToTop(scrollView)
+        XCTAssertFalse(replyIsAtDocumentEnd(scrollView))
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: String(repeating: "Updated voice line.\n", count: 120),
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 2
+                )
+            )
+        )
+        settleReplyLayout(hostingView)
+
+        XCTAssertTrue(replyIsAtDocumentEnd(scrollView))
+        XCTAssertFalse(scrollView.hasVerticalScroller)
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
+    }
+
     func testShortReplyRetainsIntrinsicHeightWithoutIndicator() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_600)
@@ -988,6 +1122,26 @@ private func firstDescendant<View: NSView>(of type: View.Type, in root: NSView) 
         if let match = firstDescendant(of: type, in: subview) { return match }
     }
     return nil
+}
+
+@MainActor
+private func scrollToTop(_ scrollView: NSScrollView) {
+    scrollView.contentView.scroll(to: .zero)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+}
+
+@MainActor
+private func replyIsAtDocumentEnd(_ scrollView: NSScrollView) -> Bool {
+    guard let documentView = scrollView.documentView else { return false }
+    return scrollView.contentView.documentVisibleRect.maxY
+        >= documentView.bounds.maxY - 1
+}
+
+@MainActor
+private func settleReplyLayout(_ hostingView: NSHostingView<ConversationSurfaceView>) {
+    hostingView.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    hostingView.layoutSubtreeIfNeeded()
 }
 
 @MainActor
