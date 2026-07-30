@@ -32,6 +32,7 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var state: ConversationSurfaceState = .hidden
     @Published private(set) var messages: [ConversationDisplayMessage] = []
     @Published private(set) var liveStatus: ConversationDisplayMessage?
+    @Published private(set) var currentResponseMessageID: UUID?
     @Published private(set) var isStopEnabled = false
     @Published private(set) var voiceComposer:
         ConversationVoiceComposerPresentation = .text(failureHint: nil)
@@ -41,7 +42,13 @@ final class ConversationSurfaceModel: ObservableObject {
         guard voiceComposer.isVoiceActive, transcript.isEmpty else {
             return transcript
         }
+        guard currentResponseMessageID == nil else { return "" }
         return liveStatus?.text ?? ""
+    }
+
+    var waitingStatusText: String {
+        guard currentResponseMessageID == nil else { return "" }
+        return liveStatus?.text ?? "Thinking…"
     }
 
     var displayedLiveStatus: ConversationDisplayMessage? {
@@ -57,6 +64,12 @@ final class ConversationSurfaceModel: ObservableObject {
     ) -> Bool {
         surfaceState == .composing
             || (voiceComposer.isVoiceActive && surfaceState != .hidden)
+    }
+
+    func showsStopControl(for message: ConversationDisplayMessage) -> Bool {
+        state == .waiting
+            && !voiceComposer.isVoiceActive
+            && currentResponseMessageID == message.id
     }
 
     var hasBubbleContent: Bool {
@@ -90,7 +103,8 @@ final class ConversationSurfaceModel: ObservableObject {
 
     func consume(
         _ presentation: PetPresentationState,
-        responseText: () -> String
+        responseText: () -> String,
+        activityText: () -> String = { "" }
     ) {
         guard !isDisposed else { return }
         if taskID != presentation.taskID {
@@ -104,6 +118,7 @@ final class ConversationSurfaceModel: ObservableObject {
         projection.consume(
             presentation,
             responseText: responseText,
+            activityText: activityText,
             now: scheduler.now
         )
         refresh()
@@ -187,6 +202,7 @@ final class ConversationSurfaceModel: ObservableObject {
         taskID = nil
         messages = []
         liveStatus = nil
+        currentResponseMessageID = nil
         resetStopState()
         state = .hidden
     }
@@ -194,6 +210,7 @@ final class ConversationSurfaceModel: ObservableObject {
     private func refresh() {
         messages = projection.visibleMessages(at: scheduler.now)
         liveStatus = projection.liveStatus
+        currentResponseMessageID = projection.currentResponseMessageID
 
         if state != .composing, state != .waiting {
             state = hasVisibleContent ? .passive : .hidden

@@ -33,6 +33,38 @@ final class ConversationVoiceProjectionTests: XCTestCase {
         }
     }
 
+    func testFinalUserCaptionReleasesComposerAfterInterimRevision() {
+        var projection = ConversationVoiceProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 60_100)
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .listening(muted: false),
+                    user: caption(.user, "Find the", revision: 1)
+                ),
+                now: start
+            )
+        )
+        XCTAssertEqual(projection.composer, .voice(text: "Find the"))
+
+        XCTAssertNil(
+            projection.consume(
+                presentation(
+                    .listening(muted: false),
+                    user: caption(
+                        .user,
+                        "Find the regression",
+                        isFinal: true,
+                        revision: 2
+                    )
+                ),
+                now: start.addingTimeInterval(1)
+            )
+        )
+        XCTAssertEqual(projection.composer, .voice(text: ""))
+    }
+
     func testProjectsAlternatingVoiceTurnsIntoComposerAndStableReplyUpdates() throws {
         var projection = ConversationVoiceProjection()
         let start = Date(timeIntervalSinceReferenceDate: 10_000)
@@ -193,7 +225,6 @@ final class ConversationVoiceProjectionTests: XCTestCase {
                     user: caption(
                         .user,
                         "Old private utterance",
-                        isFinal: true,
                         revision: 1
                     )
                 ),

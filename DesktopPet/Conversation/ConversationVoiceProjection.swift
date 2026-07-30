@@ -63,7 +63,7 @@ struct ConversationVoiceProjection {
 
         if userChanged, let caption = presentation.userCaption {
             activeRole = .user
-            composer = .voice(text: caption.text)
+            composer = .voice(text: caption.isFinal ? "" : caption.text)
         }
 
         if assistantChanged, let caption = presentation.assistantCaption {

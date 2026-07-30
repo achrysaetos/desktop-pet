@@ -145,7 +145,10 @@ struct ConversationSurfaceView: View {
         case .interaction:
             if model.showsComposerInteraction {
                 composer
-            } else if model.state == .waiting {
+            } else if
+                model.state == .waiting,
+                !model.waitingStatusText.isEmpty
+            {
                 waiting
             }
 
@@ -172,6 +175,10 @@ struct ConversationSurfaceView: View {
                     alignment: .top
                 )
                 .fixedSize(horizontal: false, vertical: true)
+
+            if model.showsStopControl(for: message) {
+                stopButton
+            }
         }
             .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)
@@ -316,28 +323,32 @@ struct ConversationSurfaceView: View {
 
     private var waiting: some View {
         HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-            Text("Thinking…")
+            Text(verbatim: model.waitingStatusText)
                 .font(ConversationBubbleMetrics.swiftUIFont)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button(action: onStop) {
-                Image(systemName: "stop.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(
-                        width: ConversationBubbleMetrics.iconSize,
-                        height: ConversationBubbleMetrics.iconSize
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.isStopEnabled)
-            .accessibilityLabel("Stop current turn")
+            stopButton
         }
             .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
             .padding(.vertical, ConversationBubbleMetrics.verticalInset)
             .conversationBubble()
             .accessibilityElement(children: .contain)
+    }
+
+    private var stopButton: some View {
+        Button(action: onStop) {
+            Image(systemName: "stop.circle.fill")
+                .resizable()
+                .scaledToFit()
+                .frame(
+                    width: ConversationBubbleMetrics.iconSize,
+                    height: ConversationBubbleMetrics.iconSize
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.isStopEnabled)
+        .accessibilityLabel("Stop current turn")
     }
 
     private var composerAvailability: ConversationComposerAvailability {

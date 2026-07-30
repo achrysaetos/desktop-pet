@@ -2,6 +2,44 @@ import XCTest
 @testable import DesktopPet
 
 final class CodexEventMapperTests: XCTestCase {
+    func testMapsReasoningSummaryDelta() throws {
+        XCTAssertEqual(
+            try CodexEventMapper.map(
+                method: "item/reasoning/summaryTextDelta",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
+                    "itemId": .string("reasoning-1"),
+                    "summaryIndex": .number(0),
+                    "delta": .string("Checking the event flow"),
+                ])
+            ),
+            .event(.reasoningSummaryDelta(
+                threadId: "thread-1",
+                turnId: "turn-1",
+                itemId: "reasoning-1",
+                delta: "Checking the event flow"
+            ))
+        )
+    }
+
+    func testRawReasoningTextDeltaWithSensitivePayloadIsIgnored() throws {
+        XCTAssertEqual(
+            try CodexEventMapper.map(
+                method: "item/reasoning/textDelta",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
+                    "itemId": .string("reasoning-1"),
+                    "delta": .string(
+                        "SENSITIVE_REASONING_SENTINEL_DO_NOT_SURFACE"
+                    ),
+                ])
+            ),
+            .ignored
+        )
+    }
+
     func testMapsAgentDeltaAndTurnStart() throws {
         XCTAssertEqual(
             try CodexEventMapper.map(
@@ -184,6 +222,15 @@ final class CodexEventMapperTests: XCTestCase {
         let malformed: [(String, JSONValue)] = [
             ("turn/started", .object(["turn": .object(["id": .string("turn")])])),
             ("item/agentMessage/delta", .object(["delta": .string("text")])),
+            (
+                "item/reasoning/summaryTextDelta",
+                .object([
+                    "threadId": .string("thread"),
+                    "turnId": .string("turn"),
+                    "itemId": .string("reasoning"),
+                    "summaryIndex": .number(0),
+                ])
+            ),
             ("item/started", .object(["item": .object(["id": .string("item")])])),
             ("item/completed", .object(["item": .object(["id": .string("item")])])),
             (

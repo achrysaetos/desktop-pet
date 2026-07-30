@@ -152,6 +152,7 @@ enum CodexEvent: Equatable, Sendable {
     case threadReady(ThreadInfo)
     case turnStarted(threadId: String, turnId: String)
     case agentDelta(threadId: String, turnId: String, itemId: String, delta: String)
+    case reasoningSummaryDelta(threadId: String, turnId: String, itemId: String, delta: String)
     case itemStarted(threadId: String, turnId: String, item: JSONValue)
     case itemCompleted(threadId: String, turnId: String, item: JSONValue)
     case turnCompleted(
@@ -208,6 +209,23 @@ enum CodexEventMapper {
                 throw invalid(method, "delta must be a string")
             }
             return .event(.agentDelta(
+                threadId: threadID,
+                turnId: turnID,
+                itemId: itemID,
+                delta: delta
+            ))
+
+        case "item/reasoning/summaryTextDelta":
+            let threadID = try requireString("threadId", in: params, method: method)
+            let turnID = try requireString("turnId", in: params, method: method)
+            let itemID = try requireString("itemId", in: params, method: method)
+            guard params["summaryIndex"]?.int64Value != nil else {
+                throw invalid(method, "summaryIndex must be an exact 64-bit integer")
+            }
+            guard let delta = params["delta"]?.stringValue else {
+                throw invalid(method, "delta must be a string")
+            }
+            return .event(.reasoningSummaryDelta(
                 threadId: threadID,
                 turnId: turnID,
                 itemId: itemID,

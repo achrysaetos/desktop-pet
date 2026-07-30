@@ -210,6 +210,305 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.isStopEnabled)
     }
 
+    func testWaitingAndVoiceUseTheSameDescriptiveActivity() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Searching codebase…" }
+        )
+
+        XCTAssertEqual(model.waitingStatusText, "Searching codebase…")
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.voiceComposerDisplayText, "Searching codebase…")
+        XCTAssertNil(model.displayedLiveStatus)
+    }
+
+    func testVoiceTranscriptStillPrecedesDescriptiveActivity() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Recognized speech",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Using tool…" }
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "Recognized speech")
+    }
+
+    func testFinalVoiceCaptionYieldsComposerToDescriptiveActivity() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Find the",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.voiceComposerDisplayText, "Find the")
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Find the regression",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 2
+                ),
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "voice-turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Searching codebase…" }
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "Searching codebase…")
+        XCTAssertNil(model.displayedLiveStatus)
+        XCTAssertEqual(
+            model.voiceComposerAccessibilityLabel,
+            "Desktop Pet task status"
+        )
+    }
+
+    func testWaitingTextResponseReplacesActivityAndRetainsStopControl() throws {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+        model.setStopAvailable(true)
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 1,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "Streamed response." },
+            activityText: { "Editing file…" }
+        )
+
+        let response = try XCTUnwrap(model.messages.first)
+        XCTAssertEqual(model.messages.map(\.text), ["Streamed response."])
+        XCTAssertNil(model.liveStatus)
+        XCTAssertEqual(model.waitingStatusText, "")
+        XCTAssertEqual(model.currentResponseMessageID, response.id)
+        XCTAssertTrue(model.isStopEnabled)
+        XCTAssertTrue(model.showsStopControl(for: response))
+    }
+
+    func testAssistantVoiceResponseReplacesActivityUntilUserTranscriptArrives() throws {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Searching codebase…" }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: "Voice response.",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                )
+            )
+        )
+
+        let response = try XCTUnwrap(model.messages.first)
+        XCTAssertEqual(model.currentResponseMessageID, response.id)
+        XCTAssertEqual(model.voiceComposerDisplayText, "")
+        XCTAssertNil(model.liveStatus)
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Follow-up question",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "Follow-up question")
+    }
+
+    func testRetainedOldResponseDoesNotSuppressNewWaitingTurnActivity() throws {
+        let model = ConversationSurfaceModel()
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "first-turn",
+                responseRevision: 1
+            ),
+            responseText: { "Retained response." }
+        )
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 1,
+                turnStatus: .completed
+            ),
+            responseText: { "" }
+        )
+
+        model.activate()
+        model.beginWaiting()
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "second-turn",
+                responseRevision: 2,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Reading next file…" }
+        )
+
+        let retained = try XCTUnwrap(model.messages.first)
+        XCTAssertEqual(retained.text, "Retained response.")
+        XCTAssertNil(model.currentResponseMessageID)
+        XCTAssertEqual(model.waitingStatusText, "Reading next file…")
+        XCTAssertFalse(model.showsStopControl(for: retained))
+    }
+
+    func testUnchangedTerminalRetiresVoiceResponseBeforeNextWaitingActivity() throws {
+        let model = ConversationSurfaceModel()
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: "Retained voice response.",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 1
+                )
+            )
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .idle,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        let retained = try XCTUnwrap(model.messages.first)
+        XCTAssertEqual(model.currentResponseMessageID, retained.id)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0,
+                turnStatus: .completed
+            ),
+            responseText: {
+                XCTFail("An unchanged terminal revision must not reread response text.")
+                return ""
+            }
+        )
+        XCTAssertNil(model.currentResponseMessageID)
+        XCTAssertEqual(model.messages.first?.id, retained.id)
+
+        model.activate()
+        model.beginWaiting()
+        model.setStopAvailable(true)
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "next-turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: {
+                XCTFail("An unchanged waiting revision must not reread response text.")
+                return ""
+            },
+            activityText: { "Reading next file…" }
+        )
+
+        XCTAssertEqual(model.messages.first?.id, retained.id)
+        XCTAssertEqual(model.waitingStatusText, "Reading next file…")
+        XCTAssertFalse(model.showsStopControl(for: retained))
+    }
+
     func testStatusRetainsLatestReplyUntilNewResponseContentReplacesIt() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_000)
@@ -444,7 +743,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
                 userCaption: LiveVoiceCaption(
                     role: .user,
                     text: "Question",
-                    isFinal: true,
+                    isFinal: false,
                     wasTruncated: false,
                     revision: 1
                 ),
@@ -726,7 +1025,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
         XCTAssertEqual(
             model.voiceComposer,
-            .voice(text: "Old private utterance")
+            .voice(text: "")
         )
 
         model.consumeVoice(
@@ -958,6 +1257,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
         health: PetPresentationHealth,
         turnID: String?,
         responseRevision: UInt64,
+        activityRevision: UInt64 = 0,
+        activeToolCount: Int = 0,
         turnStatus: PetPresentationTurnStatus? = nil
     ) -> PetPresentationState {
         PetPresentationState(
@@ -967,7 +1268,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
             responseRevision: responseRevision,
-            activeToolCount: 0,
+            activityRevision: activityRevision,
+            activeToolCount: activeToolCount,
             pendingAttentionRequests: []
         )
     }
