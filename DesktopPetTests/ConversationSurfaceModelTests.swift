@@ -967,6 +967,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
             responseRevision: responseRevision,
+            activityRevision: 0,
             activeToolCount: 0,
             pendingAttentionRequests: []
         )

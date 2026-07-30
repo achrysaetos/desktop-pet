@@ -487,6 +487,7 @@ final class ConversationProjectionTests: XCTestCase {
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
             responseRevision: revision,
+            activityRevision: 0,
             activeToolCount: 0,
             pendingAttentionRequests: []
         )

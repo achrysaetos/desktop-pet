@@ -409,6 +409,7 @@ final class CharacterStateAdapterTests: XCTestCase {
             petOwnsTurn: petOwnsTurn,
             turnStatus: turnStatus,
             responseRevision: responseRevision,
+            activityRevision: 0,
             activeToolCount: activeToolCount,
             pendingAttentionRequests: requests
         )
