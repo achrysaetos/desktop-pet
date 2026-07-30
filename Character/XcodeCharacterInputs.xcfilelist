@@ -33,4 +33,11 @@ $(SRCROOT)/Character/public/motions-v2/Reacting.vrma
 $(SRCROOT)/Character/public/motions-v2/Pouting.vrma
 $(SRCROOT)/Character/public/motions-v2/Fist Pump.vrma
 $(SRCROOT)/Character/public/motions-v2/Clapping.vrma
+$(SRCROOT)/Character/public/dances/female-i.vrma
+$(SRCROOT)/Character/public/dances/female-ii.vrma
+$(SRCROOT)/Character/public/dances/female-iii.vrma
+$(SRCROOT)/Character/public/dances/female-iv.vrma
+$(SRCROOT)/Character/public/dances/female-v.vrma
+$(SRCROOT)/Character/public/dances/male-i.vrma
+$(SRCROOT)/Character/public/dances/male-ii.vrma
 $(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma

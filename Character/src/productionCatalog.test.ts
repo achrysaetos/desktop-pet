@@ -12,7 +12,7 @@ import {
 describe("production character catalog", () => {
   it("declares the accepted production catalog and quarantines rejected motions", () => {
     expect(AVATARS.map(({ id }) => id)).toEqual(["female", "male"]);
-    expect(MOTIONS).toHaveLength(28);
+    expect(MOTIONS).toHaveLength(35);
     expect(MOTIONS[0]).toEqual({
       id: "standing_idle",
       label: "Standard Idle",
@@ -27,7 +27,7 @@ describe("production character catalog", () => {
       "idle_transition",
     ]);
     expect(PERSISTENT_MOTION_ID).toBe("standing_idle");
-    expect(ONE_SHOT_MOTION_IDS).toHaveLength(27);
+    expect(ONE_SHOT_MOTION_IDS).toHaveLength(34);
   });
 
   it("uses standing idle for all supported persistent requests", () => {

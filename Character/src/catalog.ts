@@ -8,7 +8,9 @@ export const AVATARS = GENERATED_AVATARS;
 export const MOTIONS = GENERATED_MOTIONS;
 export const QUARANTINED_MOTIONS = GENERATED_QUARANTINED_MOTIONS;
 export type AvatarId = (typeof AVATARS)[number]["id"];
-type MotionDefinition = (typeof MOTIONS)[number];
+export type MotionDefinition = (typeof MOTIONS)[number];
+export type DanceMotionDefinition =
+  Extract<MotionDefinition, { kind: "dance" }>;
 export type MotionId = MotionDefinition["id"];
 export type PersistentMotionId = Extract<MotionDefinition, { role: "persistent" }>["id"];
 export type OneShotMotionId = Extract<MotionDefinition, { role: "oneShot" }>["id"];
@@ -38,6 +40,32 @@ export function motionDefinition(id: MotionId): MotionDefinition {
   }
 
   return definition;
+}
+
+export function isMotionCompatibleWithAvatar(
+  id: MotionId,
+  avatar: AvatarId,
+): boolean {
+  const definition = motionDefinition(id);
+  return !("avatars" in definition) ||
+    definition.avatars.some((candidate) => candidate === avatar);
+}
+
+export function motionDefinitionsForAvatar(
+  avatar: AvatarId,
+): readonly MotionDefinition[] {
+  return MOTIONS.filter(({ id }) => isMotionCompatibleWithAvatar(id, avatar));
+}
+
+export function danceMotionsForAvatar(
+  avatar: AvatarId,
+): readonly DanceMotionDefinition[] {
+  return MOTIONS.filter(
+    (motion): motion is DanceMotionDefinition =>
+      "kind" in motion &&
+      motion.kind === "dance" &&
+      motion.avatars.some((candidate) => candidate === avatar),
+  );
 }
 
 export function persistentMotionFor(

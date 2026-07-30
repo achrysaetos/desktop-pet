@@ -36,6 +36,7 @@ describe("Xcode character resource staging", () => {
     const entries = await listEntries(fixture.destination);
     expect(entries).toEqual([
       "assets/",
+      "dances/",
       "models/",
       "motions-v2/",
       "motions/",
