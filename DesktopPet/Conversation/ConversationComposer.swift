@@ -229,6 +229,8 @@ struct ConversationComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ConversationComposerTextView
         var focusRequest = -1
+        private var pendingHeight: CGFloat?
+        private var isHeightPublicationScheduled = false
 
         init(parent: ConversationComposerTextView) {
             self.parent = parent
@@ -260,9 +262,7 @@ struct ConversationComposerTextView: NSViewRepresentable {
             )
             let viewportWidth = scrollView.contentSize.width
             guard viewportWidth > 0 else {
-                if abs(parent.height - lineHeight) > 0.5 {
-                    parent.height = lineHeight
-                }
+                publishHeight(lineHeight)
                 return
             }
 
@@ -282,12 +282,33 @@ struct ConversationComposerTextView: NSViewRepresentable {
                     height: max(contentHeight, resolved)
                 )
             )
-            if abs(parent.height - resolved) > 0.5 {
-                parent.height = resolved
-            }
+            publishHeight(resolved)
             textView.scrollRangeToVisible(
                 NSRange(location: textView.string.utf16.count, length: 0)
             )
+        }
+
+        private func publishHeight(_ height: CGFloat) {
+            if
+                !isHeightPublicationScheduled,
+                abs(parent.height - height) <= 0.5
+            {
+                return
+            }
+
+            pendingHeight = height
+            guard !isHeightPublicationScheduled else { return }
+            isHeightPublicationScheduled = true
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isHeightPublicationScheduled = false
+                guard let height = self.pendingHeight else { return }
+                self.pendingHeight = nil
+                if abs(self.parent.height - height) > 0.5 {
+                    self.parent.height = height
+                }
+            }
         }
     }
 }

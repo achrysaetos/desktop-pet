@@ -336,4 +336,43 @@ extension ConversationComposerTests {
         XCTAssertFalse(scrollView.hasVerticalScroller)
         XCTAssertFalse(scrollView.hasHorizontalScroller)
     }
+
+    @MainActor
+    func testRapidProgrammaticVoiceUpdatesPublishTheLatestHeight() throws {
+        let probe = ConversationComposerProbe(text: "Short transcript")
+        let host = NSHostingView(
+            rootView: ConversationComposerProbeView(
+                probe: probe,
+                isEditable: false
+            )
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 105)
+        layoutComposer(host)
+
+        let longTranscript = String(
+            repeating: "recognized voice transcript ",
+            count: 80
+        )
+        probe.text = longTranscript
+        host.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(
+            firstDescendant(of: NSTextView.self, in: host)
+        )
+        XCTAssertEqual(textView.string, longTranscript)
+        XCTAssertEqual(
+            probe.height,
+            ConversationBubbleMetrics.appKitLineHeight,
+            accuracy: 0.5
+        )
+
+        probe.text = "Latest transcript"
+        host.layoutSubtreeIfNeeded()
+        layoutComposer(host)
+
+        XCTAssertEqual(
+            probe.height,
+            ConversationBubbleMetrics.appKitLineHeight,
+            accuracy: 0.5
+        )
+    }
 }
