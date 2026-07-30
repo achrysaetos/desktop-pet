@@ -72,10 +72,21 @@ enum ConversationPanelActivationPolicy {
     }
 }
 
+enum ConversationPanelFocusLossPolicy {
+    static func shouldCollapse(
+        surfaceState: ConversationSurfaceState,
+        voiceBlocksTyping: Bool
+    ) -> Bool {
+        surfaceState == .composing && !voiceBlocksTyping
+    }
+}
+
 struct ConversationPanelSurfaceSnapshot: Equatable {
     let state: ConversationSurfaceState
     let isStopEnabled: Bool
     let latestReplyIsDismissing: Bool
+    let showsComposerInteraction: Bool
+    let hasBubbleContent: Bool
 }
 
 @MainActor
@@ -89,8 +100,6 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private let panelState = ConversationPanelViewState()
     private var accessibilityAnnouncementTracker =
         ConversationAccessibilityAnnouncementTracker()
-    private var liveVoiceCaptionAnnouncementTracker =
-        LiveVoiceCaptionAnnouncementTracker()
 
     private var panel: ConversationPanel!
     private var hostingController: NSHostingController<ConversationSurfaceView>!
@@ -119,10 +128,17 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         super.init()
 
         configurePanel()
+        model.consume(
+            session.presentationState,
+            responseText: { [weak session] in
+                session?.responseText ?? ""
+            },
+            activityText: { [weak session] in
+                session?.activityText ?? ""
+            }
+        )
+        model.consumeVoice(session.liveVoice.presentation)
         observeState()
-        model.consume(session.presentationState, responseText: { [weak session] in
-            session?.responseText ?? ""
-        })
         updatePanelPresentation()
     }
 
@@ -130,7 +146,9 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         ConversationPanelSurfaceSnapshot(
             state: model.state,
             isStopEnabled: model.isStopEnabled,
-            latestReplyIsDismissing: model.messages.last?.dismissedAt != nil
+            latestReplyIsDismissing: model.messages.last?.dismissedAt != nil,
+            showsComposerInteraction: model.showsComposerInteraction,
+            hasBubbleContent: model.hasBubbleContent
         )
     }
 
@@ -187,7 +205,10 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private func collapseFromFocusLoss() {
         guard
             !disposed,
-            model.state == .composing || model.state == .waiting
+            ConversationPanelFocusLossPolicy.shouldCollapse(
+                surfaceState: model.state,
+                voiceBlocksTyping: session.liveVoice.presentation.blocksTyping
+            )
         else { return }
         collapseSurface(resignKey: false)
         guard !session.keepsLatestReplyVisible else { return }
@@ -273,9 +294,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
                 guard presentation.taskID == self.observedTaskID else { return }
-                self.model.consume(presentation, responseText: { [weak self] in
-                    self?.session.responseText ?? ""
-                })
+                self.model.consume(
+                    presentation,
+                    responseText: { [weak self] in
+                        self?.session.responseText ?? ""
+                    },
+                    activityText: { [weak self] in
+                        self?.session.activityText ?? ""
+                    }
+                )
             }
             .store(in: &cancellables)
 
@@ -284,9 +311,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 guard let self, !self.disposed else { return }
                 guard presentation.taskID != self.observedTaskID else { return }
                 self.observedTaskID = presentation.taskID
-                self.model.consume(presentation, responseText: { [weak session] in
-                    session?.responseText ?? ""
-                })
+                self.model.consume(
+                    presentation,
+                    responseText: { [weak session] in
+                        session?.responseText ?? ""
+                    },
+                    activityText: { [weak session] in
+                        session?.activityText ?? ""
+                    }
+                )
             }
             .store(in: &cancellables)
 
@@ -315,14 +348,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
         model.$state
             .combineLatest(model.$messages)
-            .sink { [weak self] _, messages in
+            .sink { [weak self] state, messages in
                 guard let self, !self.disposed else { return }
                 for message in self.accessibilityAnnouncementTracker
                     .newAnnouncements(in: messages)
                 {
                     self.accessibilityAnnouncer.announce(message)
                 }
-                self.updatePanelPresentation()
+                self.updatePanelPresentation(for: state)
             }
             .store(in: &cancellables)
 
@@ -343,11 +376,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         session.liveVoice.$presentation
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
-                for caption in self.liveVoiceCaptionAnnouncementTracker
-                    .newAnnouncements(in: presentation)
-                {
-                    self.accessibilityAnnouncer.announceVoice(caption)
-                }
+                self.model.consumeVoice(presentation)
                 self.updatePanelPresentation()
                 self.refitAndPosition()
             }
@@ -572,8 +601,14 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func updatePanelPresentation() {
+        updatePanelPresentation(for: model.state)
+    }
+
+    private func updatePanelPresentation(
+        for state: ConversationSurfaceState
+    ) {
         guard !disposed, panel != nil else { return }
-        switch model.state {
+        switch state {
         case .hidden:
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
@@ -583,7 +618,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             composerFocusTaskID = nil
             panelState.canFocusComposer = false
             refitAndPosition()
-            updatePassiveMouseEventHandling()
+            updatePassiveMouseEventHandling(for: state)
             panel.orderFrontRegardless()
         case .composing:
             panel.ignoresMouseEvents = false
@@ -602,8 +637,13 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         }
     }
 
-    private func updatePassiveMouseEventHandling() {
-        panel.ignoresMouseEvents = !hasScrollableReply
+    private func updatePassiveMouseEventHandling(
+        for state: ConversationSurfaceState? = nil
+    ) {
+        let state = state ?? model.state
+        panel.ignoresMouseEvents =
+            !hasScrollableReply
+            && !model.showsComposerInteraction(in: state)
     }
 
     private func setScrollableReply(_ hasOverflow: Bool) {

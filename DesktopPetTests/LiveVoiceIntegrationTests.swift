@@ -446,7 +446,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         try await fixture.shutdown()
     }
 
-    func testVoiceSecretsNeverEnterDesktopPetOwnedProjections() async throws {
+    func testVoiceCaptionsStayBoundedToConversationPresentationAndSecretsStayPrivate() async throws {
         let fixture = try await LiveVoiceIntegrationFixture.connected()
         let (host, start) = try await fixture.beginRemoteVoice()
         let realtimeID = "valid-private-realtime-session"
@@ -462,6 +462,20 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             )
         let rawOAIEvent = "private-raw-oai-event"
         let outputAudio = "private-output-audio"
+        let transportSecrets = [
+            LiveVoiceIntegrationFixture.offerSDP,
+            LiveVoiceIntegrationFixture.answerSDP,
+            realtimeID,
+            rawOAIEvent,
+            outputAudio,
+            "voice-private-error",
+        ]
+        let surface = ConversationSurfaceModel()
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         try await fixture.respond(id: start.id)
         try await fixture.notify(
             "thread/realtime/started",
@@ -471,12 +485,22 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "version": .string("v3"),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            [fixture.threadID] + transportSecrets,
+            surface: surface
+        )
         try await fixture.notify(
             "thread/realtime/sdp",
             [
                 "threadId": .string(fixture.threadID),
                 "sdp": .string(LiveVoiceIntegrationFixture.answerSDP),
             ]
+        )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
         )
         await fixture.eventually { host.applyAnswerCount == 1 }
         host.resolveAnswer(.success(()))
@@ -493,6 +517,27 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "delta": .string(userCaptionSource),
             ]
         )
+        await fixture.eventually {
+            fixture.voice.sleeper.activeDurations.contains(.milliseconds(100))
+        }
+        fixture.voice.sleeper.fireFirst(duration: .milliseconds(100))
+        await fixture.eventually {
+            fixture.session.liveVoice.presentation.userCaption != nil
+        }
+        let publishedUserCaption = try XCTUnwrap(
+            fixture.session.liveVoice.presentation.userCaption
+        )
+        let publishedUserPrefix = String(
+            publishedUserCaption.text.prefix(24)
+        )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        XCTAssertEqual(
+            surface.voiceComposer.displayText,
+            publishedUserCaption.text
+        )
+        XCTAssertEqual(fixture.session.composerText, "")
+        XCTAssertEqual(fixture.session.responseText, "")
+
         try await fixture.notify(
             "thread/realtime/transcript/done",
             [
@@ -502,19 +547,10 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             ]
         )
         await fixture.eventually {
-            fixture.session.liveVoice.presentation.userCaption?
-                .wasTruncated == true
-                && fixture.session.liveVoice.presentation.assistantCaption?
-                    .wasTruncated == true
+            fixture.session.liveVoice.presentation.assistantCaption != nil
         }
-        let publishedUserCaption = try XCTUnwrap(
-            fixture.session.liveVoice.presentation.userCaption
-        )
         let publishedAssistantCaption = try XCTUnwrap(
             fixture.session.liveVoice.presentation.assistantCaption
-        )
-        let publishedUserPrefix = String(
-            publishedUserCaption.text.prefix(24)
         )
         let publishedAssistantPrefix = String(
             publishedAssistantCaption.text.prefix(24)
@@ -527,6 +563,14 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             publishedAssistantCaption.text.utf8.count,
             RealtimeLimits.captionBytes
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        XCTAssertEqual(
+            surface.messages.map(\.text),
+            [publishedAssistantCaption.text]
+        )
+        XCTAssertEqual(surface.voiceComposer.displayText, "")
+        XCTAssertEqual(fixture.session.composerText, "")
+        XCTAssertEqual(fixture.session.responseText, "")
 
         // This is a protocol-valid started event for a different task. It
         // supplies a real private session identifier without corrupting the
@@ -539,6 +583,11 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "version": .string("v3"),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         try await fixture.notify(
             "thread/realtime/oai-events",
             [
@@ -546,12 +595,22 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "event": .string(rawOAIEvent),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         try await fixture.notify(
             "thread/realtime/outputAudio/delta",
             [
                 "threadId": .string(fixture.threadID),
                 "delta": .string(outputAudio),
             ]
+        )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
         )
 
         let delegatedTurnID = "ordinary-delegated-turn"
@@ -620,20 +679,24 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         )
 
         fixture.session.composerText = "ordinary composer"
-        var ownedProjections = try desktopPetOwnedProjections(fixture)
-        let prohibited = [
-            LiveVoiceIntegrationFixture.offerSDP,
-            LiveVoiceIntegrationFixture.answerSDP,
+        var persistentProjections =
+            try persistentDesktopPetProjections(fixture)
+        let persistentCaptionSecrets = [
             userCaptionSource,
             assistantCaptionSource,
             publishedUserPrefix,
             publishedAssistantPrefix,
-            realtimeID,
-            rawOAIEvent,
-            outputAudio,
-            "voice-private-error",
         ]
-        assertSecretsAbsent(prohibited, from: ownedProjections)
+        assertSecretsAbsent(
+            persistentCaptionSecrets,
+            from: persistentProjections
+        )
+        assertSecretsAbsent(transportSecrets, from: persistentProjections)
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
 
         let answer = Task { @MainActor in
             await fixture.session.answer(
@@ -693,6 +756,11 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "message": .string("voice-private-error"),
             ]
         )
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
         host.resolveLocalStop(.success(()))
         let stop = try await fixture.nextRequest("thread/realtime/stop")
         try await fixture.respond(id: stop.id)
@@ -709,19 +777,61 @@ final class LiveVoiceIntegrationTests: XCTestCase {
         }
         XCTAssertNil(fixture.session.liveVoice.presentation.userCaption)
         XCTAssertNil(fixture.session.liveVoice.presentation.assistantCaption)
-        ownedProjections += try desktopPetOwnedProjections(fixture)
-        assertSecretsAbsent(prohibited, from: ownedProjections)
+        consumeCurrentPresentation(on: surface, from: fixture)
+        assertSecretsAbsentFromConversationSurface(
+            transportSecrets,
+            surface: surface
+        )
+        XCTAssertEqual(
+            surface.voiceComposer.failureHint,
+            "Live Voice ended. Continue typing or retry."
+        )
+        XCTAssertEqual(
+            surface.messages.map(\.text),
+            [publishedAssistantCaption.text]
+        )
+        persistentProjections +=
+            try persistentDesktopPetProjections(fixture)
+        assertSecretsAbsent(
+            persistentCaptionSecrets,
+            from: persistentProjections
+        )
+        assertSecretsAbsent(transportSecrets, from: persistentProjections)
         try await fixture.shutdown()
     }
 
-    private func desktopPetOwnedProjections(
-        _ fixture: LiveVoiceIntegrationFixture
-    ) throws -> [String] {
-        let surface = ConversationSurfaceModel()
+    private func consumeCurrentPresentation(
+        on surface: ConversationSurfaceModel,
+        from fixture: LiveVoiceIntegrationFixture
+    ) {
         surface.consume(
             fixture.session.presentationState,
             responseText: { fixture.session.responseText }
         )
+        surface.consumeVoice(fixture.session.liveVoice.presentation)
+    }
+
+    private func assertSecretsAbsentFromConversationSurface(
+        _ secrets: [String],
+        surface: ConversationSurfaceModel,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        assertSecretsAbsent(
+            secrets,
+            from: [
+                String(describing: surface.voiceComposer),
+                String(describing: surface.messages),
+                String(describing: surface.liveStatus),
+            ],
+            file: file,
+            line: line
+        )
+    }
+
+    private func persistentDesktopPetProjections(
+        _ fixture: LiveVoiceIntegrationFixture
+    ) throws -> [String] {
         var snapshots: [CharacterSnapshot] = []
         let character = CharacterStateAdapter(
             onSnapshot: { snapshots.append($0) },
@@ -741,7 +851,6 @@ final class LiveVoiceIntegrationTests: XCTestCase {
             String(describing: fixture.session.presentationState),
             String(describing: fixture.session.pendingRequests),
             String(describing: fixture.session.recentThreads),
-            String(describing: surface.messages),
             String(describing: fixture.session.lastError),
             String(describing: fixture.session.operationalError),
         ] + projectionData.compactMap {

@@ -138,7 +138,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
             ),
             ConversationLiveVoiceControl(
                 action: .end,
-                label: "End Voice",
+                label: "Stop Voice",
                 systemImage: "stop.circle.fill",
                 isEnabled: false,
                 help: "Live Voice is stopping."
@@ -159,7 +159,7 @@ final class DesktopPetMenuControllerTests: XCTestCase {
             )
         )
         XCTAssertEqual(commands, [.voice(.mute)])
-        XCTAssertFalse(try item("End Voice", in: controller.menu).isEnabled)
+        XCTAssertFalse(try item("Stop Voice", in: controller.menu).isEnabled)
     }
 
     func testEmptyDynamicOptionsRetainUsefulDefaultsAndExplanations() throws {

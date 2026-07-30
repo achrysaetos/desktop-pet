@@ -32,10 +32,66 @@ final class ConversationSurfaceModel: ObservableObject {
     @Published private(set) var state: ConversationSurfaceState = .hidden
     @Published private(set) var messages: [ConversationDisplayMessage] = []
     @Published private(set) var liveStatus: ConversationDisplayMessage?
+    @Published private(set) var currentResponseMessageID: UUID?
     @Published private(set) var isStopEnabled = false
+    @Published private(set) var voiceComposer:
+        ConversationVoiceComposerPresentation = .text(failureHint: nil)
+
+    var voiceComposerDisplayText: String {
+        let transcript = voiceComposer.displayText
+        guard voiceComposer.isVoiceActive, transcript.isEmpty else {
+            return transcript
+        }
+        guard currentResponseMessageID == nil else { return "" }
+        return liveStatus?.text ?? ""
+    }
+
+    var waitingStatusText: String {
+        guard currentResponseMessageID == nil else { return "" }
+        return liveStatus?.text ?? "Thinking…"
+    }
+
+    var displayedLiveStatus: ConversationDisplayMessage? {
+        voiceComposer.isVoiceActive ? nil : liveStatus
+    }
+
+    var showsComposerInteraction: Bool {
+        showsComposerInteraction(in: state)
+    }
+
+    func showsComposerInteraction(
+        in surfaceState: ConversationSurfaceState
+    ) -> Bool {
+        surfaceState == .composing
+            || (voiceComposer.isVoiceActive && surfaceState != .hidden)
+    }
+
+    func showsStopControl(for message: ConversationDisplayMessage) -> Bool {
+        state == .waiting
+            && !voiceComposer.isVoiceActive
+            && currentResponseMessageID == message.id
+    }
+
+    var hasBubbleContent: Bool {
+        !messages.isEmpty
+            || (displayedLiveStatus != nil && state != .waiting)
+            || showsComposerInteraction
+            || state == .waiting
+    }
+
+    var voiceComposerAccessibilityLabel: String {
+        guard voiceComposer.isVoiceActive else {
+            return "Message Desktop Pet"
+        }
+        return voiceComposer.displayText.isEmpty && liveStatus != nil
+            ? "Desktop Pet task status"
+            : "Live Voice transcript"
+    }
 
     private let scheduler: any ConversationScheduling
     private var projection = ConversationHistoryProjection()
+    private var voiceProjection = ConversationVoiceProjection()
+    private var taskID: String?
     private var scheduledTransition: (any ConversationScheduleCancellation)?
     private var hasStopOwnership = false
     private var interruptSubmitted = false
@@ -47,14 +103,36 @@ final class ConversationSurfaceModel: ObservableObject {
 
     func consume(
         _ presentation: PetPresentationState,
-        responseText: () -> String
+        responseText: () -> String,
+        activityText: () -> String = { "" }
     ) {
         guard !isDisposed else { return }
+        if taskID != presentation.taskID {
+            taskID = presentation.taskID
+            voiceProjection.discardTaskScopedAssistantReply()
+            if !voiceProjection.composer.isVoiceActive {
+                voiceProjection = ConversationVoiceProjection()
+                voiceComposer = voiceProjection.composer
+            }
+        }
         projection.consume(
             presentation,
             responseText: responseText,
+            activityText: activityText,
             now: scheduler.now
         )
+        refresh()
+    }
+
+    func consumeVoice(_ presentation: LiveVoicePresentation) {
+        guard !isDisposed else { return }
+        if let reply = voiceProjection.consume(
+            presentation,
+            now: scheduler.now
+        ) {
+            projection.presentLatest(reply)
+        }
+        voiceComposer = voiceProjection.composer
         refresh()
     }
 
@@ -119,22 +197,21 @@ final class ConversationSurfaceModel: ObservableObject {
         scheduledTransition?.cancel()
         scheduledTransition = nil
         projection = ConversationHistoryProjection()
+        voiceProjection = ConversationVoiceProjection()
+        voiceComposer = voiceProjection.composer
+        taskID = nil
         messages = []
         liveStatus = nil
+        currentResponseMessageID = nil
         resetStopState()
         state = .hidden
     }
 
     private func refresh() {
-        let visibleMessages = projection.visibleMessages(at: scheduler.now)
-        let refreshedStatus = projection.liveStatus
-        if refreshedStatus != nil {
-            messages = []
-            liveStatus = refreshedStatus
-        } else {
-            liveStatus = nil
-            messages = visibleMessages
-        }
+        messages = projection.visibleMessages(at: scheduler.now)
+        liveStatus = projection.liveStatus
+        currentResponseMessageID = projection.currentResponseMessageID
+
         if state != .composing, state != .waiting {
             state = hasVisibleContent ? .passive : .hidden
         }

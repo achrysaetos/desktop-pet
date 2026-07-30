@@ -19,7 +19,6 @@ struct CharacterConversationPlacement: Equatable, Sendable {
 enum CharacterPlacement {
     static let resetRightInset: CGFloat = 24
     static let resetTopInset: CGFloat = 48
-    static let conversationGap: CGFloat = 10
     static let conversationOverlapRatio: CGFloat = 0.18
     static let conversationVisibleInset: CGFloat = 12
 
@@ -155,7 +154,7 @@ enum CharacterPlacement {
         )
         let belowOrigin = NSPoint(
             x: clampedX,
-            y: characterFrame.minY - conversationGap - size.height
+            y: characterFrame.minY + overlap - size.height
         )
         let aboveFrame = NSRect(origin: aboveOrigin, size: size)
         let belowFrame = NSRect(origin: belowOrigin, size: size)
@@ -170,7 +169,7 @@ enum CharacterPlacement {
             proposedOrigin = belowOrigin
         } else {
             let roomAbove = usableFrame.maxY - characterFrame.maxY + overlap
-            let roomBelow = characterFrame.minY - usableFrame.minY - conversationGap
+            let roomBelow = characterFrame.minY - usableFrame.minY + overlap
             side = roomAbove >= roomBelow ? .above : .below
             proposedOrigin = side == .above ? aboveOrigin : belowOrigin
         }

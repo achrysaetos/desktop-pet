@@ -41,13 +41,6 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             XCTAssertFalse(control.isEnabled)
         }
 
-        for state in [LiveVoiceState.requestingPermission, .connecting] {
-            XCTAssertEqual(
-                microphone(state).label,
-                "End Voice"
-            )
-        }
-
         XCTAssertEqual(
             microphone(.listening(muted: false)).label,
             "Mute"
@@ -56,59 +49,52 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             microphone(.speaking(muted: true)).label,
             "Unmute"
         )
-        XCTAssertEqual(
-            microphone(.stopping),
-            ConversationLiveVoiceControl(
-                action: .end,
-                label: "Stopping",
-                systemImage: "stop.circle.fill",
-                isEnabled: false,
-                help: "Live Voice is stopping."
-            )
-        )
     }
 
-    func testActiveControlsOfferOnlyVoiceActionsAndGateRetry() {
+    func testComposerControlsReplaceSendCompanionWithMicrophoneAndStopDuringVoice() {
         XCTAssertEqual(
-            activeControls(.requestingPermission),
-            [endControl(enabled: true)]
+            composerControls(.idle).map(\.action),
+            [.start]
         )
         XCTAssertEqual(
-            activeControls(.connecting),
-            [endControl(enabled: true)]
+            composerControls(.requestingPermission).map(\.action),
+            [.mute, .end]
         )
         XCTAssertEqual(
-            activeControls(.listening(muted: false)),
-            [muteControl(), endControl(enabled: true)]
+            composerControls(.connecting).map(\.action),
+            [.mute, .end]
         )
         XCTAssertEqual(
-            activeControls(.speaking(muted: true)),
-            [unmuteControl(), endControl(enabled: true)]
+            composerControls(.listening(muted: false)).map(\.action),
+            [.mute, .end]
         )
         XCTAssertEqual(
-            activeControls(.stopping),
-            [endControl(enabled: false)]
+            composerControls(.speaking(muted: true)).map(\.action),
+            [.unmute, .end]
         )
-        XCTAssertTrue(activeControls(.idle).isEmpty)
-        XCTAssertTrue(activeControls(.unavailable(.notConnected)).isEmpty)
+        XCTAssertEqual(
+            composerControls(.stopping).map(\.action),
+            [.mute, .end]
+        )
 
-        let retry = LiveVoiceState.failed(VoiceFailure(message: "Closed", retryGate: .allowed))
-        XCTAssertEqual(
-            activeControls(retry),
-            [retryControl(enabled: true)]
+        XCTAssertFalse(composerControls(.requestingPermission)[0].isEnabled)
+        XCTAssertTrue(composerControls(.requestingPermission)[1].isEnabled)
+        XCTAssertFalse(composerControls(.stopping)[0].isEnabled)
+        XCTAssertFalse(composerControls(.stopping)[1].isEnabled)
+    }
+
+    func testFailedVoiceReturnsToSendAndRetryControls() {
+        let failed = LiveVoiceState.failed(
+            VoiceFailure(
+                message: "private failure",
+                retryGate: .allowed
+            )
         )
-        XCTAssertEqual(
-            activeControls(
-                retry,
-                eligibility: .blocked("Choose a task before starting Live Voice.")
-            ),
-            [retryControl(enabled: false)]
-        )
-        XCTAssertTrue(
-            activeControls(
-                .failed(VoiceFailure(message: "Reconnect", retryGate: .reconnectRequired))
-            ).isEmpty
-        )
+        let controls = composerControls(failed)
+
+        XCTAssertEqual(controls.map(\.action), [.retry])
+        XCTAssertEqual(controls.map(\.label), ["Retry Voice"])
+        XCTAssertTrue(controls[0].isEnabled)
     }
 
     func testDisabledRetryUsesTheSameContextualGateHelpAsStartVoice() {
@@ -130,92 +116,10 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             XCTAssertEqual(microphone.help, help)
 
             let retryButton = try! XCTUnwrap(
-                activeControls(retry, eligibility: eligibility).first
+                composerControls(retry, eligibility: eligibility).first
             )
             XCTAssertEqual(retryButton, microphone)
         }
-    }
-
-    func testCaptionViewportIsBoundedAndLeavesVoiceControlsOutsideIt() {
-        let chromeHeight = 2 * ConversationBubbleMetrics.verticalInset
-            + ConversationBubbleMetrics.appKitLineHeight
-            + ConversationBubbleMetrics.controlSpacing
-
-        XCTAssertLessThanOrEqual(
-            ConversationLiveVoiceCaptionLayout.maximumViewportHeight + chromeHeight,
-            ConversationPanelController.maximumHeight
-        )
-        XCTAssertGreaterThan(ConversationLiveVoiceCaptionLayout.maximumViewportHeight, 0)
-    }
-
-    func testSurfaceFormattingPreservesCaptionRolesTruncationAndFailureMessage() {
-        let userCaption = LiveVoiceCaption(
-            role: .user,
-            text: "Can you hear me?",
-            isFinal: true,
-            wasTruncated: false,
-            revision: 1
-        )
-        let assistantCaption = LiveVoiceCaption(
-            role: .assistant,
-            text: "Loud and clear",
-            isFinal: true,
-            wasTruncated: true,
-            revision: 1
-        )
-
-        XCTAssertEqual(
-            ConversationLiveVoicePresentationFormatting.captionLabel(
-                for: userCaption
-            ),
-            "You"
-        )
-        XCTAssertEqual(
-            ConversationLiveVoicePresentationFormatting.captionLabel(
-                for: assistantCaption
-            ),
-            "Desktop Pet"
-        )
-        XCTAssertEqual(
-            ConversationLiveVoicePresentationFormatting.visibleCaptionText(
-                for: userCaption
-            ),
-            "Can you hear me?"
-        )
-        XCTAssertEqual(
-            ConversationLiveVoicePresentationFormatting.visibleCaptionText(
-                for: assistantCaption
-            ),
-            "Loud and clear (truncated)"
-        )
-        XCTAssertEqual(
-            ConversationLiveVoicePresentationFormatting.captionAccessibilityValue(
-                for: assistantCaption
-            ),
-            "Loud and clear, truncated"
-        )
-
-        let failure = LiveVoicePresentation(
-            state: .failed(
-                VoiceFailure(
-                    message: "Connection closed safely.",
-                    retryGate: .allowed
-                )
-            ),
-            userCaption: nil,
-            assistantCaption: nil
-        )
-        XCTAssertEqual(
-            ConversationLiveVoicePresentationFormatting.failureMessage(
-                in: failure
-            ),
-            "Connection closed safely."
-        )
-        XCTAssertNil(
-            ConversationLiveVoicePresentationFormatting.failureMessage(
-                in: presentation(.idle)
-            )
-        )
     }
 
     func testFailedVoiceProjectionShowsSanitizedErrorAndSafeRetry() {
@@ -226,7 +130,7 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             userCaption: nil,
             assistantCaption: nil
         )
-        let controls = ConversationLiveVoiceControlPolicy.activeControls(
+        let controls = ConversationLiveVoiceControlPolicy.composerControls(
             presentation: presentation,
             eligibility: .eligible(threadID: "thread-1")
         )
@@ -235,7 +139,7 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         XCTAssertTrue(controls[0].isEnabled)
     }
 
-    func testFailureProjectionKeepsOnlyOneRetryOwnerAndBoundsFailureViewport() {
+    func testFailureProjectionKeepsOnlyOneRetryOwner() {
         let allowed = LiveVoiceState.failed(
             VoiceFailure(
                 message: String(repeating: "line\n", count: 2_000),
@@ -249,13 +153,9 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(activeControls(allowed).map(\.action), [.retry])
-        XCTAssertLessThan(
-            ConversationLiveVoiceFailureLayout.maximumViewportHeight,
-            ConversationPanelController.maximumHeight
-        )
+        XCTAssertEqual(composerControls(allowed).map(\.action), [.retry])
 
-        XCTAssertTrue(activeControls(reconnect).isEmpty)
+        XCTAssertEqual(composerControls(reconnect).map(\.action), [.retry])
         XCTAssertEqual(
             microphone(
                 reconnect,
@@ -264,9 +164,9 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
                 )
             ),
             ConversationLiveVoiceControl(
-                action: .start,
-                label: "Start Voice",
-                systemImage: "mic.fill",
+                action: .retry,
+                label: "Retry Voice",
+                systemImage: "arrow.clockwise",
                 isEnabled: false,
                 help: "Reconnect to Codex before starting Live Voice again."
             )
@@ -295,37 +195,15 @@ final class ConversationLiveVoiceControlsTests: XCTestCase {
         )
     }
 
-    private func activeControls(
+    private func composerControls(
         _ state: LiveVoiceState,
-        eligibility: VoiceStartEligibility = .eligible(threadID: "thread-1")
+        eligibility: VoiceStartEligibility = .eligible(
+            threadID: "thread-1"
+        )
     ) -> [ConversationLiveVoiceControl] {
-        ConversationLiveVoiceControlPolicy.activeControls(
+        ConversationLiveVoiceControlPolicy.composerControls(
             presentation: presentation(state),
             eligibility: eligibility
-        )
-    }
-
-    private func muteControl() -> ConversationLiveVoiceControl {
-        ConversationLiveVoiceControl(action: .mute, label: "Mute", systemImage: "mic.slash.fill", isEnabled: true, help: "Mute your microphone.")
-    }
-
-    private func unmuteControl() -> ConversationLiveVoiceControl {
-        ConversationLiveVoiceControl(action: .unmute, label: "Unmute", systemImage: "mic.fill", isEnabled: true, help: "Unmute your microphone.")
-    }
-
-    private func endControl(enabled: Bool) -> ConversationLiveVoiceControl {
-        ConversationLiveVoiceControl(action: .end, label: "End Voice", systemImage: "stop.circle.fill", isEnabled: enabled, help: enabled ? "End the live voice conversation." : "Live Voice is stopping.")
-    }
-
-    private func retryControl(enabled: Bool) -> ConversationLiveVoiceControl {
-        ConversationLiveVoiceControl(
-            action: .retry,
-            label: "Retry Voice",
-            systemImage: "arrow.clockwise",
-            isEnabled: enabled,
-            help: enabled
-                ? "Retry the live voice connection."
-                : "Choose a task before starting Live Voice."
         )
     }
 }

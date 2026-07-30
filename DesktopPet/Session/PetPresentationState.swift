@@ -41,6 +41,7 @@ struct PetPresentationState: Equatable, Sendable {
     let petOwnsTurn: Bool
     let turnStatus: PetPresentationTurnStatus?
     let responseRevision: UInt64
+    let activityRevision: UInt64
     let activeToolCount: Int
     let pendingAttentionRequests: [PetPresentationRequest]
 
@@ -51,6 +52,7 @@ struct PetPresentationState: Equatable, Sendable {
         petOwnsTurn: false,
         turnStatus: nil,
         responseRevision: 0,
+        activityRevision: 0,
         activeToolCount: 0,
         pendingAttentionRequests: []
     )

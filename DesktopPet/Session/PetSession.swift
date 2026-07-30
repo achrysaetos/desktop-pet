@@ -96,7 +96,11 @@ final class PetSession: ObservableObject {
     private var connectionTransitionGeneration: UInt64?
     private var preferences: PetPreferences
     private var responseRevision: UInt64 = 0
-    private var activeToolItemIDs: Set<String> = []
+    private var activityProjection = CodexActivityProjection()
+
+    var activityText: String {
+        activityProjection.text
+    }
 
     init(
         serviceFactory: @escaping ServiceFactory,
@@ -240,7 +244,7 @@ final class PetSession: ObservableObject {
         activeTurnID = nil
         isTurnActive = false
         turnStatus = nil
-        activeToolItemIDs.removeAll()
+        activityProjection.reset()
         clearPendingRequests()
         clearFileChangeContexts()
         publishPresentationState()
@@ -367,7 +371,7 @@ final class PetSession: ObservableObject {
         bufferedSelectionEvents = []
         isSubmittingInput = false
         turnStatus = nil
-        activeToolItemIDs.removeAll()
+        activityProjection.reset()
         publishPresentationState()
         await connect()
     }
@@ -407,7 +411,7 @@ final class PetSession: ObservableObject {
         provisionalTurnEvents = []
         isSubmittingInput = false
         turnStatus = nil
-        activeToolItemIDs.removeAll()
+        activityProjection.reset()
         connectionTransitionGeneration = nil
         publishPresentationState()
     }
@@ -438,7 +442,7 @@ final class PetSession: ObservableObject {
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = true
-        activeToolItemIDs.removeAll()
+        activityProjection.reset()
         publishPresentationState()
         defer {
             if isCurrentSubmission(generation: submissionGeneration, threadID: threadID) {
@@ -747,7 +751,7 @@ final class PetSession: ObservableObject {
         clearPendingRequests()
         clearFileChangeContexts()
         resetResponseText()
-        activeToolItemIDs.removeAll()
+        activityProjection.reset()
         turnStatus = nil
         activeTurnID = nil
         petOwnedTurnID = nil
@@ -893,26 +897,41 @@ final class PetSession: ObservableObject {
         case let .turnStarted(threadID, id):
             guard threadID == threadInfo?.id else { return }
             clearFileChangeContexts()
-            activeToolItemIDs.removeAll()
+            activityProjection.reset()
             turnStatus = nil
             activeTurnID = id
             isTurnActive = true
 
-        case let .agentDelta(threadID, turnID, _, delta):
+        case let .agentDelta(threadID, turnID, itemID, delta):
             guard
                 threadID == threadInfo?.id,
-                turnID == petOwnedTurnID
+                turnID == activeTurnID
             else { return }
+            if activityProjection.appendAgentMessageDelta(
+                itemID: itemID,
+                delta: delta
+            ) {
+                return
+            }
+            guard turnID == petOwnedTurnID else { return }
             appendResponse(delta)
+
+        case let .reasoningSummaryDelta(threadID, turnID, itemID, delta):
+            guard
+                threadID == threadInfo?.id,
+                turnID == activeTurnID
+            else { return }
+            activityProjection.appendReasoningSummaryDelta(
+                itemID: itemID,
+                delta: delta
+            )
 
         case let .itemStarted(threadID, turnID, item):
             guard
                 threadID == threadInfo?.id,
                 turnID == activeTurnID
             else { return }
-            if let itemID = Self.activeToolItemID(from: item) {
-                activeToolItemIDs.insert(itemID)
-            }
+            activityProjection.start(item)
             guard turnID == petOwnedTurnID else { return }
             cacheFileChange(item)
 
@@ -921,9 +940,7 @@ final class PetSession: ObservableObject {
                 threadID == threadInfo?.id,
                 turnID == activeTurnID
             else { return }
-            if let itemID = Self.activeToolItemID(from: item) {
-                activeToolItemIDs.remove(itemID)
-            }
+            activityProjection.complete(item)
             guard turnID == petOwnedTurnID else { return }
             cacheFileChange(item)
 
@@ -950,7 +967,7 @@ final class PetSession: ObservableObject {
             guard threadID == threadInfo?.id, let threadInfo else { return }
             self.threadInfo = threadInfo.updating(runtimeStatus: status)
             isTurnActive = status == .active
-            if status != .active { activeToolItemIDs.removeAll() }
+            if status != .active { activityProjection.reset() }
 
         case let .pendingRequest(request):
             guard
@@ -996,7 +1013,7 @@ final class PetSession: ObservableObject {
             bufferedSelectionEvents = []
             isSubmittingInput = false
             turnStatus = nil
-            activeToolItemIDs.removeAll()
+            activityProjection.reset()
             lastError = message
             clearPendingRequests()
             clearFileChangeContexts()
@@ -1032,6 +1049,7 @@ final class PetSession: ObservableObject {
         switch event {
         case let .turnStarted(threadID, turnID),
             let .agentDelta(threadID, turnID, _, _),
+            let .reasoningSummaryDelta(threadID, turnID, _, _),
             let .itemStarted(threadID, turnID, _),
             let .itemCompleted(threadID, turnID, _),
             let .turnCompleted(threadID, turnID, _, _),
@@ -1049,7 +1067,8 @@ final class PetSession: ObservableObject {
         var isActive = false
         for event in provisionalTurnEvents {
             switch event {
-            case .turnStarted, .agentDelta, .itemStarted, .itemCompleted, .retryingError:
+            case .turnStarted, .agentDelta, .reasoningSummaryDelta,
+                .itemStarted, .itemCompleted, .retryingError:
                 isActive = true
             case .turnCompleted:
                 isActive = false
@@ -1088,7 +1107,8 @@ final class PetSession: ObservableObject {
         case let .compatibilityError(threadID, _, _):
             threadID
         case .connected, .threadReady, .agentDelta, .itemStarted, .itemCompleted,
-            .retryingError, .realtime, .realtimeProtocolError, .disconnected:
+            .reasoningSummaryDelta, .retryingError, .realtime, .realtimeProtocolError,
+            .disconnected:
             nil
         }
     }
@@ -1099,7 +1119,7 @@ final class PetSession: ObservableObject {
         petOwnedTurnID = nil
         startingTurnID = nil
         provisionalTurnEvents = []
-        activeToolItemIDs.removeAll()
+        activityProjection.reset()
         turnStatus = status
         if let message { lastError = message }
         if status == .failed {
@@ -1288,16 +1308,6 @@ final class PetSession: ObservableObject {
         return ""
     }
 
-    private static func activeToolItemID(from item: JSONValue) -> String? {
-        guard
-            let id = item["id"]?.stringValue,
-            let type = item["type"]?.stringValue,
-            type != "agentMessage",
-            type != "userMessage"
-        else { return nil }
-        return id
-    }
-
     private func publishPresentationState() {
         let requests = pendingRequests.compactMap { request -> PetPresentationRequest? in
             guard !respondingRequestIDs.contains(request.id) else { return nil }
@@ -1313,7 +1323,8 @@ final class PetSession: ObservableObject {
             petOwnsTurn: petOwnedTurnID != nil,
             turnStatus: turnStatus.map(PetPresentationTurnStatus.init),
             responseRevision: responseRevision,
-            activeToolCount: activeToolItemIDs.count,
+            activityRevision: activityProjection.revision,
+            activeToolCount: activityProjection.activeItemCount,
             pendingAttentionRequests: requests
         )
     }

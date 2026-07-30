@@ -3226,6 +3226,122 @@ final class PetSessionTests: XCTestCase {
         XCTAssertFalse(reflected.contains("SECRET_TOKEN"))
     }
 
+    func testSessionProjectsItemActivityAndResetsAtTurnCompletion() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        let command: JSONValue = .object([
+            "id": .string("command"),
+            "type": .string("commandExecution"),
+            "command": .string("cat /private/file"),
+            "commandActions": .array([
+                .object([
+                    "type": .string("read"),
+                    "path": .string("/private/file"),
+                ]),
+            ]),
+        ])
+        session.receive(.itemStarted(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            item: command
+        ))
+
+        XCTAssertEqual(session.activityText, "Reading files…")
+        XCTAssertEqual(session.presentationState.activeToolCount, 1)
+        XCTAssertGreaterThan(session.presentationState.activityRevision, 0)
+        XCTAssertFalse(session.activityText.contains("/private/file"))
+
+        session.receive(.turnCompleted(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            status: .completed,
+            message: nil
+        ))
+        XCTAssertEqual(session.activityText, "")
+        XCTAssertEqual(session.presentationState.activeToolCount, 0)
+    }
+
+    func testCommentaryRoutesToActivityWhileFinalMessageRoutesToResponse() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+
+        let commentary: JSONValue = .object([
+            "id": .string("commentary"),
+            "type": .string("agentMessage"),
+            "phase": .string("commentary"),
+            "text": .string(""),
+        ])
+        session.receive(.itemStarted(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            item: commentary
+        ))
+        session.receive(.agentDelta(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            itemId: "commentary",
+            delta: "Inspecting the session"
+        ))
+        XCTAssertEqual(session.activityText, "Inspecting the session")
+        XCTAssertEqual(session.responseText, "")
+
+        let final: JSONValue = .object([
+            "id": .string("final"),
+            "type": .string("agentMessage"),
+            "phase": .string("final_answer"),
+            "text": .string(""),
+        ])
+        session.receive(.itemStarted(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            item: final
+        ))
+        session.receive(.agentDelta(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            itemId: "final",
+            delta: "Done."
+        ))
+        XCTAssertEqual(session.responseText, "Done.")
+    }
+
+    func testSessionConsumesOnlyReasoningSummaryText() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start"
+        await session.send()
+        session.receive(.itemStarted(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            item: .object([
+                "id": .string("reasoning"),
+                "type": .string("reasoning"),
+                "content": .array([.string("private raw reasoning")]),
+            ])
+        ))
+        session.receive(.reasoningSummaryDelta(
+            threadId: "live-thread",
+            turnId: "turn-1",
+            itemId: "reasoning",
+            delta: "Comparing implementations"
+        ))
+
+        XCTAssertEqual(session.activityText, "Comparing implementations")
+        XCTAssertFalse(session.activityText.contains("private raw reasoning"))
+        XCTAssertFalse(
+            String(reflecting: session.presentationState)
+                .contains("Comparing implementations")
+        )
+    }
+
     func testPresentationStateTracksUniqueActiveToolsAndResetsAtBoundaries() async {
         let service = FakeCodexService()
         let session = makeConnectedSession(service: service)

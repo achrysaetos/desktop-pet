@@ -4,6 +4,39 @@ import XCTest
 
 @MainActor
 final class ConversationPanelTests: XCTestCase {
+    func testConversationSurfaceSectionsAreVerticalMirrors() {
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .above, hasBubbleContent: true),
+            [.replies, .interaction, .tail]
+        )
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .below, hasBubbleContent: true),
+            [.tail, .interaction, .replies]
+        )
+    }
+
+    func testConversationSurfaceSectionsOmitOnlyTheTailWithoutBubbleContent() {
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .above, hasBubbleContent: false),
+            [.replies, .interaction]
+        )
+        XCTAssertEqual(
+            ConversationSurfaceLayout.sections(for: .below, hasBubbleContent: false),
+            [.interaction, .replies]
+        )
+    }
+
+    func testConversationSurfaceTailDiametersMirrorAroundInteraction() {
+        XCTAssertEqual(
+            ConversationSurfaceLayout.tailDiameters(for: .above),
+            [8, 5]
+        )
+        XCTAssertEqual(
+            ConversationSurfaceLayout.tailDiameters(for: .below),
+            [5, 8]
+        )
+    }
+
     func testExplicitCollapseDoesNotEndConnectingLiveVoice() async throws {
         let fixture = try await makeLiveVoiceFixture()
         defer { fixture.controller.dispose() }
@@ -11,6 +44,29 @@ final class ConversationPanelTests: XCTestCase {
         fixture.controller.collapse()
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
+    }
+
+    func testCollapsedActiveVoiceTaskStatusShowsReadOnlyComposerInPassivePanel() async throws {
+        let fixture = try await makeLiveVoiceFixture()
+        defer { fixture.controller.dispose() }
+
+        fixture.controller.collapse()
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
+        XCTAssertFalse(fixture.controller.isVisible)
+
+        fixture.session.receive(
+            .turnStarted(threadId: "task", turnId: "voice-turn")
+        )
+        await waitForConversationMessageTransitionToSettle()
+        fixture.panel.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .passive)
+        XCTAssertTrue(fixture.controller.isVisible)
+        XCTAssertTrue(
+            fixture.controller.surfaceSnapshot.showsComposerInteraction
+        )
+        XCTAssertTrue(fixture.controller.surfaceSnapshot.hasBubbleContent)
+        XCTAssertFalse(fixture.panel.ignoresMouseEvents)
     }
 
     func testPanelKeyLossDoesNotEndConnectingLiveVoice() async throws {
@@ -21,8 +77,8 @@ final class ConversationPanelTests: XCTestCase {
             name: NSWindow.didResignKeyNotification,
             object: fixture.panel
         )
-        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
-        XCTAssertFalse(fixture.controller.isVisible)
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .composing)
+        XCTAssertTrue(fixture.controller.isVisible)
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
@@ -35,13 +91,71 @@ final class ConversationPanelTests: XCTestCase {
             name: NSApplication.didResignActiveNotification,
             object: NSApp
         )
-        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .hidden)
-        XCTAssertFalse(fixture.controller.isVisible)
+        XCTAssertEqual(fixture.controller.surfaceSnapshot.state, .composing)
+        XCTAssertTrue(fixture.controller.isVisible)
         XCTAssertNotEqual(fixture.voice.state, .stopping)
         XCTAssertTrue(fixture.voice.presentation.blocksTyping)
     }
 
+    func testControllerAnnouncesPreexistingFinalVoiceReplyOnce() async throws {
+        var host: ConversationPanelVoiceHost?
+        let mount = ConversationPanelVoiceMount()
+        let voice = LiveVoiceCoordinator(hostFactory: { generation, _, _ in
+            let created = ConversationPanelVoiceHost(generation: generation)
+            host = created
+            return created
+        })
+        voice.installMediaMount(mount)
+        let service = ConversationPanelTestService(
+            startedThreadIDs: ["task"],
+            liveVoiceAvailability: .available
+        )
+        let session = makeConversationPanelSession(
+            service: service,
+            liveVoice: voice
+        )
+        await session.connect()
+        XCTAssertTrue(session.startVoice())
+        let generation = try XCTUnwrap(host?.generation)
+        voice.consume(
+            .started(threadID: "task", sessionID: nil, version: .v3),
+            selectedThreadID: "task"
+        )
+        voice.consume(
+            .sdp(threadID: "task", value: "answer"),
+            selectedThreadID: "task"
+        )
+        voice.consumeMediaEvent(
+            .peerState(generation: generation, state: .connected)
+        )
+        for _ in 0..<100 where voice.state != .listening(muted: false) {
+            await Task.yield()
+        }
+        XCTAssertEqual(voice.state, .listening(muted: false))
+        voice.consume(
+            .transcriptDone(
+                threadID: "task",
+                role: .assistant,
+                text: BoundedRealtimeText(
+                    value: "Already final",
+                    wasTruncated: false
+                )
+            ),
+            selectedThreadID: "task"
+        )
+
+        let announcer = ConversationPanelTestAccessibilityAnnouncer()
+        let controller = ConversationPanelController(
+            session: session,
+            accessibilityAnnouncer: announcer
+        )
+        defer { controller.dispose() }
+
+        XCTAssertEqual(announcer.messages, ["Already final"])
+    }
+
     private func makeLiveVoiceFixture() async throws -> (
+        session: PetSession,
         voice: LiveVoiceCoordinator,
         controller: ConversationPanelController,
         panel: ConversationPanel
@@ -69,8 +183,9 @@ final class ConversationPanelTests: XCTestCase {
                 !existingPanels.contains(ObjectIdentifier($0))
             }
         )
-        return (voice, controller, panel)
+        return (session, voice, controller, panel)
     }
+
     func testConversationUsesSharedFloatingSurfaceMetrics() {
         XCTAssertEqual(ConversationPanelController.preferredWidth, PetSurfaceMetrics.width)
         XCTAssertEqual(ConversationPanelController.maximumHeight, PetSurfaceMetrics.maximumHeight)
@@ -156,6 +271,35 @@ final class ConversationPanelTests: XCTestCase {
                 )
             )
         }
+    }
+
+    func testFocusLossCollapsesOnlyIdleTextComposition() {
+        XCTAssertTrue(
+            ConversationPanelFocusLossPolicy.shouldCollapse(
+                surfaceState: .composing,
+                voiceBlocksTyping: false
+            )
+        )
+
+        for state in [
+            ConversationSurfaceState.hidden,
+            .passive,
+            .waiting,
+        ] {
+            XCTAssertFalse(
+                ConversationPanelFocusLossPolicy.shouldCollapse(
+                    surfaceState: state,
+                    voiceBlocksTyping: false
+                )
+            )
+        }
+
+        XCTAssertFalse(
+            ConversationPanelFocusLossPolicy.shouldCollapse(
+                surfaceState: .composing,
+                voiceBlocksTyping: true
+            )
+        )
     }
 
     func testComposerFocusEligibilityRequiresCurrentTaskAndLiveKeyPanel() {
@@ -398,6 +542,61 @@ final class ConversationPanelTests: XCTestCase {
         )
 
         XCTAssertTrue(controller.surfaceSnapshot.latestReplyIsDismissing)
+    }
+
+    func testFocusLossKeepsSubmittedTurnAndWaitingControlVisible() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
+        let session = makeConversationPanelSession(service: service)
+        await session.connect()
+        session.composerText = "First turn"
+        let firstTurnStarted = await session.send()
+        XCTAssertTrue(firstTurnStarted)
+        await service.emit(
+            .agentDelta(
+                threadId: "task",
+                turnId: "turn",
+                itemId: "message",
+                delta: "Previous reply."
+            )
+        )
+        await service.emit(
+            .turnCompleted(
+                threadId: "task",
+                turnId: "turn",
+                status: .completed,
+                message: nil
+            )
+        )
+
+        let existingPanels = Set(
+            NSApp.windows.compactMap {
+                ($0 as? ConversationPanel).map(ObjectIdentifier.init)
+            }
+        )
+        let controller = ConversationPanelController(session: session)
+        defer { controller.dispose() }
+        controller.activateFromCharacter()
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ConversationPanel }.first {
+                !existingPanels.contains(ObjectIdentifier($0))
+            }
+        )
+        controller.activateFromCharacter()
+
+        session.composerText = "Keep working"
+        let secondTurnStarted = await session.send()
+        XCTAssertTrue(secondTurnStarted)
+        controller.activateFromCharacter()
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+
+        NotificationCenter.default.post(
+            name: NSWindow.didResignKeyNotification,
+            object: panel
+        )
+
+        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertFalse(controller.surfaceSnapshot.latestReplyIsDismissing)
     }
 
     func testPersistenceOnPreventsFocusLossDismissal() async throws {
@@ -1112,4 +1311,15 @@ private final class ConversationPanelTestPreferencesStore:
 
     func load() -> PetPreferences { preferences }
     func save(_ preferences: PetPreferences) { self.preferences = preferences }
+}
+
+@MainActor
+private final class ConversationPanelTestAccessibilityAnnouncer:
+    ConversationAccessibilityAnnouncing
+{
+    private(set) var messages: [String] = []
+
+    func announce(_ message: String) {
+        messages.append(message)
+    }
 }
