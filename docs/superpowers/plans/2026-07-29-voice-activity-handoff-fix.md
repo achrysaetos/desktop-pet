@@ -32,7 +32,7 @@
 - Produces: `.voice(text: caption.isFinal ? "" : caption.text)` for changed user-caption revisions
 - Preserves: `ConversationSurfaceModel.voiceComposerDisplayText`, `displayedLiveStatus`, and `voiceComposerAccessibilityLabel`
 
-- [ ] **Step 1: Add the failing projection regression test**
+- [x] **Step 1: Add the failing projection regression test**
 
 Add this test after
 `testVoiceLifecycleStatesNeverProduceComposerStatusText()` in
@@ -76,7 +76,7 @@ This test catches the current wrong branch that treats `isFinal == true` like
 an interim caption. Its literal empty expected value is derived from the
 approved presentation contract, not from production helpers.
 
-- [ ] **Step 2: Add the failing surface-model regression test**
+- [x] **Step 2: Add the failing surface-model regression test**
 
 Add this test after
 `testVoiceTranscriptStillPrecedesDescriptiveActivity()` in
@@ -139,7 +139,7 @@ This test exercises the real projection and surface model without mocks. It
 catches both the blank-box regression and accidental restoration of a
 duplicate status row.
 
-- [ ] **Step 3: Run both focused tests and verify RED**
+- [x] **Step 3: Run both focused tests and verify RED**
 
 Run:
 
@@ -158,7 +158,7 @@ Expected: both tests fail because the final caption remains
 `.voice(text: "Find the regression")`; the surface model therefore displays
 that final transcript instead of `"Searching codebase…"`.
 
-- [ ] **Step 4: Implement the minimal final-caption branch**
+- [x] **Step 4: Implement the minimal final-caption branch**
 
 In `DesktopPet/Conversation/ConversationVoiceProjection.swift`, replace:
 
@@ -181,7 +181,7 @@ if userChanged, let caption = presentation.userCaption {
 Do not change the surface model. Its existing empty-transcript fallback is the
 intended status-routing mechanism.
 
-- [ ] **Step 5: Run both focused tests and verify GREEN**
+- [x] **Step 5: Run both focused tests and verify GREEN**
 
 Run the same focused `xcodebuild test` command from Step 3.
 
@@ -189,7 +189,27 @@ Expected: both tests pass. Interim recognition still displays `"Find the"`,
 final recognition clears the projected transcript, and the surface model
 displays `"Searching codebase…"` with no separate status row.
 
-- [ ] **Step 6: Run the affected test suites**
+- [x] **Step 6: Align existing scenario fixtures with the approved handoff**
+
+The broader suites contain three assertions written around the former rule
+that final user text remains projected. Preserve the actual purpose of those
+tests as follows:
+
+- In
+  `ConversationVoiceProjectionTests.testStoppingWithoutCaptionsClearsUserTranscriptUntilTerminalState`,
+  make `"Old private utterance"` interim by removing `isFinal: true`; the test
+  continues to prove that stopping clears a visible transcript.
+- In
+  `ConversationSurfaceModelTests.testVoiceContentReplacesLatestReplyAndStopRetainsFinalVoiceReply`,
+  change the `"Question"` fixture to `isFinal: false`; the test continues to
+  prove that a visible user transcript does not replace the retained reply.
+- In
+  `ConversationSurfaceModelTests.testTaskReplacementDuringVoiceStoppingKeepsOnlyEmptyReadOnlyComposerUntilTerminalState`,
+  retain `isFinal: true` and change the first composer expectation to
+  `.voice(text: "")`; the test now agrees with its name and the final-caption
+  privacy boundary.
+
+- [x] **Step 7: Run the affected test suites**
 
 Run:
 
@@ -207,7 +227,7 @@ xcodebuild test \
 Expected: PASS. Existing interim-transcript precedence, assistant replacement,
 stopping, failure, accessibility, and inactive text-mode tests remain green.
 
-- [ ] **Step 7: Run repository verification**
+- [x] **Step 8: Run repository verification**
 
 Run:
 
@@ -219,7 +239,7 @@ Expected: the Swift tests and Release build pass. If the Character check stops
 because the isolated worktree lacks npm dependencies, install the lockfile
 dependencies with `npm ci --prefix Character` and rerun `scripts/check`.
 
-- [ ] **Step 8: Review and commit the implementation**
+- [x] **Step 9: Review and commit the implementation**
 
 Run:
 
@@ -231,5 +251,6 @@ git add DesktopPet/Conversation/ConversationVoiceProjection.swift DesktopPetTest
 git commit -m "fix: reveal voice task activity after final caption"
 ```
 
-Confirm that the implementation diff contains exactly two regression tests and
-the single final-caption production branch.
+Confirm that the implementation diff contains two new regression tests, the
+single final-caption production branch, and only the three documented fixture
+or expectation alignments above.

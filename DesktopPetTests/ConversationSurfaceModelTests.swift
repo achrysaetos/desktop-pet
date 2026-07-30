@@ -270,6 +270,57 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertEqual(model.voiceComposerDisplayText, "Recognized speech")
     }
 
+    func testFinalVoiceCaptionYieldsComposerToDescriptiveActivity() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Find the",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.voiceComposerDisplayText, "Find the")
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Find the regression",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 2
+                ),
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "voice-turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Searching codebase…" }
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "Searching codebase…")
+        XCTAssertNil(model.displayedLiveStatus)
+        XCTAssertEqual(
+            model.voiceComposerAccessibilityLabel,
+            "Desktop Pet task status"
+        )
+    }
+
     func testWaitingTextResponseReplacesActivityAndRetainsStopControl() throws {
         let model = ConversationSurfaceModel()
         model.activate()
@@ -692,7 +743,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
                 userCaption: LiveVoiceCaption(
                     role: .user,
                     text: "Question",
-                    isFinal: true,
+                    isFinal: false,
                     wasTruncated: false,
                     revision: 1
                 ),
@@ -974,7 +1025,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
         XCTAssertEqual(
             model.voiceComposer,
-            .voice(text: "Old private utterance")
+            .voice(text: "")
         )
 
         model.consumeVoice(
