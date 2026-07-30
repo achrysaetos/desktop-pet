@@ -387,6 +387,77 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.showsStopControl(for: retained))
     }
 
+    func testUnchangedTerminalRetiresVoiceResponseBeforeNextWaitingActivity() throws {
+        let model = ConversationSurfaceModel()
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0
+            ),
+            responseText: { "" }
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .speaking(muted: false),
+                userCaption: nil,
+                assistantCaption: LiveVoiceCaption(
+                    role: .assistant,
+                    text: "Retained voice response.",
+                    isFinal: true,
+                    wasTruncated: false,
+                    revision: 1
+                )
+            )
+        )
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .idle,
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        let retained = try XCTUnwrap(model.messages.first)
+        XCTAssertEqual(model.currentResponseMessageID, retained.id)
+
+        model.consume(
+            presentation(
+                health: .ready,
+                turnID: nil,
+                responseRevision: 0,
+                turnStatus: .completed
+            ),
+            responseText: {
+                XCTFail("An unchanged terminal revision must not reread response text.")
+                return ""
+            }
+        )
+        XCTAssertNil(model.currentResponseMessageID)
+        XCTAssertEqual(model.messages.first?.id, retained.id)
+
+        model.activate()
+        model.beginWaiting()
+        model.setStopAvailable(true)
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "next-turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: {
+                XCTFail("An unchanged waiting revision must not reread response text.")
+                return ""
+            },
+            activityText: { "Reading next file…" }
+        )
+
+        XCTAssertEqual(model.messages.first?.id, retained.id)
+        XCTAssertEqual(model.waitingStatusText, "Reading next file…")
+        XCTAssertFalse(model.showsStopControl(for: retained))
+    }
+
     func testStatusRetainsLatestReplyUntilNewResponseContentReplacesIt() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_000)

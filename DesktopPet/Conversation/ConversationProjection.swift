@@ -90,6 +90,9 @@ struct ConversationHistoryProjection {
             {
                 messages[index].finalizedAt = now
             }
+        }
+
+        if isTerminal {
             trackedTurnID = nil
             currentResponseMessageID = nil
         }

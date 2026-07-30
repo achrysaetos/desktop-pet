@@ -220,6 +220,7 @@ final class ConversationProjectionTests: XCTestCase {
             responseText: { "An older untracked response." },
             now: start
         )
+        XCTAssertNotNil(projection.currentResponseMessageID)
         projection.consume(
             state(
                 taskID: "task",
@@ -232,6 +233,7 @@ final class ConversationProjectionTests: XCTestCase {
             now: start.addingTimeInterval(1)
         )
 
+        XCTAssertNil(projection.currentResponseMessageID)
         XCTAssertEqual(projection.nextTransition(after: start.addingTimeInterval(2)), nil)
         XCTAssertEqual(
             projection.visibleMessages(at: start.addingTimeInterval(31)).map(\.text),
