@@ -83,6 +83,61 @@ final class LiveVoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testPersonaChangeAfterStartAppliesOnlyToTheNextSession() async {
+        let harness = VoiceCoordinatorHarness()
+        harness.coordinator.setPreferredPersona(.maple)
+
+        XCTAssertTrue(
+            harness.coordinator.start(
+                threadID: "thread-1",
+                remote: harness.remote
+            )
+        )
+        let firstHost = harness.hosts[0]
+        await eventually { firstHost.requestOfferCount == 1 }
+        harness.coordinator.setPreferredPersona(.cove)
+        firstHost.resolveOffer(.success("first-offer"))
+        await eventually { harness.remote.startRequests.count == 1 }
+
+        XCTAssertEqual(harness.remote.startRequests[0].voice, .maple)
+
+        harness.remote.resolveStart(.failure(.unavailable))
+        await eventually { firstHost.stopLocalMediaCount == 1 }
+        firstHost.resolveLocalStop(.success(()))
+        await eventually { harness.remote.stopRequests == ["thread-1"] }
+        harness.remote.resolveStop(.success(()))
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .requested),
+            selectedThreadID: "thread-1"
+        )
+        await eventually { harness.coordinator.presentation.canRetry }
+
+        let secondRemote = FakeLiveVoiceRemote()
+        XCTAssertTrue(
+            harness.coordinator.start(
+                threadID: "thread-1",
+                remote: secondRemote
+            )
+        )
+        let secondHost = harness.hosts[1]
+        await eventually { secondHost.requestOfferCount == 1 }
+        secondHost.resolveOffer(.success("second-offer"))
+        await eventually { secondRemote.startRequests.count == 1 }
+
+        XCTAssertEqual(secondRemote.startRequests[0].voice, .cove)
+
+        secondRemote.resolveStart(.failure(.unavailable))
+        await eventually { secondHost.stopLocalMediaCount == 1 }
+        secondHost.resolveLocalStop(.success(()))
+        await eventually { secondRemote.stopRequests == ["thread-1"] }
+        secondRemote.resolveStop(.success(()))
+        harness.coordinator.consume(
+            .closed(threadID: "thread-1", reason: .requested),
+            selectedThreadID: "thread-1"
+        )
+        await eventually { harness.coordinator.presentation.canRetry }
+    }
+
     func testStartRejectsMissingMediaMountWithoutCreatingEffects() {
         let harness = VoiceCoordinatorHarness(installMount: false)
 
@@ -2702,7 +2757,8 @@ private final class FakeLiveVoiceRemoteSession:
 private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
     private let recordEffect: ((VoiceCleanupEffect) -> Void)?
     let session: FakeLiveVoiceRemoteSession
-    private(set) var startRequests: [(threadID: String, offerSDP: String)] = []
+    private(set) var startRequests:
+        [(threadID: String, offerSDP: String, voice: LiveVoicePersona)] = []
     private var admissionContinuation:
         CheckedContinuation<any LiveVoiceRemoteSession, any Error>?
 
@@ -2723,10 +2779,11 @@ private final class FakeLiveVoiceRemote: LiveVoiceRemoteServing {
 
     func openRealtime(
         threadID: String,
-        offerSDP: String
+        offerSDP: String,
+        voice: LiveVoicePersona
     ) async throws -> any LiveVoiceRemoteSession {
         recordEffect?(.remoteStart)
-        startRequests.append((threadID, offerSDP))
+        startRequests.append((threadID, offerSDP, voice))
         session.bind(threadID: threadID)
         return try await withCheckedThrowingContinuation {
             admissionContinuation = $0

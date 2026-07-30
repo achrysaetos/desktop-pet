@@ -53,6 +53,7 @@ final class LiveVoiceIntegrationTests: XCTestCase {
                 "threadId": .string(fixture.threadID),
                 "version": .string("v3"),
                 "outputModality": .string("audio"),
+                "voice": .string("cove"),
                 "transport": .object([
                     "type": .string("webrtc"),
                     "sdp": .string(LiveVoiceIntegrationFixture.offerSDP),

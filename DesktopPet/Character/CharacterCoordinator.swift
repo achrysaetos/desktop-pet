@@ -146,6 +146,9 @@ final class CharacterCoordinator: NSObject {
             _ = preferencesStore.save(preferences)
         }
         super.init()
+        session.liveVoice.setPreferredPersona(
+            preferences.avatar.liveVoicePersona
+        )
         configureShell()
     }
 
@@ -696,6 +699,7 @@ final class CharacterCoordinator: NSObject {
     private func selectAvatar(_ avatar: CharacterAvatar) {
         guard preferences.avatar != avatar else { return }
         preferences.avatar = avatar
+        session.liveVoice.setPreferredPersona(avatar.liveVoicePersona)
         persistPreferences()
         publishCurrentState()
     }

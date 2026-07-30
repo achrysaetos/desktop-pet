@@ -11,6 +11,8 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     @Published private(set) var presentation: LiveVoicePresentation
 
+    private(set) var preferredPersona: LiveVoicePersona
+
     var state: LiveVoiceState {
         presentation.state
     }
@@ -122,6 +124,7 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         let generation: UInt64
         let threadID: String
+        let voice: LiveVoicePersona
         let remote: any LiveVoiceRemoteServing
         var host: (any VoiceMediaHosting)?
 
@@ -165,11 +168,13 @@ final class LiveVoiceCoordinator: ObservableObject {
         init(
             generation: UInt64,
             threadID: String,
+            voice: LiveVoicePersona,
             remote: any LiveVoiceRemoteServing,
             host: any VoiceMediaHosting
         ) {
             self.generation = generation
             self.threadID = threadID
+            self.voice = voice
             self.remote = remote
             self.host = host
         }
@@ -213,7 +218,8 @@ final class LiveVoiceCoordinator: ObservableObject {
         negotiationTimeout: Duration = .seconds(20),
         stopTimeout: Duration = .seconds(2),
         captionPublishInterval: Duration = .milliseconds(100),
-        speechTail: Duration = .milliseconds(300)
+        speechTail: Duration = .milliseconds(300),
+        preferredPersona: LiveVoicePersona = .cove
     ) {
         self.hostFactory = hostFactory
         self.sleeper = sleeper
@@ -221,11 +227,16 @@ final class LiveVoiceCoordinator: ObservableObject {
         self.stopTimeout = stopTimeout
         self.captionPublishInterval = captionPublishInterval
         self.speechTail = speechTail
+        self.preferredPersona = preferredPersona
         presentation = LiveVoicePresentation(
             state: .unavailable(.notConnected),
             userCaption: nil,
             assistantCaption: nil
         )
+    }
+
+    func setPreferredPersona(_ persona: LiveVoicePersona) {
+        preferredPersona = persona
     }
 
     deinit {
@@ -362,6 +373,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         let createdSession = Session(
             generation: acceptedGeneration,
             threadID: threadID,
+            voice: preferredPersona,
             remote: remote,
             host: createdHost
         )
@@ -854,7 +866,8 @@ final class LiveVoiceCoordinator: ObservableObject {
                 do {
                     let admitted = try await session.remote.openRealtime(
                         threadID: session.threadID,
-                        offerSDP: offerSDP
+                        offerSDP: offerSDP,
+                        voice: session.voice
                     )
                     return .success(admitted)
                 } catch {

@@ -268,7 +268,8 @@ actor CodexAppServer {
 
     func openRealtime(
         threadID: String,
-        offerSDP: String
+        offerSDP: String,
+        voice: LiveVoicePersona
     ) async throws -> any LiveVoiceRemoteSession {
         let connectionEpoch = try requireConnection()
         guard realtimeAvailable else {
@@ -278,7 +279,8 @@ actor CodexAppServer {
             method: "thread/realtime/start",
             params: try CodexRequestFactory.startRealtimeParams(
                 threadID: threadID,
-                offerSDP: offerSDP
+                offerSDP: offerSDP,
+                voice: voice
             ),
             connectionEpoch: connectionEpoch
         )

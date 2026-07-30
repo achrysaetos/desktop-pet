@@ -23,7 +23,8 @@ enum CodexRequestFactory {
 
     static func startRealtimeParams(
         threadID: String,
-        offerSDP: String
+        offerSDP: String,
+        voice: LiveVoicePersona
     ) throws -> JSONValue {
         guard RealtimeLimits.isWithin(offerSDP, byteLimit: RealtimeLimits.sdpBytes) else {
             throw RealtimeRequestError.offerSDPTooLarge(maximumBytes: RealtimeLimits.sdpBytes)
@@ -32,6 +33,7 @@ enum CodexRequestFactory {
             "threadId": .string(threadID),
             "version": .string("v3"),
             "outputModality": .string("audio"),
+            "voice": .string(voice.rawValue),
             "transport": .object([
                 "type": .string("webrtc"),
                 "sdp": .string(offerSDP),
