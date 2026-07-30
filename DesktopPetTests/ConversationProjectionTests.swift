@@ -559,6 +559,84 @@ final class ConversationProjectionTests: XCTestCase {
         )
     }
 
+    func testCurrentResponseIdentityClearsAtTerminalAndTaskReplacement() throws {
+        var projection = ConversationHistoryProjection()
+        let start = Date(timeIntervalSinceReferenceDate: 11_100)
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "first-turn",
+                revision: 1
+            ),
+            responseText: { "First response." },
+            now: start
+        )
+        XCTAssertEqual(
+            projection.currentResponseMessageID,
+            try XCTUnwrap(projection.visibleMessages(at: start).first).id
+        )
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: nil,
+                revision: 1,
+                health: .ready,
+                turnStatus: .completed
+            ),
+            responseText: { "" },
+            now: start.addingTimeInterval(1)
+        )
+        XCTAssertNil(projection.currentResponseMessageID)
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "second-turn",
+                revision: 2,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Reading next file…" },
+            now: start.addingTimeInterval(2)
+        )
+        XCTAssertEqual(projection.liveStatus?.text, "Reading next file…")
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "second-turn",
+                revision: 3
+            ),
+            responseText: { "Second response." },
+            now: start.addingTimeInterval(3)
+        )
+        XCTAssertNotNil(projection.currentResponseMessageID)
+
+        projection.consume(
+            state(
+                taskID: "replacement-task",
+                turnID: "replacement-turn",
+                revision: 3,
+                activityRevision: 2,
+                activeToolCount: 1
+            ),
+            responseText: {
+                XCTFail("An unchanged response revision must not be reread.")
+                return ""
+            },
+            activityText: { "Starting replacement…" },
+            now: start.addingTimeInterval(4)
+        )
+        XCTAssertNil(projection.currentResponseMessageID)
+        XCTAssertTrue(
+            projection.visibleMessages(at: start.addingTimeInterval(4)).isEmpty
+        )
+        XCTAssertEqual(projection.liveStatus?.text, "Starting replacement…")
+    }
+
     private func state(
         taskID: String?,
         turnID: String?,

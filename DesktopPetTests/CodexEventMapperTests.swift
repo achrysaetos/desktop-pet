@@ -23,6 +23,23 @@ final class CodexEventMapperTests: XCTestCase {
         )
     }
 
+    func testRawReasoningTextDeltaWithSensitivePayloadIsIgnored() throws {
+        XCTAssertEqual(
+            try CodexEventMapper.map(
+                method: "item/reasoning/textDelta",
+                params: .object([
+                    "threadId": .string("thread-1"),
+                    "turnId": .string("turn-1"),
+                    "itemId": .string("reasoning-1"),
+                    "delta": .string(
+                        "SENSITIVE_REASONING_SENTINEL_DO_NOT_SURFACE"
+                    ),
+                ])
+            ),
+            .ignored
+        )
+    }
+
     func testMapsAgentDeltaAndTurnStart() throws {
         XCTAssertEqual(
             try CodexEventMapper.map(

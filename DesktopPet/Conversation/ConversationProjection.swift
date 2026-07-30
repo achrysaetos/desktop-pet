@@ -17,7 +17,7 @@ struct ConversationHistoryProjection {
     private var responseRevision: UInt64?
     private var activityRevision: UInt64?
     private var cachedActivityText = ""
-    private var responseMessageID: UUID?
+    private(set) var currentResponseMessageID: UUID?
     private var trackedTurnID: String?
     private var messages: [ConversationDisplayMessage] = []
     private(set) var liveStatus: ConversationDisplayMessage?
@@ -32,7 +32,7 @@ struct ConversationHistoryProjection {
             taskID = state.taskID
             activityRevision = nil
             cachedActivityText = ""
-            responseMessageID = nil
+            currentResponseMessageID = nil
             trackedTurnID = nil
             messages.removeAll()
             liveStatus = nil
@@ -56,12 +56,14 @@ struct ConversationHistoryProjection {
             responseRevision = state.responseRevision
             let response = responseText()
             if response.isEmpty {
-                responseMessageID = nil
+                currentResponseMessageID = nil
             } else {
                 materializedNonemptyResponse = true
                 if
-                    let responseMessageID,
-                    let index = messages.firstIndex(where: { $0.id == responseMessageID })
+                    let currentResponseMessageID,
+                    let index = messages.firstIndex(
+                        where: { $0.id == currentResponseMessageID }
+                    )
                 {
                     messages[index].text = response
                 } else {
@@ -72,7 +74,7 @@ struct ConversationHistoryProjection {
                         finalizedAt: nil,
                         opacity: 1
                     )
-                    responseMessageID = message.id
+                    currentResponseMessageID = message.id
                     messages = [message]
                 }
             }
@@ -80,14 +82,16 @@ struct ConversationHistoryProjection {
 
         if isTrackedTurnTerminal || (isTerminal && materializedNonemptyResponse) {
             if
-                let responseMessageID,
-                let index = messages.firstIndex(where: { $0.id == responseMessageID }),
+                let currentResponseMessageID,
+                let index = messages.firstIndex(
+                    where: { $0.id == currentResponseMessageID }
+                ),
                 messages[index].finalizedAt == nil
             {
                 messages[index].finalizedAt = now
             }
             trackedTurnID = nil
-            responseMessageID = nil
+            currentResponseMessageID = nil
         }
 
         updateStatus(for: state, now: now)
@@ -106,8 +110,9 @@ struct ConversationHistoryProjection {
     }
 
     mutating func presentLatest(_ message: ConversationDisplayMessage) {
-        responseMessageID = nil
+        currentResponseMessageID = message.id
         messages = [message]
+        liveStatus = nil
     }
 
     mutating func nextTransition(after now: Date) -> Date? {
@@ -146,7 +151,7 @@ struct ConversationHistoryProjection {
         switch state.health {
         case .connecting:
             text = "Connecting…"
-        case .working where responseMessageID == nil:
+        case .working where currentResponseMessageID == nil:
             if !cachedActivityText.isEmpty {
                 text = cachedActivityText
             } else {
