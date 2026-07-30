@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class CharacterPanelTests: XCTestCase {
+    func testCoordinatorSynchronizesLoadedAndSelectedAvatarVoicePersona() throws {
+        let fixture = CharacterPanelCoordinatorFixture(
+            preferences: CharacterPreferences(avatar: .male)
+        )
+        defer { fixture.dispose() }
+
+        XCTAssertEqual(fixture.voice.preferredPersona, .cove)
+
+        let menu = try statusMenu(of: fixture.coordinator)
+        menu.delegate?.menuNeedsUpdate?(menu)
+        let characterMenu = try XCTUnwrap(
+            menuItem("Character", in: menu).submenu
+        )
+        let avatarMenu = try XCTUnwrap(
+            menuItem("Avatar", in: characterMenu).submenu
+        )
+        avatarMenu.performActionForItem(
+            at: try XCTUnwrap(
+                avatarMenu.items.firstIndex { $0.title == "Female" }
+            )
+        )
+
+        XCTAssertEqual(fixture.voice.preferredPersona, .maple)
+    }
+
     func testStatusMenuStartsEmptyAndPopulatesOnlyWhenDelegateRequestsUpdate() throws {
         let fixture = CharacterPanelCoordinatorFixture()
         defer { fixture.dispose() }
@@ -256,7 +281,7 @@ private final class CharacterPanelCoordinatorFixture {
         recorder.hosts
     }
 
-    init() {
+    init(preferences: CharacterPreferences = CharacterPreferences()) {
         let recorder = recorder
         voice = LiveVoiceCoordinator(
             hostFactory: { generation, mount, eventHandler in
@@ -279,7 +304,9 @@ private final class CharacterPanelCoordinatorFixture {
         coordinator = CharacterCoordinator(
             session: session,
             attentionPanelController: attentionPanelController,
-            preferencesStore: CharacterPanelPreferencesStore(),
+            preferencesStore: CharacterPanelPreferencesStore(
+                preferences: preferences
+            ),
             legacyPositionStore: CharacterPanelLegacyPositionStore(),
             bundle: Bundle(for: CharacterPanelTests.self)
         )
@@ -314,8 +341,14 @@ private final class CharacterPanelPetPreferencesStore:
 }
 
 private final class CharacterPanelPreferencesStore: CharacterPreferencesStoring {
+    private let preferences: CharacterPreferences
+
+    init(preferences: CharacterPreferences = CharacterPreferences()) {
+        self.preferences = preferences
+    }
+
     func load() -> CharacterPreferences {
-        CharacterPreferences()
+        preferences
     }
 
     func save(_: CharacterPreferences) -> Bool {

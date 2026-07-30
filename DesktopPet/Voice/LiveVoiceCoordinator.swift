@@ -11,6 +11,8 @@ final class LiveVoiceCoordinator: ObservableObject {
 
     @Published private(set) var presentation: LiveVoicePresentation
 
+    private(set) var preferredPersona: LiveVoicePersona
+
     var state: LiveVoiceState {
         presentation.state
     }
@@ -213,7 +215,8 @@ final class LiveVoiceCoordinator: ObservableObject {
         negotiationTimeout: Duration = .seconds(20),
         stopTimeout: Duration = .seconds(2),
         captionPublishInterval: Duration = .milliseconds(100),
-        speechTail: Duration = .milliseconds(300)
+        speechTail: Duration = .milliseconds(300),
+        preferredPersona: LiveVoicePersona = .cove
     ) {
         self.hostFactory = hostFactory
         self.sleeper = sleeper
@@ -221,11 +224,16 @@ final class LiveVoiceCoordinator: ObservableObject {
         self.stopTimeout = stopTimeout
         self.captionPublishInterval = captionPublishInterval
         self.speechTail = speechTail
+        self.preferredPersona = preferredPersona
         presentation = LiveVoicePresentation(
             state: .unavailable(.notConnected),
             userCaption: nil,
             assistantCaption: nil
         )
+    }
+
+    func setPreferredPersona(_ persona: LiveVoicePersona) {
+        preferredPersona = persona
     }
 
     deinit {
