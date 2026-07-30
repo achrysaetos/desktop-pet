@@ -204,7 +204,8 @@ final class CodexAppServerTests: XCTestCase {
         let open = Task {
             try await server.openRealtime(
                 threadID: "thread-voice",
-                offerSDP: "v=0\r\no=desktop-pet"
+                offerSDP: "v=0\r\no=desktop-pet",
+                voice: .maple
             )
         }
         let startValue = await outgoing.next()
@@ -221,6 +222,7 @@ final class CodexAppServerTests: XCTestCase {
                 "threadId": .string("thread-voice"),
                 "version": .string("v3"),
                 "outputModality": .string("audio"),
+                "voice": .string("maple"),
                 "transport": .object([
                     "type": .string("webrtc"),
                     "sdp": .string("v=0\r\no=desktop-pet"),
@@ -272,7 +274,8 @@ final class CodexAppServerTests: XCTestCase {
             let open = Task {
                 try await server.openRealtime(
                     threadID: "thread-invalid",
-                    offerSDP: "offer"
+                    offerSDP: "offer",
+                    voice: .cove
                 )
             }
             let value = await outgoing.next()
@@ -324,7 +327,8 @@ final class CodexAppServerTests: XCTestCase {
         let realtime = Task {
             let session = try await server.openRealtime(
                 threadID: "thread-realtime",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
             try await session.waitUntilStarted()
         }
@@ -373,7 +377,8 @@ final class CodexAppServerTests: XCTestCase {
         let open = Task {
             try await server.openRealtime(
                 threadID: "thread-realtime",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
         }
         let requestValue = await outgoing.next()
@@ -424,7 +429,8 @@ final class CodexAppServerTests: XCTestCase {
         let open = Task {
             let session = try await server.openRealtime(
                 threadID: "thread-stalled",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
             await completion.markComplete()
             return session
@@ -478,7 +484,8 @@ final class CodexAppServerTests: XCTestCase {
             defer { openFinished.fulfill() }
             _ = try await server.openRealtime(
                 threadID: "thread-stalled",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
         }
         let data = await sendController.waitForSuspendedData()
@@ -847,7 +854,8 @@ final class CodexAppServerTests: XCTestCase {
         do {
             _ = try await server.openRealtime(
                 threadID: "thread",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
             XCTFail("Expected text-only realtime unavailability")
         } catch let error as RealtimeRequestError {
@@ -865,7 +873,8 @@ final class CodexAppServerTests: XCTestCase {
         do {
             _ = try await server.openRealtime(
                 threadID: "thread",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
             XCTFail("Expected unavailable realtime start")
         } catch let error as RealtimeRequestError {
@@ -930,7 +939,8 @@ final class CodexAppServerTests: XCTestCase {
         let open = Task {
             try await server.openRealtime(
                 threadID: "thread",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
         }
         let startValue = await outgoing.next()
@@ -980,7 +990,8 @@ final class CodexAppServerTests: XCTestCase {
         let open = Task {
             try await server.openRealtime(
                 threadID: "old-thread",
-                offerSDP: "offer"
+                offerSDP: "offer",
+                voice: .cove
             )
         }
         let startValue = await outgoing.next()

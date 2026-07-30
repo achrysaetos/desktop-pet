@@ -124,6 +124,7 @@ final class LiveVoiceCoordinator: ObservableObject {
 
         let generation: UInt64
         let threadID: String
+        let voice: LiveVoicePersona
         let remote: any LiveVoiceRemoteServing
         var host: (any VoiceMediaHosting)?
 
@@ -167,11 +168,13 @@ final class LiveVoiceCoordinator: ObservableObject {
         init(
             generation: UInt64,
             threadID: String,
+            voice: LiveVoicePersona,
             remote: any LiveVoiceRemoteServing,
             host: any VoiceMediaHosting
         ) {
             self.generation = generation
             self.threadID = threadID
+            self.voice = voice
             self.remote = remote
             self.host = host
         }
@@ -370,6 +373,7 @@ final class LiveVoiceCoordinator: ObservableObject {
         let createdSession = Session(
             generation: acceptedGeneration,
             threadID: threadID,
+            voice: preferredPersona,
             remote: remote,
             host: createdHost
         )
@@ -862,7 +866,8 @@ final class LiveVoiceCoordinator: ObservableObject {
                 do {
                     let admitted = try await session.remote.openRealtime(
                         threadID: session.threadID,
-                        offerSDP: offerSDP
+                        offerSDP: offerSDP,
+                        voice: session.voice
                     )
                     return .success(admitted)
                 } catch {

@@ -1244,7 +1244,8 @@ private actor ConversationPanelTestService: CodexServing {
     }
     func openRealtime(
         threadID: String,
-        offerSDP: String
+        offerSDP: String,
+        voice: LiveVoicePersona
     ) async throws -> any LiveVoiceRemoteSession {
         ConversationPanelVoiceRemoteSession()
     }

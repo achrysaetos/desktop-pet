@@ -367,7 +367,8 @@ private final class CharacterPanelLegacyPositionStore: CharacterLegacyPositionSt
 private struct CharacterPanelVoiceRemote: LiveVoiceRemoteServing {
     func openRealtime(
         threadID _: String,
-        offerSDP _: String
+        offerSDP _: String,
+        voice _: LiveVoicePersona
     ) async throws -> any LiveVoiceRemoteSession {
         CharacterPanelVoiceRemoteSession()
     }

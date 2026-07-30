@@ -381,6 +381,8 @@ final class PetSessionTests: XCTestCase {
         await eventually {
             await service.realtimeStartRequests.count == 1
         }
+        let realtimeStartRequest = await service.realtimeStartRequests.first
+        XCTAssertEqual(realtimeStartRequest?.voice, .cove)
 
         let answerEmission = Task {
             await service.emit(
@@ -3879,6 +3881,7 @@ private actor FakeCodexService: CodexServing {
     struct RealtimeStartRequest: Sendable, Equatable {
         let threadID: String
         let offerSDP: String
+        let voice: LiveVoicePersona
     }
 
     private struct RemoteSession: LiveVoiceRemoteSession {
@@ -4196,11 +4199,16 @@ private actor FakeCodexService: CodexServing {
 
     func openRealtime(
         threadID: String,
-        offerSDP: String
+        offerSDP: String,
+        voice: LiveVoicePersona
     ) async throws -> any LiveVoiceRemoteSession {
         await actionLog?.record("remote.start")
         realtimeStartRequests.append(
-            RealtimeStartRequest(threadID: threadID, offerSDP: offerSDP)
+            RealtimeStartRequest(
+                threadID: threadID,
+                offerSDP: offerSDP,
+                voice: voice
+            )
         )
         return RemoteSession(service: self, threadID: threadID)
     }

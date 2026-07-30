@@ -123,7 +123,8 @@ enum VoiceStartEligibility: Equatable, Sendable {
 protocol LiveVoiceRemoteServing: Sendable {
     func openRealtime(
         threadID: String,
-        offerSDP: String
+        offerSDP: String,
+        voice: LiveVoicePersona
     ) async throws -> any LiveVoiceRemoteSession
 }
 
