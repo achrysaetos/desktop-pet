@@ -278,7 +278,8 @@ actor CodexAppServer {
             method: "thread/realtime/start",
             params: try CodexRequestFactory.startRealtimeParams(
                 threadID: threadID,
-                offerSDP: offerSDP
+                offerSDP: offerSDP,
+                voice: .cove
             ),
             connectionEpoch: connectionEpoch
         )

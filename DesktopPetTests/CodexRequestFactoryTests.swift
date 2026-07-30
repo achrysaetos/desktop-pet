@@ -38,7 +38,8 @@ final class CodexRequestFactoryTests: XCTestCase {
     func testRealtimeStartAndStopRequestsUseOnlyV3WebRTCFields() throws {
         let start = try CodexRequestFactory.startRealtimeParams(
             threadID: "thread-1",
-            offerSDP: "v=0\r\n"
+            offerSDP: "v=0\r\n",
+            voice: .cove
         )
         XCTAssertEqual(
             start,
@@ -46,6 +47,7 @@ final class CodexRequestFactoryTests: XCTestCase {
                 "threadId": .string("thread-1"),
                 "version": .string("v3"),
                 "outputModality": .string("audio"),
+                "voice": .string("cove"),
                 "transport": .object([
                     "type": .string("webrtc"),
                     "sdp": .string("v=0\r\n"),
@@ -56,7 +58,6 @@ final class CodexRequestFactoryTests: XCTestCase {
             "model",
             "prompt",
             "realtimeSessionId",
-            "voice",
             "includeStartupContext",
             "initialItems",
             "clientManagedHandoffs",
@@ -71,19 +72,36 @@ final class CodexRequestFactoryTests: XCTestCase {
         )
     }
 
+    func testRealtimeStartIncludesExactRequestedVoice() throws {
+        for (voice, rawValue) in [
+            (LiveVoicePersona.cove, "cove"),
+            (LiveVoicePersona.maple, "maple"),
+        ] {
+            let params = try CodexRequestFactory.startRealtimeParams(
+                threadID: "thread-1",
+                offerSDP: "v=0\r\n",
+                voice: voice
+            )
+
+            XCTAssertEqual(params["voice"], .string(rawValue))
+        }
+    }
+
     func testRealtimeStartEnforcesTheExactSDPByteBoundary() throws {
         let maximumSDP = String(repeating: "s", count: 256 * 1024)
         XCTAssertNoThrow(
             try CodexRequestFactory.startRealtimeParams(
                 threadID: "thread-1",
-                offerSDP: maximumSDP
+                offerSDP: maximumSDP,
+                voice: .cove
             )
         )
 
         XCTAssertThrowsError(
             try CodexRequestFactory.startRealtimeParams(
                 threadID: "thread-1",
-                offerSDP: maximumSDP + "s"
+                offerSDP: maximumSDP + "s",
+                voice: .cove
             )
         ) { error in
             XCTAssertEqual(

@@ -4,6 +4,11 @@ enum LiveVoiceDisclosure {
     static let currentID = "codex-0.145.0-sqlite-v1"
 }
 
+enum LiveVoicePersona: String, Equatable, Sendable {
+    case cove
+    case maple
+}
+
 enum LiveVoiceAvailability: Equatable, Sendable {
     case available
     case unavailable(LiveVoiceUnavailableReason)
