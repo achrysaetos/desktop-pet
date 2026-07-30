@@ -40,12 +40,10 @@ export const GENERATED_MOTIONS = [
   { id: "female_dance_v", label: "Female Dance V", path: "dances/female-v.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["female"] },
   { id: "male_dance_i", label: "Male Dance I", path: "dances/male-i.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["male"] },
   { id: "male_dance_ii", label: "Male Dance II", path: "dances/male-ii.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["male"] },
-  { id: "arms_dance", label: "Arms Hip Hop Dance", path: "motions/arms_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
 ] as const;
 
 export const GENERATED_QUARANTINED_MOTIONS = [
   { id: "hand_raising", label: "Hand Raising", path: "motions-v2/Hand Raising.vrma", role: "oneShot", loop: "once" },
   { id: "victory", label: "Victory", path: "motions-v2/Victory.vrma", role: "oneShot", loop: "once" },
-  { id: "snake_dance", label: "Snake Hip Hop Dance", path: "motions/snake_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
   { id: "idle_transition", label: "Idle Transition", path: "motions-v2/Idle Transition.vrma", role: "oneShot", loop: "once" },
 ] as const;

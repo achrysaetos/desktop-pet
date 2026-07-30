@@ -116,6 +116,13 @@ export function validateManifest(manifest) {
     )) return;
     validateId(errors, motion.id, `${name}.id`);
     validatePath(errors, motion.path, `${name}.path`);
+    if (
+      typeof motion.path === "string" &&
+      !motion.path.startsWith("motions-v2/") &&
+      !motion.path.startsWith("dances/")
+    ) {
+      errors.push(`${name}.path must use motions-v2/ or dances/`);
+    }
     if (typeof motion.label !== "string" || motion.label.length === 0) {
       errors.push(`${name}.label must be a non-empty string`);
     }
@@ -282,7 +289,6 @@ export function renderArtifacts(manifest, manifestSha256) {
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/dances",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/production.html",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/character.js",

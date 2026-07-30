@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import manifest from "../asset-manifest.json" with { type: "json" };
 import { renderArtifacts } from "./sync-asset-manifest.mjs";
@@ -6,6 +6,13 @@ import { renderArtifacts } from "./sync-asset-manifest.mjs";
 const root = new URL("../", import.meta.url);
 
 describe("production character build contract", () => {
+  it("does not retain the retired legacy motion source root", async () => {
+    const retiredMotionRoot = ["public", "motions", ""].join("/");
+    await expect(
+      access(new URL(retiredMotionRoot, root)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("uses a production-only HTML entry with the exact CSP and no controls", async () => {
     const html = await readFile(new URL("production.html", root), "utf8");
     expect(html).toContain("default-src 'none'");

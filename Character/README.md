@@ -16,8 +16,10 @@ npm run dev
 Vite prints the local URL, normally `http://localhost:5173/`. The page starts
 with the female avatar playing Standard Idle. The remaining production motion
 buttons are one-shots and return to Standard Idle when finished. Use this page
-to audition every production motion on both the Female and Male avatars before
-accepting an asset for packaging.
+to audition shared production motions on both avatars, female dances only on
+Female, and male dances only on Male before accepting an asset for packaging.
+All motion buttons remain visible while motions incompatible with the selected
+avatar are disabled.
 
 ## Verify
 
@@ -74,11 +76,11 @@ incidental content from entering the application bundle. Xcode never runs
 Two-avatar motion audition (`npm run dev`):
 
 1. On Female, inspect Standard Idle for a clean loop seam. Starting from
-   Standard Idle each time, play every one-shot through its entry, full body,
-   and return seam.
-2. Repeat the complete pass on Male. Reject obvious foot sliding, persistent
-   root displacement, hand/body intersections, camera clipping, broken
-   retargeting, or an unacceptable idle seam on either avatar.
+   Standard Idle each time, play every shared one-shot and female dance through
+   its entry, full body, and return seam.
+2. Repeat the shared one-shots and male dances on Male. Reject obvious foot
+   sliding, persistent root displacement, hand/body intersections, camera
+   clipping, broken retargeting, or an unacceptable idle seam on either avatar.
 3. Select the other avatar and confirm replacement completes without a page
    reload. Rapidly alternate avatar selections and motion buttons; transitions
    must not snap, an old avatar must never arrive late, and only the latest
@@ -96,7 +98,7 @@ from the runtime catalog, manifest-approved production copy list, Xcode
 resource lists, and application bundle. Do not compensate for a rejected asset
 with asset-specific pose fixes, private transitions, or root correction.
 
-The files under `public/models/`, `public/motions/`, and `public/motions-v2/`
+The files under `public/models/`, `public/motions-v2/`, and `public/dances/`
 are immutable inputs. The development build can serve all manifest sources for
 audition, while production and Xcode packaging copy only manifest-approved
 production assets without modifying them.
@@ -107,9 +109,10 @@ The desktop integration keeps motion selection declarative. Standard Idle is
 the normal persistent loop. Pointer entry, prolonged ready quiet, prolonged
 silent work, requests, completion, failure, and explicit exceptional success
 may select bounded weighted one-shots from the behavior policy. Reduced Motion
-suppresses those reactions. Manual Dancing remains a separate explicit mode.
-Replacing or quarantining a motion requires manifest and policy changes rather
-than renderer branches.
+suppresses those reactions. Manual Dancing remains a separate explicit mode:
+it selects compatible dances with equal weight and avoids the most recently
+started dance when another compatible dance exists. Replacing or quarantining
+a motion requires manifest and policy changes rather than renderer branches.
 
 The Hand Raising asset is quarantined because its raised hand clips outside the
 camera frame. Its request pool is intentionally empty: request events are
@@ -117,9 +120,8 @@ consumed without a selector draw, fallback motion, or preemption of active
 ambient, dance, or semantic body work. An accepted replacement must pass the
 same two-avatar audition before restoring that reaction.
 
-Victory and Snake Hip Hop Dance are also quarantined for camera clipping.
-Exceptional success therefore samples only Fist Pump or Clapping, while Manual
-Dancing continuously repeats the sole accepted dance, Arms Hip Hop Dance.
+Victory is also quarantined for camera clipping. Exceptional success therefore
+samples only Fist Pump or Clapping.
 
 Production resources are generated from the tracked sources and committed under
 `Embedded/` for deterministic native packaging. Generated `dist/`,

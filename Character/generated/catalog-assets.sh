@@ -1,4 +1,4 @@
-manifest_sha256='9be4094558c6187c9af20b7d06e3dc48d955415f02fe9b0438768780b994a575'
+manifest_sha256='f337f9114ee9c6788ca7b2678a849fc101c8cef0ed461fd8a01b69d6b4cc05cd'
 catalog_files=(
   "models/female.vrm"
   "models/male.vrm"
@@ -36,5 +36,4 @@ catalog_files=(
   "dances/female-v.vrma"
   "dances/male-i.vrma"
   "dances/male-ii.vrma"
-  "motions/arms_hip_hop_dance.vrma"
 )

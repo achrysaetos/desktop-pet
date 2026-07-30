@@ -26,7 +26,6 @@ const productionIds = [
   "fist_pump", "clapping",
   "female_dance_i", "female_dance_ii", "female_dance_iii",
   "female_dance_iv", "female_dance_v", "male_dance_i", "male_dance_ii",
-  "arms_dance",
 ];
 
 function validSpecializedManifest() {
@@ -69,7 +68,7 @@ function validSpecializedManifest() {
 }
 
 describe("asset manifest", () => {
-  it("contains one persistent idle, thirty five production motions, and four quarantines", () => {
+  it("contains one persistent idle, thirty four production motions, and three quarantines", () => {
     expect(validateManifest(manifest)).toEqual([]);
     expect(manifest.motions.filter(({ availability }) => availability === "production")
       .map(({ id }) => id)).toEqual(productionIds);
@@ -77,7 +76,6 @@ describe("asset manifest", () => {
       .map(({ id }) => id)).toEqual([
         "hand_raising",
         "victory",
-        "snake_dance",
         "idle_transition",
       ]);
     expect(manifest.motions.filter(({ role, availability }) =>
@@ -144,6 +142,15 @@ describe("asset manifest", () => {
     );
   });
 
+  it("rejects the retired top-level motion root", () => {
+    const retiredRoot = validSpecializedManifest();
+    retiredRoot.motions[0].path = "motions/legacy.vrma";
+
+    expect(validateManifest(retiredRoot)).toContain(
+      "motions[0].path must use motions-v2/ or dances/",
+    );
+  });
+
   it("renders a stable const catalog", () => {
     expect(renderCatalog(manifest)).toContain("export const GENERATED_MOTIONS");
     expect(renderCatalog(manifest)).toContain('id: "standing_idle"');
@@ -164,18 +171,16 @@ describe("asset manifest", () => {
     expect(artifacts.xcodeOutputs).not.toContain("Hand Raising.vrma");
     expect(artifacts.xcodeInputs).not.toContain("Victory.vrma");
     expect(artifacts.xcodeOutputs).not.toContain("Victory.vrma");
-    expect(artifacts.xcodeInputs).not.toContain("snake_hip_hop_dance.vrma");
-    expect(artifacts.xcodeOutputs).not.toContain("snake_hip_hop_dance.vrma");
     expect(artifacts.xcodeOutputs).toContain(
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/dances",
     );
-    expect(productionAssetPaths(manifest)).toHaveLength(37);
+    expect(productionAssetPaths(manifest)).toHaveLength(36);
   });
 
   it("structurally validates every production motion", async () => {
     const { validateProductionMotionAssets } = await import("./validate-motion-assets.mjs");
 
-    await expect(validateProductionMotionAssets()).resolves.toBe(35);
+    await expect(validateProductionMotionAssets()).resolves.toBe(34);
   }, 30_000);
 
   it("reports invalid manifest records deterministically", () => {
@@ -184,7 +189,7 @@ describe("asset manifest", () => {
       motions: [{
         id: "standing_idle",
         label: "Idle",
-        path: "motions/idle.vrma",
+        path: "motions-v2/Idle.vrma",
         role: "persistent",
         loop: "once",
         availability: "production",

@@ -40,4 +40,3 @@ $(SRCROOT)/Character/public/dances/female-iv.vrma
 $(SRCROOT)/Character/public/dances/female-v.vrma
 $(SRCROOT)/Character/public/dances/male-i.vrma
 $(SRCROOT)/Character/public/dances/male-ii.vrma
-$(SRCROOT)/Character/public/motions/arms_hip_hop_dance.vrma
