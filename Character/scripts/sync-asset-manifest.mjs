@@ -20,18 +20,19 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validateKeys(errors, record, keys, name) {
+function validateKeys(errors, record, requiredKeys, name, optionalKeys = []) {
   if (!isObject(record)) {
     errors.push(`${name} must be an object`);
     return false;
   }
 
+  const allowedKeys = [...requiredKeys, ...optionalKeys];
   for (const key of Object.keys(record)) {
-    if (!keys.includes(key)) {
+    if (!allowedKeys.includes(key)) {
       errors.push(`${name} has unknown key "${key}"`);
     }
   }
-  for (const key of keys) {
+  for (const key of requiredKeys) {
     if (!(key in record)) {
       errors.push(`${name} is missing key "${key}"`);
     }
@@ -99,11 +100,29 @@ export function validateManifest(manifest) {
       errors.push(`${name}.label must be a non-empty string`);
     }
   });
+  const avatarIds = new Set(
+    manifest.avatars
+      .map((avatar) => avatar?.id)
+      .filter((id) => typeof id === "string" && idPattern.test(id)),
+  );
   manifest.motions.forEach((motion, index) => {
     const name = `motions[${index}]`;
-    if (!validateKeys(errors, motion, ["id", "label", "path", "role", "loop", "availability"], name)) return;
+    if (!validateKeys(
+      errors,
+      motion,
+      ["id", "label", "path", "role", "loop", "availability"],
+      name,
+      ["kind", "avatars"],
+    )) return;
     validateId(errors, motion.id, `${name}.id`);
     validatePath(errors, motion.path, `${name}.path`);
+    if (
+      typeof motion.path === "string" &&
+      !motion.path.startsWith("motions-v2/") &&
+      !motion.path.startsWith("dances/")
+    ) {
+      errors.push(`${name}.path must use motions-v2/ or dances/`);
+    }
     if (typeof motion.label !== "string" || motion.label.length === 0) {
       errors.push(`${name}.label must be a non-empty string`);
     }
@@ -125,6 +144,48 @@ export function validateManifest(manifest) {
     if (motion.role === "persistent" && motion.availability !== "production") {
       errors.push(`${name} persistent motions must be production`);
     }
+
+    const hasKind = Object.hasOwn(motion, "kind");
+    const hasAvatars = Object.hasOwn(motion, "avatars");
+    if (hasKind !== hasAvatars) {
+      errors.push(`${name} kind and avatars must appear together`);
+    }
+    if (hasKind && hasAvatars) {
+      if (motion.kind !== "dance") {
+        errors.push(`${name}.kind must be "dance"`);
+      }
+      if (!Array.isArray(motion.avatars) || motion.avatars.length === 0) {
+        errors.push(`${name}.avatars must be a non-empty array`);
+      } else {
+        const seenAvatars = new Set();
+        for (const avatar of motion.avatars) {
+          if (seenAvatars.has(avatar)) {
+            errors.push(
+              `${name}.avatars must not contain duplicate avatar "${avatar}"`,
+            );
+          }
+          seenAvatars.add(avatar);
+          if (!avatarIds.has(avatar)) {
+            errors.push(`${name}.avatars contains unknown avatar "${avatar}"`);
+          }
+        }
+      }
+      if (
+        motion.availability !== "production" ||
+        motion.role !== "oneShot" ||
+        motion.loop !== "once"
+      ) {
+        errors.push(
+          `${name} dance motions must be production one-shots with loop once`,
+        );
+      }
+      if (
+        typeof motion.path === "string" &&
+        !motion.path.startsWith("dances/")
+      ) {
+        errors.push(`${name} dance motions must use dances/`);
+      }
+    }
   });
   validateUnique(errors, manifest.avatars, "id", "avatar");
   validateUnique(errors, manifest.avatars, "path", "avatar");
@@ -136,6 +197,21 @@ export function validateManifest(manifest) {
     .map((motion) => motion.id);
   if (JSON.stringify(productionPersistentIds) !== JSON.stringify(["standing_idle"])) {
     errors.push("production persistent motions must be exactly standing_idle");
+  }
+
+  const productionDanceAvatarIds = new Set(
+    manifest.motions
+      .filter((motion) =>
+        motion?.kind === "dance" &&
+        motion?.availability === "production" &&
+        Array.isArray(motion?.avatars)
+      )
+      .flatMap((motion) => motion.avatars),
+  );
+  for (const avatarId of avatarIds) {
+    if (!productionDanceAvatarIds.has(avatarId)) {
+      errors.push(`avatar "${avatarId}" must have at least one production dance`);
+    }
   }
   return errors;
 }
@@ -163,13 +239,19 @@ export function loadManifest({
 }
 
 function renderEntries(records, fields) {
-  return records.map((record) => `  { ${fields.map((field) => `${field}: ${JSON.stringify(record[field])}`).join(", ")} },`).join("\n");
+  return records.map((record) => {
+    const renderedFields = fields
+      .filter((field) => Object.hasOwn(record, field))
+      .map((field) => `${field}: ${JSON.stringify(record[field])}`);
+    return `  { ${renderedFields.join(", ")} },`;
+  }).join("\n");
 }
 
 export function renderCatalog(manifest) {
   const productionMotions = manifest.motions.filter(({ availability }) => availability === "production");
   const quarantinedMotions = manifest.motions.filter(({ availability }) => availability === "quarantined");
-  return `// This file is generated by scripts/sync-asset-manifest.mjs. Do not edit.\n\nexport const GENERATED_AVATARS = [\n${renderEntries(manifest.avatars, ["id", "label", "path"])}\n] as const;\n\nexport const GENERATED_MOTIONS = [\n${renderEntries(productionMotions, ["id", "label", "path", "role", "loop"])}\n] as const;\n\nexport const GENERATED_QUARANTINED_MOTIONS = [\n${renderEntries(quarantinedMotions, ["id", "label", "path", "role", "loop"])}\n] as const;\n`;
+  const motionFields = ["id", "label", "path", "role", "loop", "kind", "avatars"];
+  return `// This file is generated by scripts/sync-asset-manifest.mjs. Do not edit.\n\nexport const GENERATED_AVATARS = [\n${renderEntries(manifest.avatars, ["id", "label", "path"])}\n] as const;\n\nexport const GENERATED_MOTIONS = [\n${renderEntries(productionMotions, motionFields)}\n] as const;\n\nexport const GENERATED_QUARANTINED_MOTIONS = [\n${renderEntries(quarantinedMotions, motionFields)}\n] as const;\n`;
 }
 
 export function productionAssetPaths(manifest) {
@@ -205,8 +287,8 @@ export function renderArtifacts(manifest, manifestSha256) {
     xcodeOutputs: [
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets",
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/dances",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/models",
-      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/motions-v2",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/production.html",
       "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/assets/character.js",

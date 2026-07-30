@@ -33,12 +33,17 @@ export const GENERATED_MOTIONS = [
   { id: "pouting", label: "Pouting", path: "motions-v2/Pouting.vrma", role: "oneShot", loop: "once" },
   { id: "fist_pump", label: "Fist Pump", path: "motions-v2/Fist Pump.vrma", role: "oneShot", loop: "once" },
   { id: "clapping", label: "Clapping", path: "motions-v2/Clapping.vrma", role: "oneShot", loop: "once" },
-  { id: "arms_dance", label: "Arms Hip Hop Dance", path: "motions/arms_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
+  { id: "female_dance_i", label: "Female Dance I", path: "dances/female-i.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["female"] },
+  { id: "female_dance_ii", label: "Female Dance II", path: "dances/female-ii.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["female"] },
+  { id: "female_dance_iii", label: "Female Dance III", path: "dances/female-iii.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["female"] },
+  { id: "female_dance_iv", label: "Female Dance IV", path: "dances/female-iv.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["female"] },
+  { id: "female_dance_v", label: "Female Dance V", path: "dances/female-v.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["female"] },
+  { id: "male_dance_i", label: "Male Dance I", path: "dances/male-i.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["male"] },
+  { id: "male_dance_ii", label: "Male Dance II", path: "dances/male-ii.vrma", role: "oneShot", loop: "once", kind: "dance", avatars: ["male"] },
 ] as const;
 
 export const GENERATED_QUARANTINED_MOTIONS = [
   { id: "hand_raising", label: "Hand Raising", path: "motions-v2/Hand Raising.vrma", role: "oneShot", loop: "once" },
   { id: "victory", label: "Victory", path: "motions-v2/Victory.vrma", role: "oneShot", loop: "once" },
-  { id: "snake_dance", label: "Snake Hip Hop Dance", path: "motions/snake_hip_hop_dance.vrma", role: "oneShot", loop: "once" },
   { id: "idle_transition", label: "Idle Transition", path: "motions-v2/Idle Transition.vrma", role: "oneShot", loop: "once" },
 ] as const;

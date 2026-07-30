@@ -13,7 +13,7 @@ final class CharacterRuntimeAssetSchemeTests: XCTestCase {
             fixture.modelURL.resolvingSymlinksInPath()
         )
         XCTAssertEqual(
-            resolver.fileURL(for: try url("desktop-pet-asset://runtime/motions/standing_idle.vrma")),
+            resolver.fileURL(for: try url("desktop-pet-asset://runtime/motions-v2/Standard%20Idle.vrma")),
             fixture.motionURL.resolvingSymlinksInPath()
         )
     }
@@ -80,14 +80,14 @@ private struct AssetSchemeFixture {
             .appendingPathComponent("CharacterAssetSchemeTests-\(UUID().uuidString)")
         rootURL = containerURL.appendingPathComponent("Character")
         let modelsURL = rootURL.appendingPathComponent("models")
-        let motionsURL = rootURL.appendingPathComponent("motions")
+        let motionsV2URL = rootURL.appendingPathComponent("motions-v2")
         let assetsURL = rootURL.appendingPathComponent("assets")
         try FileManager.default.createDirectory(
             at: modelsURL,
             withIntermediateDirectories: true
         )
         try FileManager.default.createDirectory(
-            at: motionsURL,
+            at: motionsV2URL,
             withIntermediateDirectories: true
         )
         try FileManager.default.createDirectory(
@@ -95,7 +95,7 @@ private struct AssetSchemeFixture {
             withIntermediateDirectories: true
         )
         modelURL = modelsURL.appendingPathComponent("female.vrm")
-        motionURL = motionsURL.appendingPathComponent("standing_idle.vrma")
+        motionURL = motionsV2URL.appendingPathComponent("Standard Idle.vrma")
         try Data([0x01, 0x02, 0x03]).write(to: modelURL)
         try Data([0x04, 0x05]).write(to: motionURL)
         try Data("html".utf8).write(to: rootURL.appendingPathComponent("production.html"))

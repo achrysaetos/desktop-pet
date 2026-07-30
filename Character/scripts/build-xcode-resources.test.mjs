@@ -36,17 +36,15 @@ describe("Xcode character resource staging", () => {
     const entries = await listEntries(fixture.destination);
     expect(entries).toEqual([
       "assets/",
+      "dances/",
       "models/",
       "motions-v2/",
-      "motions/",
       ...expectedFiles,
     ].sort());
     expect(entries).not.toContain("motions-v2/Idle Transition.vrma");
     expect(entries).not.toContain("motions-v2/Hand Raising.vrma");
     expect(entries).not.toContain("motions-v2/Victory.vrma");
-    expect(entries).not.toContain("motions/snake_hip_hop_dance.vrma");
     expect(entries).not.toContain("dances/Dance A.vrma");
-    expect(entries).not.toContain("motions/talking.vrma");
   });
 
   it("rejects a required source that is a symlink", async () => {

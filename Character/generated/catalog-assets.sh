@@ -1,4 +1,4 @@
-manifest_sha256='90ccb5bbf25101246679b535a3591b91786616bfec646bb4d295f0c3254691ff'
+manifest_sha256='f337f9114ee9c6788ca7b2678a849fc101c8cef0ed461fd8a01b69d6b4cc05cd'
 catalog_files=(
   "models/female.vrm"
   "models/male.vrm"
@@ -29,5 +29,11 @@ catalog_files=(
   "motions-v2/Pouting.vrma"
   "motions-v2/Fist Pump.vrma"
   "motions-v2/Clapping.vrma"
-  "motions/arms_hip_hop_dance.vrma"
+  "dances/female-i.vrma"
+  "dances/female-ii.vrma"
+  "dances/female-iii.vrma"
+  "dances/female-iv.vrma"
+  "dances/female-v.vrma"
+  "dances/male-i.vrma"
+  "dances/male-ii.vrma"
 )

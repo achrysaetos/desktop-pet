@@ -232,54 +232,91 @@ describe("BehaviorDirector", () => {
   });
 
   it("preempts Dancing for semantic work and resumes it afterward", () => {
-    const harness = createHarness();
+    const harness = createHarness({ random: () => 0 });
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+    harness.start(0);
 
     harness.director.dispatchEvent(makeEvent(1n, 1n, "turnFailed"));
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "arms_dance",
+      "female_dance_i",
       "head_shake",
     ]);
     harness.cancel(0);
     expect(harness.director.hasActiveReaction).toBe(true);
     harness.complete(1);
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "arms_dance",
+      "female_dance_i",
       "head_shake",
-      "arms_dance",
+      "female_dance_ii",
     ]);
   });
 
   it("resumes Dancing once when preempting semantic playback is rejected", () => {
-    const harness = createHarness({ accepted: [true, false, true] });
+    const harness = createHarness({
+      accepted: [true, false, true],
+      random: () => 0,
+    });
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+    harness.start(0);
 
     harness.director.dispatchEvent(makeEvent(1n, 1n, "turnFailed"));
 
     expect(harness.cancelReaction).toHaveBeenCalledOnce();
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "arms_dance",
+      "female_dance_i",
       "head_shake",
-      "arms_dance",
+      "female_dance_ii",
     ]);
-    expect(harness.random).toHaveBeenCalledOnce();
+    expect(harness.random).toHaveBeenCalledTimes(3);
     expect(harness.director.hasActiveReaction).toBe(true);
     harness.cancel(0);
     expect(harness.director.hasActiveReaction).toBe(true);
   });
 
-  it("repeats the sole accepted manual dance across completions and sessions", () => {
-    const harness = createHarness();
+  it("cycles female dances without an immediate repeat", () => {
+    const harness = createHarness({ random: () => 0 });
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
+    expect(harness.reactions[0]?.reaction.motion).toBe("female_dance_i");
+    harness.start(0);
     harness.complete(0);
-    expect(harness.reactions.at(-1)?.reaction.motion).toBe("arms_dance");
 
-    harness.director.setSnapshot(makeSnapshot(2n, { dancing: false }));
-    harness.director.setSnapshot(makeSnapshot(3n, { dancing: true }));
+    expect(harness.reactions[1]?.reaction.motion).toBe("female_dance_ii");
+  });
 
-    expect(harness.reactions.at(-1)?.reaction.motion).toBe("arms_dance");
+  it("cycles only male dances for a male avatar", () => {
+    const harness = createHarness({ random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, {
+      avatar: "male",
+      dancing: true,
+    }));
+
+    expect(harness.reactions[0]?.reaction.motion).toBe("male_dance_i");
+    harness.start(0);
+    harness.complete(0);
+
+    expect(harness.reactions[1]?.reaction.motion).toBe("male_dance_ii");
+  });
+
+  it("switches dance pools when the avatar changes", () => {
+    const harness = createHarness({ random: () => 0 });
+    harness.director.setSnapshot(makeSnapshot(1n, {
+      avatar: "female",
+      dancing: true,
+    }));
+    harness.start(0);
+
+    harness.director.setSnapshot(makeSnapshot(2n, {
+      avatar: "male",
+      dancing: true,
+    }));
+
+    expect(harness.cancelReaction).toHaveBeenCalledOnce();
+    expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
+      "female_dance_i",
+      "male_dance_i",
+    ]);
   });
 
   it("does not update no-repeat history until playback reports started", () => {
@@ -314,13 +351,14 @@ describe("BehaviorDirector", () => {
   });
 
   it("does not retry a rejected manual dance", () => {
-    const harness = createHarness({ accepted: [false] });
+    const harness = createHarness({ accepted: [false], random: () => 0 });
 
     harness.director.setSnapshot(makeSnapshot(1n, { dancing: true }));
 
     expect(harness.reactions.map(({ reaction }) => reaction.motion)).toEqual([
-      "arms_dance",
+      "female_dance_i",
     ]);
+    expect(harness.random).toHaveBeenCalledOnce();
     expect(harness.director.hasActiveReaction).toBe(false);
   });
 

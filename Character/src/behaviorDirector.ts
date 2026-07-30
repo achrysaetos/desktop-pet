@@ -5,8 +5,13 @@ import {
   SEMANTIC_EVENT_POOL,
   semanticPriority,
   type MotionPoolId,
+  type WeightedMotion,
 } from "./behaviorPolicy";
-import type { OneShotMotionId } from "./catalog";
+import {
+  danceMotionsForAvatar,
+  type AvatarId,
+  type OneShotMotionId,
+} from "./catalog";
 import type {
   CharacterEvent,
   CharacterSnapshot,
@@ -81,6 +86,8 @@ export class BehaviorDirector {
   private pending: PendingSemantic | null = null;
   private generation = 0;
   private readonly lastStartedByPool = new Map<MotionPoolId, OneShotMotionId>();
+  private readonly lastStartedDanceByAvatar =
+    new Map<AvatarId, OneShotMotionId>();
   private pointerTarget: NormalizedPointer | null = null;
   private pointerGreetingAvailableAt = 0;
   private restlessnessEligibleSince: number | null = null;
@@ -329,13 +336,17 @@ export class BehaviorDirector {
       { motion },
       {
         started: () => {
-          if (this.active?.generation !== generation || pool === null) {
+          if (this.active?.generation !== generation) {
             return;
           }
-          this.lastStartedByPool.set(pool, motion);
-          if (pool === "pointerEntry") {
-            this.pointerGreetingAvailableAt =
-              this.options.clock.nowMilliseconds() + 120_000;
+          if (pool !== null) {
+            this.lastStartedByPool.set(pool, motion);
+            if (pool === "pointerEntry") {
+              this.pointerGreetingAvailableAt =
+                this.options.clock.nowMilliseconds() + 120_000;
+            }
+          } else if (reactionClass === "dance" && this.snapshot !== null) {
+            this.lastStartedDanceByAvatar.set(this.snapshot.avatar, motion);
           }
         },
         completed: () => this.settleReaction(generation),
@@ -455,7 +466,15 @@ export class BehaviorDirector {
       return;
     }
 
-    this.startReaction("dance", null, null, "arms_dance");
+    const avatar = this.snapshot.avatar;
+    const pool: readonly WeightedMotion[] = danceMotionsForAvatar(avatar)
+      .map(({ id }) => ({ motion: id, weight: 1 }));
+    const lastStarted = this.lastStartedDanceByAvatar.get(avatar);
+    const candidates = lastStarted !== undefined && pool.length > 1
+      ? pool.filter(({ motion }) => motion !== lastStarted)
+      : pool;
+    const motion = selectWeightedMotion(candidates, null, this.options.random);
+    this.startReaction("dance", null, null, motion);
   }
 
   private cancelActiveReaction(): void {

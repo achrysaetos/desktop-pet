@@ -23,11 +23,52 @@ const productionIds = [
   "texting", "bashful", "thinking", "excited",
   "acknowledging", "nod", "head_nod_yes", "lengthy_head_nod",
   "relieved_sigh", "head_shake", "shaking_head_no", "reacting", "pouting",
-  "fist_pump", "clapping", "arms_dance",
+  "fist_pump", "clapping",
+  "female_dance_i", "female_dance_ii", "female_dance_iii",
+  "female_dance_iv", "female_dance_v", "male_dance_i", "male_dance_ii",
 ];
 
+function validSpecializedManifest() {
+  return {
+    avatars: [
+      { id: "female", label: "Female", path: "models/female.vrm" },
+      { id: "male", label: "Male", path: "models/male.vrm" },
+    ],
+    motions: [
+      {
+        id: "standing_idle",
+        label: "Idle",
+        path: "motions-v2/Standard Idle.vrma",
+        role: "persistent",
+        loop: "repeat",
+        availability: "production",
+      },
+      {
+        id: "female_dance_i",
+        label: "Female Dance I",
+        path: "dances/female-i.vrma",
+        role: "oneShot",
+        loop: "once",
+        availability: "production",
+        kind: "dance",
+        avatars: ["female"],
+      },
+      {
+        id: "male_dance_i",
+        label: "Male Dance I",
+        path: "dances/male-i.vrma",
+        role: "oneShot",
+        loop: "once",
+        availability: "production",
+        kind: "dance",
+        avatars: ["male"],
+      },
+    ],
+  };
+}
+
 describe("asset manifest", () => {
-  it("contains one persistent idle, twenty eight production motions, and four quarantines", () => {
+  it("contains one persistent idle, thirty four production motions, and three quarantines", () => {
     expect(validateManifest(manifest)).toEqual([]);
     expect(manifest.motions.filter(({ availability }) => availability === "production")
       .map(({ id }) => id)).toEqual(productionIds);
@@ -35,7 +76,6 @@ describe("asset manifest", () => {
       .map(({ id }) => id)).toEqual([
         "hand_raising",
         "victory",
-        "snake_dance",
         "idle_transition",
       ]);
     expect(manifest.motions.filter(({ role, availability }) =>
@@ -43,10 +83,81 @@ describe("asset manifest", () => {
     ).map(({ id }) => id)).toEqual(["standing_idle"]);
   });
 
+  it("accepts explicit dance compatibility metadata", () => {
+    expect(validateManifest(validSpecializedManifest())).toEqual([]);
+  });
+
+  it("rejects incomplete and invalid dance compatibility", () => {
+    const missingAvatars = validSpecializedManifest();
+    delete missingAvatars.motions[1].avatars;
+
+    const duplicateAvatar = validSpecializedManifest();
+    duplicateAvatar.motions[1].avatars = ["female", "female"];
+
+    const unknownAvatar = validSpecializedManifest();
+    unknownAvatar.motions[1].avatars = ["other"];
+
+    const wrongKind = validSpecializedManifest();
+    wrongKind.motions[1].kind = "gesture";
+
+    const emptyAvatars = validSpecializedManifest();
+    emptyAvatars.motions[1].avatars = [];
+
+    const specializedPersistent = validSpecializedManifest();
+    specializedPersistent.motions[0].kind = "dance";
+    specializedPersistent.motions[0].avatars = ["female"];
+
+    const wrongRoot = validSpecializedManifest();
+    wrongRoot.motions[1].path = "motions/female-i.vrma";
+
+    expect(validateManifest(missingAvatars)).toContain(
+      "motions[1] kind and avatars must appear together",
+    );
+    expect(validateManifest(duplicateAvatar)).toContain(
+      'motions[1].avatars must not contain duplicate avatar "female"',
+    );
+    expect(validateManifest(unknownAvatar)).toContain(
+      'motions[1].avatars contains unknown avatar "other"',
+    );
+    expect(validateManifest(wrongKind)).toContain(
+      'motions[1].kind must be "dance"',
+    );
+    expect(validateManifest(emptyAvatars)).toContain(
+      "motions[1].avatars must be a non-empty array",
+    );
+    expect(validateManifest(specializedPersistent)).toContain(
+      "motions[0] dance motions must be production one-shots with loop once",
+    );
+    expect(validateManifest(wrongRoot)).toContain(
+      "motions[1] dance motions must use dances/",
+    );
+  });
+
+  it("requires one production dance for every declared avatar", () => {
+    const manifestWithoutMaleDance = validSpecializedManifest();
+    manifestWithoutMaleDance.motions.pop();
+
+    expect(validateManifest(manifestWithoutMaleDance)).toContain(
+      'avatar "male" must have at least one production dance',
+    );
+  });
+
+  it("rejects the retired top-level motion root", () => {
+    const retiredRoot = validSpecializedManifest();
+    retiredRoot.motions[0].path = "motions/legacy.vrma";
+
+    expect(validateManifest(retiredRoot)).toContain(
+      "motions[0].path must use motions-v2/ or dances/",
+    );
+  });
+
   it("renders a stable const catalog", () => {
     expect(renderCatalog(manifest)).toContain("export const GENERATED_MOTIONS");
     expect(renderCatalog(manifest)).toContain('id: "standing_idle"');
     expect(renderCatalog(manifest)).toContain('id: "idle_transition"');
+    expect(renderCatalog(validSpecializedManifest())).toContain(
+      'kind: "dance", avatars: ["female"]',
+    );
   });
 
   it("renders exact production packaging artifacts", () => {
@@ -60,15 +171,16 @@ describe("asset manifest", () => {
     expect(artifacts.xcodeOutputs).not.toContain("Hand Raising.vrma");
     expect(artifacts.xcodeInputs).not.toContain("Victory.vrma");
     expect(artifacts.xcodeOutputs).not.toContain("Victory.vrma");
-    expect(artifacts.xcodeInputs).not.toContain("snake_hip_hop_dance.vrma");
-    expect(artifacts.xcodeOutputs).not.toContain("snake_hip_hop_dance.vrma");
-    expect(productionAssetPaths(manifest)).toHaveLength(30);
+    expect(artifacts.xcodeOutputs).toContain(
+      "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Character/dances",
+    );
+    expect(productionAssetPaths(manifest)).toHaveLength(36);
   });
 
   it("structurally validates every production motion", async () => {
     const { validateProductionMotionAssets } = await import("./validate-motion-assets.mjs");
 
-    await expect(validateProductionMotionAssets()).resolves.toBe(28);
+    await expect(validateProductionMotionAssets()).resolves.toBe(34);
   }, 30_000);
 
   it("reports invalid manifest records deterministically", () => {
@@ -77,7 +189,7 @@ describe("asset manifest", () => {
       motions: [{
         id: "standing_idle",
         label: "Idle",
-        path: "motions/idle.vrma",
+        path: "motions-v2/Idle.vrma",
         role: "persistent",
         loop: "once",
         availability: "production",
