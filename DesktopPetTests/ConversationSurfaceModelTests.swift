@@ -210,6 +210,66 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.isStopEnabled)
     }
 
+    func testWaitingAndVoiceUseTheSameDescriptiveActivity() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Searching codebase…" }
+        )
+
+        XCTAssertEqual(model.waitingStatusText, "Searching codebase…")
+
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: nil,
+                assistantCaption: nil
+            )
+        )
+        XCTAssertEqual(model.voiceComposerDisplayText, "Searching codebase…")
+        XCTAssertNil(model.displayedLiveStatus)
+    }
+
+    func testVoiceTranscriptStillPrecedesDescriptiveActivity() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.consumeVoice(
+            LiveVoicePresentation(
+                state: .listening(muted: false),
+                userCaption: LiveVoiceCaption(
+                    role: .user,
+                    text: "Recognized speech",
+                    isFinal: false,
+                    wasTruncated: false,
+                    revision: 1
+                ),
+                assistantCaption: nil
+            )
+        )
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Using tool…" }
+        )
+
+        XCTAssertEqual(model.voiceComposerDisplayText, "Recognized speech")
+    }
+
     func testStatusRetainsLatestReplyUntilNewResponseContentReplacesIt() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_000)
@@ -958,6 +1018,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
         health: PetPresentationHealth,
         turnID: String?,
         responseRevision: UInt64,
+        activityRevision: UInt64 = 0,
+        activeToolCount: Int = 0,
         turnStatus: PetPresentationTurnStatus? = nil
     ) -> PetPresentationState {
         PetPresentationState(
@@ -967,8 +1029,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
             responseRevision: responseRevision,
-            activityRevision: 0,
-            activeToolCount: 0,
+            activityRevision: activityRevision,
+            activeToolCount: activeToolCount,
             pendingAttentionRequests: []
         )
     }

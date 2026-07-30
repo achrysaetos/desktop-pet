@@ -44,6 +44,10 @@ final class ConversationSurfaceModel: ObservableObject {
         return liveStatus?.text ?? ""
     }
 
+    var waitingStatusText: String {
+        liveStatus?.text ?? "Thinking…"
+    }
+
     var displayedLiveStatus: ConversationDisplayMessage? {
         voiceComposer.isVoiceActive ? nil : liveStatus
     }
@@ -90,7 +94,8 @@ final class ConversationSurfaceModel: ObservableObject {
 
     func consume(
         _ presentation: PetPresentationState,
-        responseText: () -> String
+        responseText: () -> String,
+        activityText: () -> String = { "" }
     ) {
         guard !isDisposed else { return }
         if taskID != presentation.taskID {
@@ -104,6 +109,7 @@ final class ConversationSurfaceModel: ObservableObject {
         projection.consume(
             presentation,
             responseText: responseText,
+            activityText: activityText,
             now: scheduler.now
         )
         refresh()

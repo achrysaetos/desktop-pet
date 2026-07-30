@@ -15,6 +15,8 @@ struct ConversationHistoryProjection {
 
     private var taskID: String?
     private var responseRevision: UInt64?
+    private var activityRevision: UInt64?
+    private var cachedActivityText = ""
     private var responseMessageID: UUID?
     private var trackedTurnID: String?
     private var messages: [ConversationDisplayMessage] = []
@@ -23,10 +25,13 @@ struct ConversationHistoryProjection {
     mutating func consume(
         _ state: PetPresentationState,
         responseText: () -> String,
+        activityText: () -> String = { "" },
         now: Date
     ) {
         if taskID != state.taskID {
             taskID = state.taskID
+            activityRevision = nil
+            cachedActivityText = ""
             responseMessageID = nil
             trackedTurnID = nil
             messages.removeAll()
@@ -40,6 +45,11 @@ struct ConversationHistoryProjection {
 
         if state.petOwnsTurn, let turnID = state.turnID {
             trackedTurnID = turnID
+        }
+
+        if activityRevision != state.activityRevision {
+            activityRevision = state.activityRevision
+            cachedActivityText = activityText()
         }
 
         if responseRevision != state.responseRevision {
@@ -137,7 +147,11 @@ struct ConversationHistoryProjection {
         case .connecting:
             text = "Connecting…"
         case .working where responseMessageID == nil:
-            text = state.activeToolCount > 0 ? "Working…" : "Thinking…"
+            if !cachedActivityText.isEmpty {
+                text = cachedActivityText
+            } else {
+                text = state.activeToolCount > 0 ? "Working…" : "Thinking…"
+            }
         case .needsApproval:
             text = "Approval needed in the attention panel."
         case .needsInput:

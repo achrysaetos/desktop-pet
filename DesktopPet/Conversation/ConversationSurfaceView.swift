@@ -316,7 +316,7 @@ struct ConversationSurfaceView: View {
 
     private var waiting: some View {
         HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-            Text("Thinking…")
+            Text(verbatim: model.waitingStatusText)
                 .font(ConversationBubbleMetrics.swiftUIFont)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)

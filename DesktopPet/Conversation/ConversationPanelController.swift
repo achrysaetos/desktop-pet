@@ -128,9 +128,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         super.init()
 
         configurePanel()
-        model.consume(session.presentationState, responseText: { [weak session] in
-            session?.responseText ?? ""
-        })
+        model.consume(
+            session.presentationState,
+            responseText: { [weak session] in
+                session?.responseText ?? ""
+            },
+            activityText: { [weak session] in
+                session?.activityText ?? ""
+            }
+        )
         model.consumeVoice(session.liveVoice.presentation)
         observeState()
         updatePanelPresentation()
@@ -288,9 +294,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             .sink { [weak self] presentation in
                 guard let self, !self.disposed else { return }
                 guard presentation.taskID == self.observedTaskID else { return }
-                self.model.consume(presentation, responseText: { [weak self] in
-                    self?.session.responseText ?? ""
-                })
+                self.model.consume(
+                    presentation,
+                    responseText: { [weak self] in
+                        self?.session.responseText ?? ""
+                    },
+                    activityText: { [weak self] in
+                        self?.session.activityText ?? ""
+                    }
+                )
             }
             .store(in: &cancellables)
 
@@ -299,9 +311,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 guard let self, !self.disposed else { return }
                 guard presentation.taskID != self.observedTaskID else { return }
                 self.observedTaskID = presentation.taskID
-                self.model.consume(presentation, responseText: { [weak session] in
-                    session?.responseText ?? ""
-                })
+                self.model.consume(
+                    presentation,
+                    responseText: { [weak session] in
+                        session?.responseText ?? ""
+                    },
+                    activityText: { [weak session] in
+                        session?.activityText ?? ""
+                    }
+                )
             }
             .store(in: &cancellables)
 

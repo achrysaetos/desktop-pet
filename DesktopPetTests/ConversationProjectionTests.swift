@@ -272,6 +272,92 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertNil(projection.liveStatus)
     }
 
+    func testWorkingStatusPrefersDescriptiveActivityThenFallsBack() {
+        var projection = ConversationHistoryProjection()
+        let now = Date(timeIntervalSinceReferenceDate: 15_000)
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "turn",
+                revision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Reading files…" },
+            now: now
+        )
+        XCTAssertEqual(projection.liveStatus?.text, "Reading files…")
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "turn",
+                revision: 0,
+                activityRevision: 2,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "" },
+            now: now
+        )
+        XCTAssertEqual(projection.liveStatus?.text, "Working…")
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "turn",
+                revision: 0,
+                activityRevision: 3,
+                activeToolCount: 0
+            ),
+            responseText: { "" },
+            activityText: { "" },
+            now: now
+        )
+        XCTAssertEqual(projection.liveStatus?.text, "Thinking…")
+    }
+
+    func testResponseContentDisplacesActivityStatus() {
+        var projection = ConversationHistoryProjection()
+        let now = Date(timeIntervalSinceReferenceDate: 15_100)
+
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "turn",
+                revision: 0,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" },
+            activityText: { "Editing file…" },
+            now: now
+        )
+        projection.consume(
+            state(
+                taskID: "task",
+                turnID: "turn",
+                revision: 1,
+                activityRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "New response" },
+            activityText: {
+                XCTFail("Unchanged activity revision must not reread activity")
+                return ""
+            },
+            now: now
+        )
+
+        XCTAssertEqual(
+            projection.visibleMessages(at: now).map(\.text),
+            ["New response"]
+        )
+        XCTAssertNil(projection.liveStatus)
+    }
+
     func testTaskReplacementClearsThoughtsAfterShowingVerbatimStructuredReply() {
         var projection = ConversationHistoryProjection()
         let now = Date(timeIntervalSinceReferenceDate: 7_000)
@@ -477,6 +563,8 @@ final class ConversationProjectionTests: XCTestCase {
         taskID: String?,
         turnID: String?,
         revision: UInt64,
+        activityRevision: UInt64 = 0,
+        activeToolCount: Int = 0,
         health: PetPresentationHealth = .working,
         turnStatus: PetPresentationTurnStatus? = nil
     ) -> PetPresentationState {
@@ -487,8 +575,8 @@ final class ConversationProjectionTests: XCTestCase {
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
             responseRevision: revision,
-            activityRevision: 0,
-            activeToolCount: 0,
+            activityRevision: activityRevision,
+            activeToolCount: activeToolCount,
             pendingAttentionRequests: []
         )
     }
