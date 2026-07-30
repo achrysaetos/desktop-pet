@@ -86,30 +86,30 @@ final class ConversationComposerTests: XCTestCase {
         )
     }
 
-    func testLongTextWithoutHardNewlineStaysOneLine() {
+    func testRenderedContentHeightStartsAtOneLineAndUsesMeasuredHeight() {
         XCTAssertEqual(
             ConversationComposerHeight.resolve(
-                text: String(repeating: "ordinary wrapped text ", count: 30),
+                contentHeight: 0,
                 lineHeight: 18
             ),
             18
         )
-    }
-
-    func testHardNewlinesGrowEditor() {
         XCTAssertEqual(
-            ConversationComposerHeight.resolve(text: "one\ntwo\nthree", lineHeight: 18),
-            54
+            ConversationComposerHeight.resolve(
+                contentHeight: 63,
+                lineHeight: 18
+            ),
+            63
         )
     }
 
-    func testHardLineHeightCapsAtFourLines() {
+    func testRenderedContentHeightCapsAt105Points() {
         XCTAssertEqual(
             ConversationComposerHeight.resolve(
-                text: "one\ntwo\nthree\nfour\nfive",
+                contentHeight: 240,
                 lineHeight: 18
             ),
-            72
+            105
         )
     }
 
@@ -208,4 +208,132 @@ private func firstDescendant<View: NSView>(
         if let match = firstDescendant(of: type, in: subview) { return match }
     }
     return nil
+}
+
+@MainActor
+private final class ConversationComposerProbe: ObservableObject {
+    @Published var text: String
+    @Published var height = ConversationBubbleMetrics.appKitLineHeight
+
+    init(text: String) {
+        self.text = text
+    }
+}
+
+private struct ConversationComposerProbeView: View {
+    @ObservedObject var probe: ConversationComposerProbe
+    let isEditable: Bool
+
+    var body: some View {
+        ConversationComposerTextView(
+            text: $probe.text,
+            height: $probe.height,
+            focusRequest: 0,
+            canFocus: false,
+            isEditable: isEditable,
+            accessibilityLabel: isEditable
+                ? "Message Desktop Pet"
+                : "Live Voice transcript",
+            onSubmit: {},
+            onCancel: {}
+        )
+        .frame(width: 120, height: probe.height)
+    }
+}
+
+@MainActor
+private func layoutComposer(
+    _ host: NSHostingView<ConversationComposerProbeView>
+) {
+    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    host.layoutSubtreeIfNeeded()
+}
+
+@MainActor
+private func composerIsAtDocumentEnd(_ scrollView: NSScrollView) -> Bool {
+    guard let documentView = scrollView.documentView else { return false }
+    return scrollView.contentView.documentVisibleRect.maxY
+        >= documentView.bounds.maxY - 1
+}
+
+@MainActor
+private func scrollComposerToTop(_ scrollView: NSScrollView) {
+    scrollView.contentView.scroll(to: .zero)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+}
+
+extension ConversationComposerTests {
+    @MainActor
+    func testWrappedEditableTextGrowsTo105AndFollowsEndWithoutIndicators() throws {
+        let probe = ConversationComposerProbe(text: "")
+        let host = NSHostingView(
+            rootView: ConversationComposerProbeView(
+                probe: probe,
+                isEditable: true
+            )
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 105)
+        layoutComposer(host)
+
+        let scrollView = try XCTUnwrap(
+            firstDescendant(of: NSScrollView.self, in: host)
+        )
+        let textView = try XCTUnwrap(scrollView.documentView as? NSTextView)
+
+        textView.string = "one two three four five"
+        textView.didChangeText()
+        layoutComposer(host)
+        XCTAssertGreaterThan(
+            probe.height,
+            ConversationBubbleMetrics.appKitLineHeight
+        )
+        XCTAssertLessThan(probe.height, 105)
+
+        textView.string = String(repeating: "wrapped editable input ", count: 80)
+        textView.didChangeText()
+        layoutComposer(host)
+        XCTAssertEqual(probe.height, 105, accuracy: 0.5)
+
+        scrollComposerToTop(scrollView)
+        textView.string += "Newest typed tail."
+        textView.didChangeText()
+        layoutComposer(host)
+
+        XCTAssertTrue(composerIsAtDocumentEnd(scrollView))
+        XCTAssertEqual(probe.text, textView.string)
+        XCTAssertFalse(scrollView.hasVerticalScroller)
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
+    }
+
+    @MainActor
+    func testProgrammaticVoiceTranscriptUsesSameHeightAndEndFollowing() throws {
+        let probe = ConversationComposerProbe(text: "Short transcript")
+        let host = NSHostingView(
+            rootView: ConversationComposerProbeView(
+                probe: probe,
+                isEditable: false
+            )
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 105)
+        layoutComposer(host)
+
+        probe.text = String(repeating: "recognized voice transcript ", count: 80)
+        layoutComposer(host)
+
+        let scrollView = try XCTUnwrap(
+            firstDescendant(of: NSScrollView.self, in: host)
+        )
+        let textView = try XCTUnwrap(scrollView.documentView as? NSTextView)
+        XCTAssertEqual(probe.height, 105, accuracy: 0.5)
+
+        scrollComposerToTop(scrollView)
+        probe.text += " Newest recognized tail."
+        layoutComposer(host)
+
+        XCTAssertTrue(composerIsAtDocumentEnd(scrollView))
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertFalse(scrollView.hasVerticalScroller)
+        XCTAssertFalse(scrollView.hasHorizontalScroller)
+    }
 }
