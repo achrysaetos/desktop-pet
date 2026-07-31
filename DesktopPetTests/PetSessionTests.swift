@@ -2259,7 +2259,7 @@ final class PetSessionTests: XCTestCase {
     }
 
     func testCompletionBeforeTurnStartResponseDoesNotLeaveTurnActive() async {
-        let service = FakeCodexService(completesFirstTurnBeforeResponse: true)
+        let service = FakeCodexService(completingTurnRequestNumbers: [1])
         let session = makeConnectedSession(service: service)
         await session.connect()
         session.selectModel("gpt-5.2-codex")
@@ -2276,6 +2276,56 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.effectiveModel, "gpt-5.2-codex")
         XCTAssertEqual(session.pendingOverrides, .inherited)
         XCTAssertEqual(session.healthState, .ready)
+    }
+
+    func testFreshSendAfterIdleSupersedesRetainedTurnBeforeEarlyCompletion()
+        async
+    {
+        let service = FakeCodexService(completingTurnRequestNumbers: [2])
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "First turn"
+        let firstAccepted = await session.send()
+        XCTAssertTrue(firstAccepted)
+
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .idle)
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "turn-1")
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+
+        session.composerText = "Replacement turn"
+        let accepted = await session.send()
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(session.responseText, "Early output")
+        XCTAssertEqual(session.turnStatus, .completed)
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertEqual(session.healthState, .ready)
+    }
+
+    func testFailedFreshSendAfterIdleDoesNotRestoreSupersededTurnIDs() async {
+        let service = FakeCodexService(failingTurnRequestNumbers: [2])
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "First turn"
+        let firstAccepted = await session.send()
+        XCTAssertTrue(firstAccepted)
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .idle)
+        )
+
+        session.composerText = "Retry replacement"
+        let accepted = await session.send()
+
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(session.composerText, "Retry replacement")
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.petOwnedTurnID)
     }
 
     func testMismatchedProvisionalTurnOutputIsNotPromoted() async {
@@ -4024,7 +4074,7 @@ private actor FakeCodexService: CodexServing {
     private let startGate: ResponseGate?
     private let pendingRequestBeforeStartResponseNumber: Int?
     private let compatibilityErrorBeforeStartResponseNumber: Int?
-    private let completesFirstTurnBeforeResponse: Bool
+    private let completingTurnRequestNumbers: Set<Int>
     private let provisionalTurnIDBeforeResponse: String?
     private let initialThreadStatus: ThreadRuntimeStatus
     private let initialActiveTurnID: String?
@@ -4056,7 +4106,7 @@ private actor FakeCodexService: CodexServing {
         startGate: ResponseGate? = nil,
         pendingRequestBeforeStartResponseNumber: Int? = nil,
         compatibilityErrorBeforeStartResponseNumber: Int? = nil,
-        completesFirstTurnBeforeResponse: Bool = false,
+        completingTurnRequestNumbers: Set<Int> = [],
         provisionalTurnIDBeforeResponse: String? = nil,
         initialThreadStatus: ThreadRuntimeStatus = .idle,
         initialActiveTurnID: String? = nil,
@@ -4092,7 +4142,7 @@ private actor FakeCodexService: CodexServing {
         self.pendingRequestBeforeStartResponseNumber = pendingRequestBeforeStartResponseNumber
         self.compatibilityErrorBeforeStartResponseNumber =
             compatibilityErrorBeforeStartResponseNumber
-        self.completesFirstTurnBeforeResponse = completesFirstTurnBeforeResponse
+        self.completingTurnRequestNumbers = completingTurnRequestNumbers
         self.provisionalTurnIDBeforeResponse = provisionalTurnIDBeforeResponse
         self.initialThreadStatus = initialThreadStatus
         self.initialActiveTurnID = initialActiveTurnID
@@ -4248,7 +4298,7 @@ private actor FakeCodexService: CodexServing {
             throw FakeCodexServiceError.turnFailed
         }
         let turn = TurnInfo(id: "turn-\(requestNumber)")
-        if requestNumber == 1, completesFirstTurnBeforeResponse {
+        if completingTurnRequestNumbers.contains(requestNumber) {
             await eventHandler?(.turnStarted(threadId: threadId, turnId: turn.id))
             await eventHandler?(
                 .agentDelta(

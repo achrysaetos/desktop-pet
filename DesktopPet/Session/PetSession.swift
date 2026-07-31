@@ -435,6 +435,8 @@ final class PetSession: ObservableObject {
         turnStatus = nil
         lastError = nil
         operationalError = nil
+        activeTurnID = nil
+        petOwnedTurnID = nil
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = true
