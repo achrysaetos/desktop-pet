@@ -13,6 +13,7 @@ enum ProcessTransportError: Error, LocalizedError, Sendable {
     case missingExecutable(String)
     case invalidWorkingDirectory(String)
     case loginShellFailed(Int32)
+    case malformedLoginShellEnvironment
 
     var errorDescription: String? {
         switch self {
@@ -26,22 +27,28 @@ enum ProcessTransportError: Error, LocalizedError, Sendable {
             "The Codex working directory is unavailable: \(path)."
         case let .loginShellFailed(status):
             "The login shell exited with status \(status)."
+        case .malformedLoginShellEnvironment:
+            "The login shell environment was malformed."
         }
     }
 }
 
 enum LoginShellEnvironment {
-    private static let sentinel = Data("__CODEX_ENV_START__\0".utf8)
-
     static func resolve(
         shellURL: URL = URL(fileURLWithPath: "/bin/zsh"),
         inherited: [String: String] = ProcessInfo.processInfo.environment
     ) async throws -> [String: String] {
+        let token = UUID().uuidString
+        let startSentinel = Data("\0__CODEX_ENV_START_\(token)__\0".utf8)
+        let endSentinel = Data("\0__CODEX_ENV_END_\(token)__\0".utf8)
+        let command = "/usr/bin/printf '\\0__CODEX_ENV_START_\(token)__\\0' && "
+            + "/usr/bin/env -0 && "
+            + "/usr/bin/printf '\\0__CODEX_ENV_END_\(token)__\\0'"
         let output = try await Subprocess.run(
             executableURL: shellURL,
             arguments: [
                 "-lic",
-                "/usr/bin/printf '__CODEX_ENV_START__\\0'; /usr/bin/env -0",
+                command,
             ],
             environment: inherited,
             timeout: .seconds(10)
@@ -50,26 +57,53 @@ enum LoginShellEnvironment {
             throw ProcessTransportError.loginShellFailed(output.status)
         }
 
-        var result = inherited
-        for (key, value) in parse(output.stdout) {
-            result[key] = value
-        }
-        return result
+        return try parse(
+            output.stdout,
+            startSentinel: startSentinel,
+            endSentinel: endSentinel
+        )
     }
 
-    static func parse(_ data: Data) -> [String: String] {
-        guard let sentinelRange = data.range(of: sentinel) else { return [:] }
-        let payload = data[sentinelRange.upperBound...]
+    static func parse(
+        _ data: Data,
+        startSentinel: Data,
+        endSentinel: Data
+    ) throws -> [String: String] {
+        guard
+            !startSentinel.isEmpty,
+            !endSentinel.isEmpty,
+            let startRange = data.range(of: startSentinel),
+            let endRange = data.range(
+                of: endSentinel,
+                in: startRange.upperBound..<data.endIndex
+            )
+        else {
+            throw ProcessTransportError.malformedLoginShellEnvironment
+        }
+
+        let payload = data[startRange.upperBound..<endRange.lowerBound]
+        guard !payload.isEmpty, payload.last == 0 else {
+            throw ProcessTransportError.malformedLoginShellEnvironment
+        }
+
         var result: [String: String] = [:]
 
-        for field in payload.split(separator: 0, omittingEmptySubsequences: false) {
+        for field in payload.dropLast().split(separator: 0, omittingEmptySubsequences: false) {
             guard
+                !field.isEmpty,
                 let separator = field.firstIndex(of: 0x3D),
                 separator != field.startIndex,
                 let key = String(data: field[..<separator], encoding: .utf8),
-                let value = String(data: field[field.index(after: separator)...], encoding: .utf8)
-            else { continue }
+                let value = String(data: field[field.index(after: separator)...], encoding: .utf8),
+                result[key] == nil
+            else {
+                throw ProcessTransportError.malformedLoginShellEnvironment
+            }
             result[key] = value
+        }
+
+        guard !result.isEmpty else {
+            throw ProcessTransportError.malformedLoginShellEnvironment
         }
         return result
     }

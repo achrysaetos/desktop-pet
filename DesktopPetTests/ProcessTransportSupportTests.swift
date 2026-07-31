@@ -3,20 +3,113 @@ import XCTest
 @testable import DesktopPet
 
 final class ProcessTransportSupportTests: XCTestCase {
-    func testLoginShellEnvironmentParserStartsAfterSentinelAndIgnoresMalformedEntries() {
-        let data = Data(
-            "profile noise\n__CODEX_ENV_START__\0PATH=/opt/homebrew/bin:/usr/bin\0HOME=/Users/test\0broken\0EMPTY=\0"
-                .utf8
+    func testLoginShellEnvironmentUsesExactFramedSnapshot() async throws {
+        let shell = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            unset REMOVE_ME
+            export SHELL_ONLY='from fake shell'
+            /usr/bin/printf 'ordinary prefix noise\\n'
+            /bin/sh -c "$2"
+            /usr/bin/printf 'TRAILING=poison\\0'
+            """
+        )
+        defer { shell.remove() }
+
+        let environment = try await LoginShellEnvironment.resolve(
+            shellURL: shell.url,
+            inherited: ["REMOVE_ME": "resurrected"]
         )
 
+        XCTAssertEqual(environment["SHELL_ONLY"], "from fake shell")
+        XCTAssertNil(environment["REMOVE_ME"])
+        XCTAssertNil(environment["TRAILING"])
+    }
+
+    func testLoginShellEnvironmentParserReadsOnlyCompleteFramedRecords() throws {
+        let start = Data("\0START\0".utf8)
+        let end = Data("\0END\0".utf8)
+        let data = Data("profile noise\n".utf8)
+            + start
+            + Data("EMPTY=\0NEWLINE=first\nsecond\0EQUALS=one=two=three\0UNICODE=café ☃️\0".utf8)
+            + end
+            + Data("suffix noise\nTRAILING=poison\0".utf8)
+
         XCTAssertEqual(
-            LoginShellEnvironment.parse(data),
+            try LoginShellEnvironment.parse(
+                data,
+                startSentinel: start,
+                endSentinel: end
+            ),
             [
-                "PATH": "/opt/homebrew/bin:/usr/bin",
-                "HOME": "/Users/test",
                 "EMPTY": "",
+                "NEWLINE": "first\nsecond",
+                "EQUALS": "one=two=three",
+                "UNICODE": "café ☃️",
             ]
         )
+    }
+
+    func testLoginShellEnvironmentParserRejectsMalformedFramedData() {
+        let start = Data("\0START\0".utf8)
+        let end = Data("\0END\0".utf8)
+        let validRecord = Data("KEY=value\0".utf8)
+        let missingStart = validRecord + end
+        let missingEnd = start + validRecord
+        let endBeforeStart = end + start + validRecord
+        let missingTerminalNUL = start + Data("KEY=value".utf8) + end
+        let emptyRecord = start + validRecord + Data([0]) + end
+        let missingSeparator = start + Data("BROKEN\0".utf8) + end
+        let emptyKey = start + Data("=value\0".utf8) + end
+        let invalidUTF8Key = start + Data([0xFF, 0x3D, 0x76, 0]) + end
+        let invalidUTF8Value = start + Data([0x4B, 0x3D, 0xFF, 0]) + end
+        let duplicateKey = start + Data("DUP=one\0DUP=two\0".utf8) + end
+        let emptyDictionary = start + end
+        let malformedInputs = [
+            missingStart,
+            missingEnd,
+            endBeforeStart,
+            missingTerminalNUL,
+            emptyRecord,
+            missingSeparator,
+            emptyKey,
+            invalidUTF8Key,
+            invalidUTF8Value,
+            duplicateKey,
+            emptyDictionary,
+        ]
+
+        for data in malformedInputs {
+            XCTAssertThrowsError(
+                try LoginShellEnvironment.parse(
+                    data,
+                    startSentinel: start,
+                    endSentinel: end
+                )
+            ) { error in
+                guard case ProcessTransportError.malformedLoginShellEnvironment = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+            }
+        }
+    }
+
+    func testLoginShellEnvironmentPreservesShellFailureStatus() async throws {
+        let shell = try TemporaryExecutable(
+            body: """
+            #!/bin/sh
+            exit 23
+            """
+        )
+        defer { shell.remove() }
+
+        do {
+            _ = try await LoginShellEnvironment.resolve(shellURL: shell.url, inherited: [:])
+            XCTFail("Expected login shell failure")
+        } catch ProcessTransportError.loginShellFailed(23) {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
     }
 
     func testBoundedStderrTailKeepsOnlyNewestBytes() {
