@@ -2638,6 +2638,192 @@ final class PetSessionTests: XCTestCase {
         XCTAssertEqual(session.turnStatus, .completed)
     }
 
+    func testRetiringTurnRemovesOnlyItsPendingRequestLifecycle() async {
+        let responseGate = ResponseGate()
+        let service = FakeCodexService(firstResponseGate: responseGate)
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start owned turn"
+        let accepted = await session.send()
+        XCTAssertTrue(accepted)
+
+        let retiredApproval = PendingServerRequest(
+            id: .integer(91),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams([
+                "turnId": .string("turn-1"),
+                "itemId": .string("approval-a"),
+                "startedAtMs": .number(1),
+                "command": .string("pwd"),
+            ])
+        )
+        let retiredTimedInput = PendingServerRequest(
+            id: .integer(92),
+            method: "item/tool/requestUserInput",
+            params: selectedRequestParams([
+                "turnId": .string("turn-1"),
+                "itemId": .string("input-a"),
+                "autoResolutionMs": .number(60_000),
+                "questions": .array([]),
+            ])
+        )
+        let preArrivedNextTurnApproval = PendingServerRequest(
+            id: .integer(93),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams([
+                "turnId": .string("external-b"),
+                "itemId": .string("approval-b"),
+                "startedAtMs": .number(2),
+                "command": .string("git status"),
+            ])
+        )
+        let threadScopedMCPInput = PendingServerRequest(
+            id: .integer(94),
+            method: "mcpServer/elicitation/request",
+            params: selectedRequestParams([
+                "turnId": .null,
+                "serverName": .string("test-server"),
+                "mode": .string("form"),
+                "message": .string("Choose an option"),
+                "requestedSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([:]),
+                ]),
+            ])
+        )
+        let requests = [
+            retiredApproval,
+            retiredTimedInput,
+            preArrivedNextTurnApproval,
+            threadScopedMCPInput,
+        ]
+        for request in requests {
+            XCTAssertNil(request.validationError)
+            session.receive(.pendingRequest(request))
+        }
+
+        let response = Task {
+            await session.answer(retiredApproval, with: .approval(.decline))
+        }
+        await responseGate.waitUntilEntered()
+        XCTAssertEqual(session.pendingRequests, requests)
+        XCTAssertEqual(session.respondingRequestIDs, [retiredApproval.id])
+
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-b")
+        )
+
+        XCTAssertEqual(
+            session.pendingRequests,
+            [preArrivedNextTurnApproval, threadScopedMCPInput]
+        )
+        XCTAssertTrue(session.respondingRequestIDs.isEmpty)
+        XCTAssertEqual(session.healthState, .needsAttention)
+        XCTAssertEqual(
+            session.presentationState.pendingAttentionRequests,
+            [
+                PetPresentationRequest(
+                    id: preArrivedNextTurnApproval.id,
+                    kind: .commandApproval
+                ),
+                PetPresentationRequest(
+                    id: threadScopedMCPInput.id,
+                    kind: .mcpElicitation
+                ),
+            ]
+        )
+
+        await responseGate.open()
+        await response.value
+        let responses = await service.responses
+        XCTAssertEqual(responses.map(\.id), [retiredApproval.id])
+    }
+
+    func testRetiredTurnRejectsLateRequestAndCompatibilityError() async {
+        let session = makeConnectedSession(service: FakeCodexService())
+        await session.connect()
+        session.composerText = "Start owned turn"
+        let accepted = await session.send()
+        XCTAssertTrue(accepted)
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-b")
+        )
+
+        let staleApproval = PendingServerRequest(
+            id: .integer(95),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams([
+                "turnId": .string("turn-1"),
+                "itemId": .string("late-approval-a"),
+                "startedAtMs": .number(3),
+                "command": .string("rm obsolete"),
+            ])
+        )
+        let currentApproval = PendingServerRequest(
+            id: .integer(96),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams([
+                "turnId": .string("external-b"),
+                "itemId": .string("approval-b"),
+                "startedAtMs": .number(4),
+                "command": .string("pwd"),
+            ])
+        )
+        let threadScopedMCPInput = PendingServerRequest(
+            id: .integer(97),
+            method: "mcpServer/elicitation/request",
+            params: selectedRequestParams([
+                "turnId": .null,
+                "serverName": .string("test-server"),
+                "mode": .string("form"),
+                "message": .string("Choose an option"),
+                "requestedSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([:]),
+                ]),
+            ])
+        )
+        for request in [staleApproval, currentApproval, threadScopedMCPInput] {
+            XCTAssertNil(request.validationError)
+            session.receive(.pendingRequest(request))
+        }
+
+        XCTAssertEqual(
+            session.pendingRequests,
+            [currentApproval, threadScopedMCPInput]
+        )
+        XCTAssertEqual(session.healthState, .needsAttention)
+
+        session.receive(
+            .compatibilityError(
+                threadId: "live-thread",
+                turnId: "external-b",
+                message: "Current turn warning"
+            )
+        )
+        XCTAssertEqual(session.operationalError, "Current turn warning")
+        session.receive(
+            .compatibilityError(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                message: "Stale retired-turn error"
+            )
+        )
+        XCTAssertEqual(session.lastError, "Current turn warning")
+        XCTAssertEqual(session.operationalError, "Current turn warning")
+        XCTAssertEqual(session.healthState, .error("Current turn warning"))
+
+        session.receive(
+            .compatibilityError(
+                threadId: "live-thread",
+                turnId: nil,
+                message: "Thread-scoped warning"
+            )
+        )
+        XCTAssertEqual(session.lastError, "Thread-scoped warning")
+        XCTAssertEqual(session.operationalError, "Thread-scoped warning")
+    }
+
     func testResumedExternalTurnUsesExactIdentityAcrossTerminalStatus() async {
         let summary = ThreadSummary(
             id: "resumed-thread",

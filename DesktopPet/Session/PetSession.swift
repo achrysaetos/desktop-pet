@@ -913,7 +913,7 @@ final class PetSession: ObservableObject {
                 if petOwnedTurnID == id {
                     guard isTurnActive, activeTurnID == id else { return }
                 } else {
-                    retiredTurnID = petOwnedTurnID
+                    retireTurnIdentity(petOwnedTurnID)
                     self.petOwnedTurnID = nil
                 }
             }
@@ -986,6 +986,7 @@ final class PetSession: ObservableObject {
             if status != .active { activeToolItemIDs.removeAll() }
 
         case let .pendingRequest(request):
+            if let turnID = request.turnID, turnID == retiredTurnID { return }
             guard
                 request.threadID == threadInfo?.id,
                 !respondingRequestIDs.contains(request.id)
@@ -999,8 +1000,9 @@ final class PetSession: ObservableObject {
             autoResolutionTasks.removeValue(forKey: id)?.cancel()
             pendingRequests.removeAll { $0.id == id }
 
-        case let .compatibilityError(threadID, _, message):
+        case let .compatibilityError(threadID, turnID, message):
             guard threadID == nil || threadID == threadInfo?.id else { return }
+            if let turnID, turnID == retiredTurnID { return }
             lastError = message
             operationalError = message
 
@@ -1130,10 +1132,15 @@ final class PetSession: ObservableObject {
 
     private func retireCurrentTurnIdentity() {
         if let turnID = activeTurnID ?? petOwnedTurnID {
-            retiredTurnID = turnID
+            retireTurnIdentity(turnID)
         }
         activeTurnID = nil
         petOwnedTurnID = nil
+    }
+
+    private func retireTurnIdentity(_ turnID: String) {
+        retiredTurnID = turnID
+        clearPendingRequests(forTurnID: turnID)
     }
 
     private func finishTurn(
@@ -1250,6 +1257,19 @@ final class PetSession: ObservableObject {
         autoResolutionTasks.removeAll()
         respondingRequestIDs.removeAll()
         pendingRequests.removeAll()
+    }
+
+    private func clearPendingRequests(forTurnID turnID: String) {
+        let requestIDs = Set(
+            pendingRequests.lazy
+                .filter { $0.turnID == turnID }
+                .map(\.id)
+        )
+        for requestID in requestIDs {
+            autoResolutionTasks.removeValue(forKey: requestID)?.cancel()
+        }
+        respondingRequestIDs.subtract(requestIDs)
+        pendingRequests.removeAll { $0.turnID == turnID }
     }
 
     private func cacheFileChange(_ item: JSONValue) {
