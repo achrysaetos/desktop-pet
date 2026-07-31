@@ -2,6 +2,37 @@ import XCTest
 @testable import DesktopPet
 
 final class CodexAppServerTests: XCTestCase {
+    func testNullResultCompletesRequestAndKeepsConnectionUsable() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let interrupt = Task {
+            try await server.interrupt(threadId: "thread-1", turnId: "turn-1")
+        }
+        let interruptValue = await outgoing.next()
+        let interruptData = try XCTUnwrap(interruptValue)
+        guard case let .request(interruptID, interruptMethod, _) = try RPCMessageCodec.decode(interruptData) else {
+            return XCTFail("Expected interrupt request")
+        }
+        XCTAssertEqual(interruptMethod, "turn/interrupt")
+        await transport.receive(try RPCWireEncoder.response(id: interruptID, result: .null))
+        try await interrupt.value
+
+        let nextInterrupt = Task {
+            try await server.interrupt(threadId: "thread-1", turnId: "turn-2")
+        }
+        let nextValue = await outgoing.next()
+        let nextData = try XCTUnwrap(nextValue)
+        guard case let .request(nextID, nextMethod, _) = try RPCMessageCodec.decode(nextData) else {
+            return XCTFail("Expected follow-up interrupt request")
+        }
+        XCTAssertEqual(nextMethod, "turn/interrupt")
+        await transport.receive(try RPCWireEncoder.response(id: nextID, result: .object([:])))
+        try await nextInterrupt.value
+    }
+
     func testConnectUsesRealtimeInitializeOnlyForVerifiedRealtimeLaunch() async throws {
         let transport = TestRPCTransport(
             startInfo: RPCTransportStartInfo(

@@ -81,6 +81,30 @@ private struct RPCEnvelope: Decodable {
     let params: JSONValue?
     let result: JSONValue?
     let error: RPCError?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case method
+        case params
+        case result
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.contains(.id) ? try container.decode(RPCID.self, forKey: .id) : nil
+        method = try container.decodeIfPresent(String.self, forKey: .method)
+        params = try container.decodeIfPresent(JSONValue.self, forKey: .params)
+
+        let hasResult = container.contains(.result)
+        let hasError = container.contains(.error)
+        guard !(hasResult && hasError) else {
+            throw RPCMessageDecodingError.ambiguousEnvelope
+        }
+
+        result = hasResult ? try container.decode(JSONValue.self, forKey: .result) : nil
+        error = hasError ? try container.decode(RPCError.self, forKey: .error) : nil
+    }
 }
 
 struct JSONLineFramer: Sendable {

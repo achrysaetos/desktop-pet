@@ -2,6 +2,12 @@ import XCTest
 @testable import DesktopPet
 
 final class RPCMessageCodecTests: XCTestCase {
+    func testDecodesResponseWithNullResult() throws {
+        let message = try RPCMessageCodec.decode(Data(#"{"id":1,"result":null}"#.utf8))
+
+        XCTAssertEqual(message, .response(id: .integer(1), result: .null))
+    }
+
     func testDecodesResponseWithUnknownFields() throws {
         let line = Data(#"{"id":4,"result":{"thread":{"id":"thr_1"}},"future":true}"#.utf8)
 
@@ -55,8 +61,43 @@ final class RPCMessageCodecTests: XCTestCase {
         )
     }
 
+    func testRejectsResponsesWithBothResultAndError() {
+        let lines = [
+            #"{"id":1,"result":{"ok":true},"error":{"code":-1,"message":"failed"}}"#,
+            #"{"id":1,"result":null,"error":{"code":-1,"message":"failed"}}"#,
+            #"{"id":1,"result":{"ok":true},"error":null}"#,
+        ]
+
+        for line in lines {
+            XCTAssertThrowsError(try RPCMessageCodec.decode(Data(line.utf8)))
+        }
+    }
+
+    func testRejectsResponsesWithoutAPresentOutcome() {
+        XCTAssertThrowsError(try RPCMessageCodec.decode(Data(#"{"id":1,"error":null}"#.utf8)))
+        XCTAssertThrowsError(try RPCMessageCodec.decode(Data(#"{"id":1}"#.utf8)))
+    }
+
+    func testRejectsOutcomeFieldsOnRequestsAndNotifications() {
+        XCTAssertThrowsError(
+            try RPCMessageCodec.decode(
+                Data(#"{"id":1,"method":"future/request","result":null}"#.utf8)
+            )
+        )
+        XCTAssertThrowsError(
+            try RPCMessageCodec.decode(
+                Data(#"{"method":"future/notification","error":null}"#.utf8)
+            )
+        )
+    }
+
+    func testRejectsRequestWithNullID() {
+        XCTAssertThrowsError(
+            try RPCMessageCodec.decode(Data(#"{"id":null,"method":"future/request"}"#.utf8))
+        )
+    }
+
     func testRejectsMalformedAndAmbiguousMessages() {
         XCTAssertThrowsError(try RPCMessageCodec.decode(Data("not-json".utf8)))
-        XCTAssertThrowsError(try RPCMessageCodec.decode(Data(#"{"id":1}"#.utf8)))
     }
 }
