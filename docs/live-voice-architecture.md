@@ -234,8 +234,9 @@ local script:
 
 The runtime contains no ESM export. It assigns `createVoiceRuntime` to
 `globalThis`, installs `globalThis.desktopPetVoice` only when the page DOM and
-WebKit bridge are present, and dispatches `desktopPetVoiceReady`. Node tests
-use `await import(...)` on this same canonical file and obtain
+WebKit bridge are present. Native bootstrap validates the complete adapter
+synchronously after WebKit navigation finishes. Node tests use `await import(...)`
+on this same canonical file and obtain
 `createVoiceRuntime` from `globalThis`.
 
 The HTML generator, page source module, committed generated copy workflow, and

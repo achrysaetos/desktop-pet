@@ -270,9 +270,6 @@ function installBrowserBridge() {
     closeTransport: (generation) =>
       runtime.closeTransport(generation),
   });
-  globalThis.dispatchEvent(
-    new Event("desktopPetVoiceReady"),
-  );
 }
 
 installBrowserBridge();

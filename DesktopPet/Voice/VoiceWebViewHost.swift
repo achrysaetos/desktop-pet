@@ -400,23 +400,6 @@ enum VoiceJavaScriptCommand {
         case .bootstrap:
             VoiceJavaScriptInvocation(
                 body: """
-                if (!globalThis.desktopPetVoice) {
-                  await new Promise((resolve) => {
-                    const ready = () => resolve();
-                    globalThis.addEventListener(
-                      "desktopPetVoiceReady",
-                      ready,
-                      { once: true }
-                    );
-                    if (globalThis.desktopPetVoice) {
-                      globalThis.removeEventListener(
-                        "desktopPetVoiceReady",
-                        ready
-                      );
-                      resolve();
-                    }
-                  });
-                }
                 const voice = globalThis.desktopPetVoice;
                 return !!voice
                   && typeof voice.start === "function"

@@ -1160,21 +1160,6 @@ final class VoiceWebViewHostTests: XCTestCase {
             contentWorld: .page,
             name: VoiceWebViewHost.handlerName
         )
-        controller.addUserScript(
-            WKUserScript(
-                source: """
-                globalThis.__desktopPetVoiceReady = false;
-                globalThis.addEventListener(
-                  "desktopPetVoiceReady",
-                  () => { globalThis.__desktopPetVoiceReady = true; },
-                  { once: true }
-                );
-                """,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: .page
-            )
-        )
         defer {
             controller.removeScriptMessageHandler(
                 forName: VoiceWebViewHost.handlerName,
@@ -1199,7 +1184,6 @@ final class VoiceWebViewHostTests: XCTestCase {
             """
             const voice = globalThis.desktopPetVoice;
             return {
-              ready: globalThis.__desktopPetVoiceReady === true,
               handler: !!globalThis.webkit?.messageHandlers?.desktopPetVoice,
               audio: !!globalThis.document?.getElementById("remote-audio"),
               script: globalThis.document?.querySelector(
@@ -1221,8 +1205,48 @@ final class VoiceWebViewHostTests: XCTestCase {
         XCTAssertTrue(isTrue(status["handler"]))
         XCTAssertTrue(isTrue(status["audio"]))
         XCTAssertTrue(isTrue(status["script"]))
-        XCTAssertTrue(isTrue(status["ready"]))
         XCTAssertTrue(isTrue(status["adapter"]))
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+    }
+
+    func testBootstrapRejectsMissingAdapterWithoutWaiting() async throws {
+        let webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 1, height: 1),
+            configuration: VoiceWebViewHost.makeConfiguration(
+                userContentController: WKUserContentController()
+            )
+        )
+        let load = VoiceAnyLoadDelegate()
+        webView.navigationDelegate = load
+        webView.loadHTMLString("<html><body></body></html>", baseURL: nil)
+        await fulfillment(of: [load.finished], timeout: 5)
+
+        let settled = XCTestExpectation(
+            description: "bootstrap settles without browser adapter"
+        )
+        var bootstrapValue: Bool?
+        let bootstrap = Task { @MainActor in
+            let result = try? await webView.callAsyncJavaScript(
+                VoiceJavaScriptCommand.bootstrap.invocation.body,
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            )
+            bootstrapValue = result as? Bool
+            settled.fulfill()
+        }
+
+        await fulfillment(of: [settled], timeout: 0.2)
+        _ = try? await webView.callAsyncJavaScript(
+            "globalThis.dispatchEvent(new Event(\"desktopPetVoiceReady\"));",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        await bootstrap.value
+
+        XCTAssertEqual(bootstrapValue, false)
         webView.stopLoading()
         webView.navigationDelegate = nil
     }

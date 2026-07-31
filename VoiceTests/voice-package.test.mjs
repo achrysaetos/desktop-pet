@@ -44,5 +44,4 @@ test("runtime publishes its global factory and browser bootstrap", () => {
     /globalThis\.createVoiceRuntime = createVoiceRuntime;/,
   );
   assert.match(runtime, /globalThis\.desktopPetVoice/);
-  assert.match(runtime, /desktopPetVoiceReady/);
 });
