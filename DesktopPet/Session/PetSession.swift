@@ -89,6 +89,7 @@ final class PetSession: ObservableObject {
     private var fileChangeContexts: [String: FileChangeDisplayContext] = [:]
     private var fileChangeContextByteCount = 0
     private var startingTurnID: String?
+    private var retiredTurnID: String?
     private var provisionalTurnEvents: [CodexEvent] = []
     private var bufferedSelectionEvents: [CodexEvent] = []
     private var selectionGeneration = 0
@@ -234,6 +235,7 @@ final class PetSession: ObservableObject {
         pendingOverrides = .inherited
         petOwnedTurnID = nil
         startingTurnID = nil
+        retiredTurnID = nil
         provisionalTurnEvents = []
         bufferedSelectionEvents = []
         isSubmittingInput = false
@@ -363,6 +365,7 @@ final class PetSession: ObservableObject {
         activeTurnID = nil
         petOwnedTurnID = nil
         startingTurnID = nil
+        retiredTurnID = nil
         provisionalTurnEvents = []
         bufferedSelectionEvents = []
         isSubmittingInput = false
@@ -404,6 +407,7 @@ final class PetSession: ObservableObject {
         activeTurnID = nil
         petOwnedTurnID = nil
         startingTurnID = nil
+        retiredTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = false
         turnStatus = nil
@@ -435,8 +439,7 @@ final class PetSession: ObservableObject {
         turnStatus = nil
         lastError = nil
         operationalError = nil
-        activeTurnID = nil
-        petOwnedTurnID = nil
+        retireCurrentTurnIdentity()
         startingTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = true
@@ -502,7 +505,7 @@ final class PetSession: ObservableObject {
     func steer() async {
         guard
             connectionState == .connected,
-            isTurnActive,
+            canSteer,
             !isSubmittingInput,
             !liveVoice.presentation.blocksTyping,
             let service,
@@ -546,6 +549,7 @@ final class PetSession: ObservableObject {
     @discardableResult
     func stop() async -> Bool {
         guard
+            canSteer,
             let service,
             let threadID = threadInfo?.id,
             let turnID = petOwnedTurnID
@@ -578,11 +582,13 @@ final class PetSession: ObservableObject {
     }
 
     var isExternallyActive: Bool {
-        isTurnActive && petOwnedTurnID == nil
+        isTurnActive && !canSteer
     }
 
     var canSteer: Bool {
-        isTurnActive && petOwnedTurnID != nil
+        isTurnActive
+            && activeTurnID != nil
+            && activeTurnID == petOwnedTurnID
     }
 
     var canChangeSelection: Bool {
@@ -754,6 +760,7 @@ final class PetSession: ObservableObject {
         activeTurnID = thread.activeTurnID
         petOwnedTurnID = nil
         startingTurnID = nil
+        retiredTurnID = nil
         provisionalTurnEvents = []
         isSubmittingInput = false
         isTurnActive = thread.runtimeStatus == .active
@@ -894,6 +901,22 @@ final class PetSession: ObservableObject {
 
         case let .turnStarted(threadID, id):
             guard threadID == threadInfo?.id else { return }
+            guard id != retiredTurnID else { return }
+            if let activeTurnID {
+                if activeTurnID == id {
+                    guard isTurnActive else { return }
+                } else {
+                    retireCurrentTurnIdentity()
+                }
+            }
+            if let petOwnedTurnID {
+                if petOwnedTurnID == id {
+                    guard isTurnActive, activeTurnID == id else { return }
+                } else {
+                    retiredTurnID = petOwnedTurnID
+                    self.petOwnedTurnID = nil
+                }
+            }
             clearFileChangeContexts()
             activeToolItemIDs.removeAll()
             turnStatus = nil
@@ -903,6 +926,7 @@ final class PetSession: ObservableObject {
         case let .agentDelta(threadID, turnID, _, delta):
             guard
                 threadID == threadInfo?.id,
+                turnID == activeTurnID,
                 turnID == petOwnedTurnID
             else { return }
             appendResponse(delta)
@@ -931,18 +955,21 @@ final class PetSession: ObservableObject {
 
         case let .turnCompleted(threadID, turnID, status, message):
             guard threadID == threadInfo?.id else { return }
-            if let petOwnedTurnID {
-                guard turnID == petOwnedTurnID else { return }
-            } else if let activeTurnID {
+            guard turnID != retiredTurnID else { return }
+            if let activeTurnID {
                 guard turnID == activeTurnID else { return }
             } else {
-                guard threadInfo?.runtimeStatus == .active else { return }
+                guard
+                    petOwnedTurnID == nil,
+                    threadInfo?.runtimeStatus == .active
+                else { return }
             }
-            finishTurn(status: status, message: message)
+            finishTurn(turnID: turnID, status: status, message: message)
 
         case let .retryingError(threadID, turnID, message, willRetry):
             guard
                 threadID == threadInfo?.id,
+                turnID == activeTurnID,
                 turnID == petOwnedTurnID
             else { return }
             lastError = willRetry ? "Retrying: \(message)" : message
@@ -950,7 +977,11 @@ final class PetSession: ObservableObject {
 
         case let .threadStatusChanged(threadID, status):
             guard threadID == threadInfo?.id, let threadInfo else { return }
+            let wasTurnActive = isTurnActive
             self.threadInfo = threadInfo.updating(runtimeStatus: status)
+            if status == .active, !wasTurnActive {
+                retireCurrentTurnIdentity()
+            }
             isTurnActive = status == .active
             if status != .active { activeToolItemIDs.removeAll() }
 
@@ -994,6 +1025,7 @@ final class PetSession: ObservableObject {
             activeTurnID = nil
             petOwnedTurnID = nil
             startingTurnID = nil
+            retiredTurnID = nil
             provisionalTurnEvents = []
             bufferedSelectionEvents = []
             isSubmittingInput = false
@@ -1012,6 +1044,7 @@ final class PetSession: ObservableObject {
             let identity = Self.turnIdentity(for: event),
             identity.threadID == threadInfo?.id
         else { return false }
+        guard identity.turnID != retiredTurnID else { return true }
 
         if case .turnStarted = event, startingTurnID != identity.turnID {
             startingTurnID = identity.turnID
@@ -1095,7 +1128,20 @@ final class PetSession: ObservableObject {
         }
     }
 
-    private func finishTurn(status: TurnStatus, message: String?) {
+    private func retireCurrentTurnIdentity() {
+        if let turnID = activeTurnID ?? petOwnedTurnID {
+            retiredTurnID = turnID
+        }
+        activeTurnID = nil
+        petOwnedTurnID = nil
+    }
+
+    private func finishTurn(
+        turnID: String,
+        status: TurnStatus,
+        message: String?
+    ) {
+        retiredTurnID = turnID
         isTurnActive = false
         activeTurnID = nil
         petOwnedTurnID = nil
@@ -1312,7 +1358,7 @@ final class PetSession: ObservableObject {
             health: PetPresentationHealth(healthState),
             taskID: threadInfo?.id,
             turnID: activeTurnID,
-            petOwnsTurn: petOwnedTurnID != nil,
+            petOwnsTurn: canSteer,
             turnStatus: turnStatus.map(PetPresentationTurnStatus.init),
             responseRevision: responseRevision,
             activeToolCount: activeToolItemIDs.count,

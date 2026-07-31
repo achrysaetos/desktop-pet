@@ -2381,6 +2381,263 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(interrupts.isEmpty)
     }
 
+    func testExternalActiveStatusSupersedesRetainedOwnedTurnIdentity() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start owned turn"
+        let accepted = await session.send()
+        XCTAssertTrue(accepted)
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .idle)
+        )
+        XCTAssertEqual(session.activeTurnID, "turn-1")
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .active)
+        )
+
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertFalse(session.canSteer)
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertNil(session.presentationState.turnID)
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+
+        session.receive(
+            .agentDelta(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                itemId: "stale-message",
+                delta: "Stale response"
+            )
+        )
+        session.receive(
+            .retryingError(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                message: "Stale retry",
+                willRetry: false
+            )
+        )
+        XCTAssertTrue(session.responseText.isEmpty)
+        XCTAssertNil(session.lastError)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .failed,
+                message: "Stale completion before external identity"
+            )
+        )
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertNil(session.turnStatus)
+        XCTAssertNil(session.lastError)
+
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "turn-1")
+        )
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertFalse(session.canSteer)
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+
+        session.composerText = "Must remain a draft"
+        await session.steer()
+        let stopped = await session.stop()
+        XCTAssertFalse(stopped)
+        XCTAssertEqual(session.composerText, "Must remain a draft")
+        var steers = await service.steerRequests
+        var interrupts = await service.interruptRequests
+        XCTAssertTrue(steers.isEmpty)
+        XCTAssertTrue(interrupts.isEmpty)
+
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-turn")
+        )
+        XCTAssertNil(session.petOwnedTurnID)
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .failed,
+                message: "Stale completion"
+            )
+        )
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "external-turn")
+        XCTAssertNil(session.turnStatus)
+        XCTAssertNil(session.lastError)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "external-turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertEqual(session.turnStatus, .completed)
+        steers = await service.steerRequests
+        interrupts = await service.interruptRequests
+        XCTAssertTrue(steers.isEmpty)
+        XCTAssertTrue(interrupts.isEmpty)
+    }
+
+    func testForeignTurnStartSupersedesRetainedOwnedTurnIdentity() async {
+        let service = FakeCodexService()
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        session.composerText = "Start owned turn"
+        let accepted = await session.send()
+        XCTAssertTrue(accepted)
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .idle)
+        )
+        XCTAssertEqual(session.activeTurnID, "turn-1")
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "turn-1")
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "turn-1")
+        XCTAssertEqual(session.petOwnedTurnID, "turn-1")
+        XCTAssertFalse(session.canSteer)
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-turn")
+        )
+
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "external-turn")
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertFalse(session.canSteer)
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertEqual(session.presentationState.turnID, "external-turn")
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+
+        session.composerText = "Must remain a draft"
+        await session.steer()
+        let stopped = await session.stop()
+        XCTAssertFalse(stopped)
+        XCTAssertEqual(session.composerText, "Must remain a draft")
+        let steers = await service.steerRequests
+        let interrupts = await service.interruptRequests
+        XCTAssertTrue(steers.isEmpty)
+        XCTAssertTrue(interrupts.isEmpty)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "turn-1",
+                status: .failed,
+                message: "Stale completion"
+            )
+        )
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "external-turn")
+        XCTAssertNil(session.turnStatus)
+        XCTAssertNil(session.lastError)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "external-turn",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertEqual(session.turnStatus, .completed)
+    }
+
+    func testExternalActiveEpochRejectsRetiredExternalTurnIdentity() async {
+        let service = FakeCodexService(
+            initialThreadStatus: .active,
+            initialActiveTurnID: "external-a"
+        )
+        let session = makeConnectedSession(service: service)
+        await session.connect()
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertEqual(session.activeTurnID, "external-a")
+
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .idle)
+        )
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-a")
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "external-a")
+        XCTAssertNil(session.petOwnedTurnID)
+
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .active)
+        )
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.petOwnedTurnID)
+        XCTAssertNil(session.presentationState.turnID)
+        XCTAssertFalse(session.presentationState.petOwnsTurn)
+
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-a")
+        )
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "external-a",
+                status: .failed,
+                message: "Stale external completion"
+            )
+        )
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertNil(session.turnStatus)
+        XCTAssertNil(session.lastError)
+
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "external-b",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertEqual(session.turnStatus, .completed)
+
+        session.receive(
+            .threadStatusChanged(threadId: "live-thread", status: .active)
+        )
+        session.receive(
+            .turnStarted(threadId: "live-thread", turnId: "external-c")
+        )
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.activeTurnID, "external-c")
+        XCTAssertTrue(session.isExternallyActive)
+        session.receive(
+            .turnCompleted(
+                threadId: "live-thread",
+                turnId: "external-c",
+                status: .completed,
+                message: nil
+            )
+        )
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertEqual(session.turnStatus, .completed)
+    }
+
     func testResumedExternalTurnUsesExactIdentityAcrossTerminalStatus() async {
         let summary = ThreadSummary(
             id: "resumed-thread",
