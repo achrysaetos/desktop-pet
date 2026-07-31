@@ -392,10 +392,19 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     }
 
     private func submit(_ action: ConversationSurfaceAction) {
-        guard !disposed, action == .send, let taskID = session.threadInfo?.id else { return }
+        guard !disposed, let taskID = session.threadInfo?.id else { return }
         let draft = session.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !draft.isEmpty else { return }
 
+        switch action {
+        case .send:
+            submitSend(taskID: taskID)
+        case .steer:
+            submitSteer(taskID: taskID)
+        }
+    }
+
+    private func submitSend(taskID: String) {
         model.beginWaiting()
         guard model.state == .waiting else { return }
         waitingTaskID = taskID
@@ -418,6 +427,37 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             else { return }
             self.submissionResult = sendResult
             self.reconcileWaitingState()
+            if self.model.state == .waiting {
+                self.requestComposerFocus(requestedTaskID: taskID)
+            }
+        }
+    }
+
+    private func submitSteer(taskID: String) {
+        guard
+            waitingTaskID == taskID,
+            model.state == .waiting,
+            session.canSteer,
+            !session.isSubmittingInput,
+            enabledComposerAction == .steer
+        else { return }
+
+        submissionGeneration &+= 1
+        let generation = submissionGeneration
+        submissionTask?.cancel()
+        let session = session
+        submissionTask = Task { @MainActor [weak self, session] in
+            await session.steer()
+            guard
+                !Task.isCancelled,
+                let self,
+                !self.disposed,
+                generation == self.submissionGeneration
+            else { return }
+            self.reconcileWaitingState()
+            if self.model.state == .waiting {
+                self.requestComposerFocus(requestedTaskID: taskID)
+            }
         }
     }
 
@@ -551,6 +591,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
     private func requestComposerFocus(requestedTaskID: String?) {
         let canFocus = ConversationComposerFocusPolicy.isEligible(
             surfaceState: model.state,
+            enabledAction: enabledComposerAction,
             panelIsKey: panel.isKeyWindow,
             requestedTaskID: requestedTaskID,
             currentTaskID: session.threadInfo?.id,
@@ -571,6 +612,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard panelState.canFocusComposer else { return }
         let remainsEligible = ConversationComposerFocusPolicy.isEligible(
             surfaceState: model.state,
+            enabledAction: enabledComposerAction,
             panelIsKey: panel.isKeyWindow,
             requestedTaskID: composerFocusTaskID,
             currentTaskID: session.threadInfo?.id,
@@ -580,6 +622,23 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard !remainsEligible else { return }
         composerFocusTaskID = nil
         panelState.canFocusComposer = false
+    }
+
+    private var enabledComposerAction: ConversationSurfaceAction? {
+        guard !session.liveVoice.presentation.blocksTyping else { return nil }
+        switch ConversationComposerInputs(
+            isConnected: session.connectionState == .connected,
+            hasTask: session.threadInfo != nil,
+            isSwitchingTask: session.isSwitchingThread,
+            isSubmitting: session.isSubmittingInput,
+            isTurnActive: session.isTurnActive,
+            petOwnsTurn: session.petOwnedTurnID != nil
+        ).availability {
+        case let .enabled(action):
+            return action
+        case .unavailable:
+            return nil
+        }
     }
 
     private func updatePanelPresentation() {
@@ -609,8 +668,10 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
                 panel.orderFrontRegardless()
             }
         case .waiting:
-            composerFocusTaskID = nil
-            panelState.canFocusComposer = false
+            if enabledComposerAction != .steer {
+                composerFocusTaskID = nil
+                panelState.canFocusComposer = false
+            }
             panel.ignoresMouseEvents = false
             refitAndPosition()
             if !panel.isVisible {

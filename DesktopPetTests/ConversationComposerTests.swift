@@ -163,7 +163,8 @@ final class ConversationComposerTests: XCTestCase {
                 hasTask: false,
                 isSwitchingTask: false,
                 isSubmitting: false,
-                isTurnActive: false
+                isTurnActive: false,
+                petOwnsTurn: false
             ).availability,
             .unavailable("Desktop Pet is not connected.")
         )
@@ -174,7 +175,8 @@ final class ConversationComposerTests: XCTestCase {
                 hasTask: false,
                 isSwitchingTask: false,
                 isSubmitting: false,
-                isTurnActive: false
+                isTurnActive: false,
+                petOwnsTurn: false
             ).availability,
             .unavailable("Choose a workspace from the Task menu.")
         )
@@ -184,15 +186,35 @@ final class ConversationComposerTests: XCTestCase {
             hasTask: true,
             isSwitchingTask: false,
             isSubmitting: false,
-            isTurnActive: false
+            isTurnActive: false,
+            petOwnsTurn: false
         )
         XCTAssertEqual(ready.availability, .enabled(.send))
 
-        var active = ready
-        active.isTurnActive = true
+        var ownedActive = ready
+        ownedActive.isTurnActive = true
+        ownedActive.petOwnsTurn = true
+        XCTAssertEqual(ownedActive.availability, .enabled(.steer))
+
+        var externalActive = ownedActive
+        externalActive.petOwnsTurn = false
         XCTAssertEqual(
-            active.availability,
+            externalActive.availability,
             .unavailable("This task is active elsewhere.")
+        )
+
+        var submittingOwned = ownedActive
+        submittingOwned.isSubmitting = true
+        XCTAssertEqual(
+            submittingOwned.availability,
+            .unavailable("Desktop Pet is getting ready…")
+        )
+
+        var switchingOwned = ownedActive
+        switchingOwned.isSwitchingTask = true
+        XCTAssertEqual(
+            switchingOwned.availability,
+            .unavailable("Desktop Pet is getting ready…")
         )
     }
 

@@ -59,13 +59,22 @@ enum ConversationComposerAvailability: Equatable, Sendable {
 enum ConversationComposerFocusPolicy {
     static func isEligible(
         surfaceState: ConversationSurfaceState,
+        enabledAction: ConversationSurfaceAction?,
         panelIsKey: Bool,
         requestedTaskID: String?,
         currentTaskID: String?,
         hasAttention: Bool,
         isDisposed: Bool
     ) -> Bool {
-        surfaceState == .composing
+        let actionMatchesState = switch surfaceState {
+        case .composing:
+            enabledAction == .send
+        case .waiting:
+            enabledAction == .steer
+        case .hidden, .passive:
+            false
+        }
+        return actionMatchesState
             && panelIsKey
             && requestedTaskID != nil
             && requestedTaskID == currentTaskID
@@ -100,6 +109,7 @@ struct ConversationComposerInputs: Equatable, Sendable {
     var isSwitchingTask: Bool
     var isSubmitting: Bool
     var isTurnActive: Bool
+    var petOwnsTurn: Bool
 
     var availability: ConversationComposerAvailability {
         guard isConnected else {
@@ -112,7 +122,9 @@ struct ConversationComposerInputs: Equatable, Sendable {
             return .unavailable("Desktop Pet is getting ready…")
         }
         if isTurnActive {
-            return .unavailable("This task is active elsewhere.")
+            return petOwnsTurn
+                ? .enabled(.steer)
+                : .unavailable("This task is active elsewhere.")
         }
         return .enabled(.send)
     }

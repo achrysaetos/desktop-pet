@@ -210,6 +210,43 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.isStopEnabled)
     }
 
+    func testWaitingComposerInteractionTracksExistingStopOwnershipAndLatch() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+
+        XCTAssertEqual(model.state, .waiting)
+        XCTAssertFalse(
+            model.showsComposerInteraction,
+            "Turn-start-pending waiting must remain status-only."
+        )
+
+        model.setStopAvailable(true)
+        XCTAssertTrue(
+            model.showsComposerInteraction,
+            "Established owned waiting must expose the shared composer."
+        )
+
+        model.markStopSubmitted()
+        XCTAssertFalse(model.isStopEnabled)
+        XCTAssertTrue(
+            model.showsComposerInteraction,
+            "The submitted Stop latch must not remove owned steering."
+        )
+
+        model.restoreStopAfterFailure()
+        XCTAssertTrue(model.isStopEnabled)
+        XCTAssertTrue(model.showsComposerInteraction)
+
+        XCTAssertTrue(model.resumeFromWaiting())
+        XCTAssertTrue(model.showsComposerInteraction)
+        model.beginWaiting()
+        XCTAssertFalse(model.showsComposerInteraction)
+
+        model.collapse()
+        XCTAssertFalse(model.showsComposerInteraction)
+    }
+
     func testStatusRetainsLatestReplyUntilNewResponseContentReplacesIt() {
         let scheduler = TestConversationScheduler(
             now: Date(timeIntervalSinceReferenceDate: 9_000)

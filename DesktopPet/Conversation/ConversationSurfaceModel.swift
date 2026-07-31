@@ -10,6 +10,7 @@ enum ConversationSurfaceState: Equatable, Sendable {
 
 enum ConversationSurfaceAction: Equatable, Sendable {
     case send
+    case steer
 }
 
 @MainActor
@@ -56,6 +57,7 @@ final class ConversationSurfaceModel: ObservableObject {
         in surfaceState: ConversationSurfaceState
     ) -> Bool {
         surfaceState == .composing
+            || (surfaceState == .waiting && hasStopOwnership)
             || (voiceComposer.isVoiceActive && surfaceState != .hidden)
     }
 
