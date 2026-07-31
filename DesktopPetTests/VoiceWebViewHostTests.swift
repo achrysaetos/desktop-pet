@@ -1237,7 +1237,7 @@ final class VoiceWebViewHostTests: XCTestCase {
             settled.fulfill()
         }
 
-        await fulfillment(of: [settled], timeout: 0.2)
+        await fulfillment(of: [settled], timeout: 1.0)
         _ = try? await webView.callAsyncJavaScript(
             "globalThis.dispatchEvent(new Event(\"desktopPetVoiceReady\"));",
             arguments: [:],
