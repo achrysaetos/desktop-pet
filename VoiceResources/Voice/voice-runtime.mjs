@@ -165,6 +165,7 @@ function createVoiceRuntime({ adapter, emit }) {
     if (active !== null) throw new Error("A voice runtime is already active.");
     let cancelReject;
     const cancelPromise = new Promise((_, reject) => { cancelReject = reject; });
+    cancelPromise.catch(() => {});
     const record = {
       generation, mediaStopped: false, cancelled: false, cancelPromise, cancelReject,
       localTracks: [], acquiredTracks: [], remoteTracks: new Set(), stoppedTracks: new Set(), operationCleanups: [], handlerCleanups: [],

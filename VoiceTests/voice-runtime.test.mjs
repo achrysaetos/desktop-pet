@@ -111,6 +111,14 @@ test("generation validation accepts only canonical UInt64 decimal strings", asyn
   }
 });
 
+test("synchronous getUserMedia failure does not orphan cancellation rejection", async () => {
+  const { runtime, adapter } = makeRuntime();
+  const mediaError = new Error("synchronous media failure");
+  adapter.getUserMedia = () => { throw mediaError; };
+  await assert.rejects(runtime.start("1"), (error) => error === mediaError);
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
 test("stale getUserMedia resolution stops every returned track", async () => {
   const media = deferred();
   const track = new FakeTrack();
