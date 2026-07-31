@@ -123,6 +123,41 @@ final class CharacterPanelTests: XCTestCase {
         }
     }
 
+    func testAccessibilityDisplayOptionsRefreshesOnlyWhenPostedToWorkspaceCenter() throws {
+        let fixture = CharacterPanelCoordinatorFixture()
+        defer { fixture.dispose() }
+        let adapter = try stateAdapter(of: fixture.coordinator)
+        let systemReducedMotion =
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let snapshot = try XCTUnwrap(adapter.snapshot)
+        let poisonedConfiguration = CharacterSnapshotConfiguration(
+            reducedMotion: !systemReducedMotion,
+            renderPolicy: snapshot.renderPolicy,
+            avatar: snapshot.avatar,
+            scale: snapshot.scale,
+            dancing: snapshot.dancing
+        )
+
+        adapter.update(
+            presentation: fixture.session.presentationState,
+            liveAssistantSpeaking: fixture.voice.presentation.assistantIsSpeaking,
+            configuration: poisonedConfiguration
+        )
+        XCTAssertEqual(adapter.snapshot?.reducedMotion, !systemReducedMotion)
+
+        NotificationCenter.default.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        XCTAssertEqual(adapter.snapshot?.reducedMotion, !systemReducedMotion)
+
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        XCTAssertEqual(adapter.snapshot?.reducedMotion, systemReducedMotion)
+    }
+
     func testCoordinatorMediaMountSurvivesConversationActivation() async throws {
         let fixture = CharacterPanelCoordinatorFixture()
         defer { fixture.dispose() }
@@ -250,6 +285,16 @@ final class CharacterPanelTests: XCTestCase {
             }?.value as? NSStatusItem
         )
         return try XCTUnwrap(statusItem.menu)
+    }
+
+    private func stateAdapter(
+        of coordinator: CharacterCoordinator
+    ) throws -> CharacterStateAdapter {
+        try XCTUnwrap(
+            Mirror(reflecting: coordinator).children.first {
+                $0.label == "stateAdapter"
+            }?.value as? CharacterStateAdapter
+        )
     }
 
     private func menuItem(_ title: String, in menu: NSMenu) throws -> NSMenuItem {

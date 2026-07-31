@@ -238,6 +238,8 @@ final class CharacterCoordinator: NSObject {
     }
 
     private func observeState() {
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+
         session.$presentationState
             .dropFirst()
             .sink { [weak self] presentation in
@@ -273,7 +275,7 @@ final class CharacterCoordinator: NSObject {
         }
         .store(in: &cancellables)
 
-        NotificationCenter.default.publisher(
+        workspaceNotifications.publisher(
             for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
         )
         .sink { [weak self] _ in
@@ -281,7 +283,6 @@ final class CharacterCoordinator: NSObject {
         }
         .store(in: &cancellables)
 
-        let workspaceNotifications = NSWorkspace.shared.notificationCenter
         workspaceNotifications.publisher(for: NSWorkspace.screensDidSleepNotification)
             .merge(
                 with: workspaceNotifications.publisher(
