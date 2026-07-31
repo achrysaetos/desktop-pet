@@ -334,8 +334,10 @@ actor CodexAppServer {
         timeoutPolicy: RequestTimeoutPolicy = .disconnect
     ) async throws -> JSONValue {
         try requireRequestAdmission(connectionEpoch: connectionEpoch)
+        try Task.checkCancellation()
         let id = RPCID.integer(nextRequestID)
         nextRequestID += 1
+        let requestWriterGeneration = writerGeneration
         let result = AsyncOneShot<JSONValue>()
         let data = try RPCWireEncoder.request(id: id, method: method, params: params)
         installPendingRequest(
@@ -347,7 +349,7 @@ actor CodexAppServer {
         )
         enqueueWrite(
             QueuedWrite(
-                writerGeneration: writerGeneration,
+                writerGeneration: requestWriterGeneration,
                 requestID: id,
                 data: data,
                 completion: nil
@@ -358,15 +360,38 @@ actor CodexAppServer {
             try await result.wait()
         } onCancel: {
             Task { [weak self] in
-                await self?.finishRequest(
+                await self?.cancelOrdinaryRequest(
                     id: id,
                     connectionEpoch: connectionEpoch,
-                    with: .failure(CancellationError())
+                    writerGeneration: requestWriterGeneration
                 )
             }
         }
         try requireRequestAdmission(connectionEpoch: connectionEpoch)
         return value
+    }
+
+    private func cancelOrdinaryRequest(
+        id: RPCID,
+        connectionEpoch: UInt64,
+        writerGeneration: UInt64
+    ) async {
+        guard
+            let request = pending[id],
+            request.connectionEpoch == connectionEpoch
+        else {
+            return
+        }
+        if let index = queuedWrites.firstIndex(where: {
+            $0.requestID == id && $0.writerGeneration == writerGeneration
+        }) {
+            queuedWrites.remove(at: index)
+        }
+        await finishRequest(
+            id: id,
+            connectionEpoch: connectionEpoch,
+            with: .failure(CancellationError())
+        )
     }
 
     private func installPendingRequest(

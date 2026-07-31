@@ -2250,8 +2250,103 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(stopCallCount, 1)
     }
 
-    func testCancelledRequestRemovesContinuationAndConnectionRemainsUsable() async throws {
-        let transport = TestRPCTransport()
+    func testCancellingQueuedOrdinaryRequestPreventsGhostSend() async throws {
+        let sendController = TestSendController()
+        let transport = TestRPCTransport(sendController: sendController)
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(
+            transport: transport,
+            requestTimeout: .seconds(1)
+        )
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+
+        await sendController.suspendNextSend()
+        let blocker = Task { try await server.listModels() }
+        let suspendedData = await sendController.waitForSuspendedData()
+        guard case let .request(blockerID, blockerMethod, _) =
+            try RPCMessageCodec.decode(suspendedData)
+        else {
+            return XCTFail("Expected suspended model/list request")
+        }
+        guard case let .integer(blockerIntegerID) = blockerID else {
+            return XCTFail("Expected integer blocker request ID")
+        }
+        XCTAssertEqual(blockerMethod, "model/list")
+
+        let requestStarted = expectation(description: "queued request task started")
+        let cancelledTurn = Task {
+            requestStarted.fulfill()
+            return try await server.startTurn(
+                threadId: "thread",
+                text: "must never be sent",
+                overrides: .inherited
+            )
+        }
+        await fulfillment(of: [requestStarted], timeout: 0.2)
+        await Task.yield()
+        cancelledTurn.cancel()
+        do {
+            _ = try await cancelledTurn.value
+            XCTFail("Expected queued turn cancellation")
+        } catch is CancellationError {
+        }
+
+        await sendController.resumeSuspendedSends()
+        let blockerValue = await outgoing.next()
+        let blockerData = try XCTUnwrap(blockerValue)
+        XCTAssertEqual(blockerData, suspendedData)
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: blockerID,
+                result: .object(["data": .array([])])
+            )
+        )
+        let blockerModels = try await blocker.value
+        XCTAssertEqual(blockerModels, [])
+
+        let probe = Task { try await server.listModels() }
+        var outgoingMethods = [blockerMethod]
+        var probeID: RPCID?
+        for _ in 0..<2 where probeID == nil {
+            let value = await outgoing.next()
+            let data = try XCTUnwrap(value)
+            guard case let .request(id, method, _) = try RPCMessageCodec.decode(data) else {
+                return XCTFail("Expected ordinary request after suspended writer resumed")
+            }
+            outgoingMethods.append(method)
+            if method == "model/list" {
+                probeID = id
+            }
+        }
+        let receivedProbeID = try XCTUnwrap(probeID)
+        XCTAssertEqual(receivedProbeID, .integer(blockerIntegerID + 2))
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: receivedProbeID,
+                result: .object(["data": .array([])])
+            )
+        )
+        let probeModels = try await probe.value
+        XCTAssertEqual(probeModels, [])
+
+        let attemptedMessages = await transport.attemptedMessages
+        XCTAssertEqual(
+            attemptedMessages.map(\.methodName),
+            ["initialize", "initialized", "model/list", "model/list"]
+        )
+        XCTAssertEqual(outgoingMethods, ["model/list", "model/list"])
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
+    }
+
+    func testCancellingInFlightOrdinaryRequestPreservesSingleAdmittedWrite() async throws {
+        let sendController = TestSendController()
+        let transport = TestRPCTransport(sendController: sendController)
         var outgoing = transport.outgoing.makeAsyncIterator()
         let server = CodexAppServer(
             transport: transport,
@@ -2259,6 +2354,7 @@ final class CodexAppServerTests: XCTestCase {
         )
         try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
 
+        await sendController.suspendNextSend()
         let cancelledTurn = Task {
             try await server.startTurn(
                 threadId: "thread",
@@ -2266,18 +2362,25 @@ final class CodexAppServerTests: XCTestCase {
                 overrides: .inherited
             )
         }
-        let cancelledValue = await outgoing.next()
-        let cancelledData = try XCTUnwrap(cancelledValue)
-        guard case let .request(cancelledID, _, _) = try RPCMessageCodec.decode(cancelledData) else {
-            return XCTFail("Expected turn/start")
+        let suspendedData = await sendController.waitForSuspendedData()
+        guard case let .request(cancelledID, cancelledMethod, _) =
+            try RPCMessageCodec.decode(suspendedData)
+        else {
+            return XCTFail("Expected suspended turn/start")
         }
+        XCTAssertEqual(cancelledMethod, "turn/start")
+
         cancelledTurn.cancel()
         do {
             _ = try await cancelledTurn.value
-            XCTFail("Expected cancellation")
+            XCTFail("Expected in-flight cancellation")
         } catch is CancellationError {
         }
 
+        await sendController.resumeSuspendedSends()
+        let admittedValue = await outgoing.next()
+        let admittedData = try XCTUnwrap(admittedValue)
+        XCTAssertEqual(admittedData, suspendedData)
         await transport.receive(
             try RPCWireEncoder.response(
                 id: cancelledID,
@@ -2285,22 +2388,45 @@ final class CodexAppServerTests: XCTestCase {
             )
         )
 
-        let nextTurn = Task {
-            try await server.startTurn(threadId: "thread", text: "next", overrides: .inherited)
+        let probe = Task { try await server.listModels() }
+        var outgoingMethods = [cancelledMethod]
+        var probeID: RPCID?
+        for _ in 0..<2 where probeID == nil {
+            let value = await outgoing.next()
+            let data = try XCTUnwrap(value)
+            guard case let .request(id, method, _) = try RPCMessageCodec.decode(data) else {
+                return XCTFail("Expected ordinary probe after canceled in-flight write")
+            }
+            outgoingMethods.append(method)
+            if method == "model/list" {
+                probeID = id
+            }
         }
-        let nextValue = await outgoing.next()
-        let nextData = try XCTUnwrap(nextValue)
-        guard case let .request(nextID, _, _) = try RPCMessageCodec.decode(nextData) else {
-            return XCTFail("Expected second turn/start")
-        }
+        let receivedProbeID = try XCTUnwrap(probeID)
         await transport.receive(
             try RPCWireEncoder.response(
-                id: nextID,
-                result: .object(["turn": .object(["id": .string("next-turn")])])
+                id: receivedProbeID,
+                result: .object(["data": .array([])])
             )
         )
-        let nextTurnInfo = try await nextTurn.value
-        XCTAssertEqual(nextTurnInfo.id, "next-turn")
+        let probeModels = try await probe.value
+        XCTAssertEqual(probeModels, [])
+
+        let attemptedMessages = await transport.attemptedMessages
+        XCTAssertEqual(
+            attemptedMessages.map(\.methodName),
+            ["initialize", "initialized", "turn/start", "model/list"]
+        )
+        XCTAssertEqual(
+            attemptedMessages.filter { message in
+                guard case let .request(id, _, _) = message else { return false }
+                return id == cancelledID
+            }.count,
+            1
+        )
+        XCTAssertEqual(outgoingMethods, ["turn/start", "model/list"])
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertEqual(stopCallCount, 0)
         await server.disconnect()
     }
 
