@@ -194,9 +194,14 @@ export class ProductionCharacterRuntime {
       return true;
     }
 
+    const currentAvatar = this.currentAvatar;
+    const behaviorSnapshot =
+      currentAvatar !== null && snapshot.avatar !== currentAvatar
+        ? { ...snapshot, avatar: currentAvatar }
+        : snapshot;
     const applied = replay
-      ? this.options.director.replaySnapshot(snapshot)
-      : this.options.director.setSnapshot(snapshot);
+      ? this.options.director.replaySnapshot(behaviorSnapshot)
+      : this.options.director.setSnapshot(behaviorSnapshot);
     if (!applied) {
       return false;
     }

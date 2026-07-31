@@ -100,7 +100,7 @@ describe("ProductionCharacterRuntime", () => {
     expect(harness.director.snapshots).toEqual([]);
   });
 
-  it("keeps a valid avatar after replacement failure and bounds retries until the request changes", async () => {
+  it("keeps behavior on the retained avatar and bounds retries after replacement failure", async () => {
     const playback = createFailingPlayback({ switchAvatar: "replacement failed" });
     const harness = createHarness({ runtimePlayback: playback });
     await harness.runtime.setSnapshot(rawSnapshot("1", { avatar: "female" }));
@@ -117,11 +117,27 @@ describe("ProductionCharacterRuntime", () => {
       "loadFailed",
       expect.anything(),
     );
-    expect(harness.director.snapshots.map(({ revision }) => revision)).toEqual([
-      1n,
-      2n,
-      3n,
+    expect.soft(
+      harness.director.snapshots.map(({ revision, avatar }) => ({
+        revision,
+        avatar,
+      })),
+    ).toEqual([
+      { revision: 1n, avatar: "female" },
+      { revision: 2n, avatar: "female" },
+      { revision: 3n, avatar: "female" },
     ]);
+
+    harness.view.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    await expect(
+      harness.runtime.setSnapshot(rawSnapshot("3", { avatar: "male" })),
+    ).resolves.toBe(true);
+    expect(
+      harness.director.replays.map(({ revision, avatar }) => ({
+        revision,
+        avatar,
+      })),
+    ).toEqual([{ revision: 3n, avatar: "female" }]);
 
     await expect(
       harness.runtime.setSnapshot(rawSnapshot("4", { avatar: "female" })),
