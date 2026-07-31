@@ -598,8 +598,7 @@ final class ProcessTransportSupportTests: XCTestCase {
         let script = try TemporaryExecutable(
             body: """
             #!/bin/sh
-            /bin/sh -c 'trap "" TERM; while :; do /bin/sleep 1; done' &
-            /bin/echo $! > '\(pidFileURL.path)'
+            /bin/sh -c 'trap "" TERM; /bin/echo $$ > "\(pidFileURL.path)"; while :; do /bin/sleep 1; done' &
             /bin/cat >/dev/null
             """
         )
@@ -725,8 +724,7 @@ final class ProcessTransportSupportTests: XCTestCase {
         let script = try TemporaryExecutable(
             body: """
             #!/bin/sh
-            /bin/sh -c 'trap "" TERM; while :; do /bin/sleep 1; done' &
-            /bin/echo $! > '\(pidFileURL.path)'
+            /bin/sh -c 'trap "" TERM; /bin/echo $$ > "\(pidFileURL.path)"; while :; do /bin/sleep 1; done' &
             IFS= read -r line
             exit 7
             """
@@ -754,7 +752,8 @@ final class ProcessTransportSupportTests: XCTestCase {
         descendantPID = pid
 
         try await transport.send(Data("exit\n".utf8))
-        await fulfillment(of: [terminated], timeout: 2)
+        // Cleanup may use the 1 s TERM, 1 s KILL, and 0.5 s reader-drain bounds.
+        await fulfillment(of: [terminated], timeout: 3)
 
         let exited = await waitForTransportPIDToExit(pid, for: .seconds(1))
         XCTAssertTrue(exited, "Expected termination cleanup to kill the remaining descendant")
