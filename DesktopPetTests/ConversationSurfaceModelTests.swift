@@ -210,7 +210,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
         XCTAssertFalse(model.isStopEnabled)
     }
 
-    func testWaitingComposerInteractionTracksExistingStopOwnershipAndLatch() {
+    func testWaitingAlwaysUsesStatusInteractionRegardlessOfStopOwnership() {
         let model = ConversationSurfaceModel()
         model.activate()
         model.beginWaiting()
@@ -222,21 +222,21 @@ final class ConversationSurfaceModelTests: XCTestCase {
         )
 
         model.setStopAvailable(true)
-        XCTAssertTrue(
+        XCTAssertFalse(
             model.showsComposerInteraction,
-            "Established owned waiting must expose the shared composer."
+            "An established turn must replace the composer with status and Stop."
         )
 
         model.markStopSubmitted()
         XCTAssertFalse(model.isStopEnabled)
-        XCTAssertTrue(
+        XCTAssertFalse(
             model.showsComposerInteraction,
-            "The submitted Stop latch must not remove owned steering."
+            "Submitting Stop must not restore the composer."
         )
 
         model.restoreStopAfterFailure()
         XCTAssertTrue(model.isStopEnabled)
-        XCTAssertTrue(model.showsComposerInteraction)
+        XCTAssertFalse(model.showsComposerInteraction)
 
         XCTAssertTrue(model.resumeFromWaiting())
         XCTAssertTrue(model.showsComposerInteraction)
@@ -245,6 +245,35 @@ final class ConversationSurfaceModelTests: XCTestCase {
 
         model.collapse()
         XCTAssertFalse(model.showsComposerInteraction)
+    }
+
+    func testWaitingStatusTracksThinkingAndWorkingProjection() {
+        let model = ConversationSurfaceModel()
+        model.activate()
+        model.beginWaiting()
+
+        XCTAssertEqual(model.waitingStatusText, "Thinking…")
+
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 1
+            ),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.waitingStatusText, "Thinking…")
+
+        model.consume(
+            presentation(
+                health: .working,
+                turnID: "turn",
+                responseRevision: 1,
+                activeToolCount: 1
+            ),
+            responseText: { "" }
+        )
+        XCTAssertEqual(model.waitingStatusText, "Working…")
     }
 
     func testStatusRetainsLatestReplyUntilNewResponseContentReplacesIt() {
@@ -1129,7 +1158,8 @@ final class ConversationSurfaceModelTests: XCTestCase {
         health: PetPresentationHealth,
         turnID: String?,
         responseRevision: UInt64,
-        turnStatus: PetPresentationTurnStatus? = nil
+        turnStatus: PetPresentationTurnStatus? = nil,
+        activeToolCount: Int = 0
     ) -> PetPresentationState {
         PetPresentationState(
             health: health,
@@ -1138,7 +1168,7 @@ final class ConversationSurfaceModelTests: XCTestCase {
             petOwnsTurn: turnID != nil,
             turnStatus: turnStatus,
             responseRevision: responseRevision,
-            activeToolCount: 0,
+            activeToolCount: activeToolCount,
             pendingAttentionRequests: []
         )
     }

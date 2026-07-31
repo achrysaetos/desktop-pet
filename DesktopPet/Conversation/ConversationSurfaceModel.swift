@@ -10,7 +10,6 @@ enum ConversationSurfaceState: Equatable, Sendable {
 
 enum ConversationSurfaceAction: Equatable, Sendable {
     case send
-    case steer
 }
 
 @MainActor
@@ -49,6 +48,10 @@ final class ConversationSurfaceModel: ObservableObject {
         voiceComposer.isVoiceActive ? nil : liveStatus
     }
 
+    var waitingStatusText: String {
+        liveStatus?.text ?? "Thinking…"
+    }
+
     var showsComposerInteraction: Bool {
         showsComposerInteraction(in: state)
     }
@@ -57,7 +60,6 @@ final class ConversationSurfaceModel: ObservableObject {
         in surfaceState: ConversationSurfaceState
     ) -> Bool {
         surfaceState == .composing
-            || (surfaceState == .waiting && hasStopOwnership)
             || (voiceComposer.isVoiceActive && surfaceState != .hidden)
     }
 

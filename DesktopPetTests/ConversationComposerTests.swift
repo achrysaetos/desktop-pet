@@ -31,8 +31,8 @@ final class ConversationComposerTests: XCTestCase {
         )
     }
 
-    func testReturnAndKeypadEnterSubmit() {
-        for characters in ["\r", "\u{3}"] {
+    func testReturnLineFeedAndKeypadEnterSubmit() {
+        for characters in ["\r", "\n", "\u{3}"] {
             XCTAssertEqual(
                 ConversationComposerKeyAction.resolve(
                     characters: characters,
@@ -44,13 +44,14 @@ final class ConversationComposerTests: XCTestCase {
         }
     }
 
-    func testShiftReturnPassesThroughForParagraphBreak() {
-        XCTAssertNil(
+    func testShiftReturnStillSubmits() {
+        XCTAssertEqual(
             ConversationComposerKeyAction.resolve(
                 characters: "\r",
                 modifiers: [.shift],
                 hasMarkedText: false
-            )
+            ),
+            .submit
         )
     }
 
@@ -103,13 +104,13 @@ final class ConversationComposerTests: XCTestCase {
         )
     }
 
-    func testRenderedContentHeightCapsAt105Points() {
+    func testRenderedContentHeightCapsAt100Points() {
         XCTAssertEqual(
             ConversationComposerHeight.resolve(
                 contentHeight: 240,
                 lineHeight: 18
             ),
-            105
+            100
         )
     }
 
@@ -163,8 +164,7 @@ final class ConversationComposerTests: XCTestCase {
                 hasTask: false,
                 isSwitchingTask: false,
                 isSubmitting: false,
-                isTurnActive: false,
-                petOwnsTurn: false
+                isTurnActive: false
             ).availability,
             .unavailable("Desktop Pet is not connected.")
         )
@@ -175,8 +175,7 @@ final class ConversationComposerTests: XCTestCase {
                 hasTask: false,
                 isSwitchingTask: false,
                 isSubmitting: false,
-                isTurnActive: false,
-                petOwnsTurn: false
+                isTurnActive: false
             ).availability,
             .unavailable("Choose a workspace from the Task menu.")
         )
@@ -186,20 +185,14 @@ final class ConversationComposerTests: XCTestCase {
             hasTask: true,
             isSwitchingTask: false,
             isSubmitting: false,
-            isTurnActive: false,
-            petOwnsTurn: false
+            isTurnActive: false
         )
         XCTAssertEqual(ready.availability, .enabled(.send))
 
         var ownedActive = ready
         ownedActive.isTurnActive = true
-        ownedActive.petOwnsTurn = true
-        XCTAssertEqual(ownedActive.availability, .enabled(.steer))
-
-        var externalActive = ownedActive
-        externalActive.petOwnsTurn = false
         XCTAssertEqual(
-            externalActive.availability,
+            ownedActive.availability,
             .unavailable("This task is active elsewhere.")
         )
 
@@ -267,9 +260,10 @@ private struct ConversationComposerProbeView: View {
 private func layoutComposer(
     _ host: NSHostingView<ConversationComposerProbeView>
 ) {
-    host.layoutSubtreeIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-    host.layoutSubtreeIfNeeded()
+    for _ in 0..<3 {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
 }
 
 @MainActor
@@ -287,7 +281,7 @@ private func scrollComposerToTop(_ scrollView: NSScrollView) {
 
 extension ConversationComposerTests {
     @MainActor
-    func testWrappedEditableTextGrowsTo105AndFollowsEndWithoutIndicators() throws {
+    func testWrappedEditableTextGrowsTo100AndFollowsEndWithoutIndicators() throws {
         let probe = ConversationComposerProbe(text: "")
         let host = NSHostingView(
             rootView: ConversationComposerProbeView(
@@ -295,7 +289,7 @@ extension ConversationComposerTests {
                 isEditable: true
             )
         )
-        host.frame = NSRect(x: 0, y: 0, width: 120, height: 105)
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 100)
         layoutComposer(host)
 
         let scrollView = try XCTUnwrap(
@@ -310,12 +304,12 @@ extension ConversationComposerTests {
             probe.height,
             ConversationBubbleMetrics.appKitLineHeight
         )
-        XCTAssertLessThan(probe.height, 105)
+        XCTAssertLessThan(probe.height, 100)
 
         textView.string = String(repeating: "wrapped editable input ", count: 80)
         textView.didChangeText()
         layoutComposer(host)
-        XCTAssertEqual(probe.height, 105, accuracy: 0.5)
+        XCTAssertEqual(probe.height, 100, accuracy: 0.5)
 
         scrollComposerToTop(scrollView)
         textView.string += "Newest typed tail."
@@ -337,7 +331,7 @@ extension ConversationComposerTests {
                 isEditable: false
             )
         )
-        host.frame = NSRect(x: 0, y: 0, width: 120, height: 105)
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 100)
         layoutComposer(host)
 
         probe.text = String(repeating: "recognized voice transcript ", count: 80)
@@ -347,7 +341,7 @@ extension ConversationComposerTests {
             firstDescendant(of: NSScrollView.self, in: host)
         )
         let textView = try XCTUnwrap(scrollView.documentView as? NSTextView)
-        XCTAssertEqual(probe.height, 105, accuracy: 0.5)
+        XCTAssertEqual(probe.height, 100, accuracy: 0.5)
 
         scrollComposerToTop(scrollView)
         probe.text += " Newest recognized tail."
@@ -368,7 +362,7 @@ extension ConversationComposerTests {
                 isEditable: false
             )
         )
-        host.frame = NSRect(x: 0, y: 0, width: 120, height: 105)
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 100)
         layoutComposer(host)
 
         let longTranscript = String(

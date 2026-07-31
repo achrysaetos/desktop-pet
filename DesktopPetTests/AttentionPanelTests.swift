@@ -14,7 +14,7 @@ final class AttentionPanelTests: XCTestCase {
         )
         XCTAssertEqual(
             AttentionPanelGeometry.size(contentHeight: 900, visibleFrame: visible),
-            NSSize(width: 300, height: 420)
+            NSSize(width: 300, height: 300)
         )
     }
 
@@ -49,7 +49,14 @@ final class AttentionPanelTests: XCTestCase {
     func testRefitPolicySkipsAFrameAlreadyClampedToTheMaximumHeight() {
         let visible = NSRect(x: 0, y: 0, width: 800, height: 700)
         let character = NSRect(x: 100, y: 300, width: 220, height: 352)
-        let currentFrame = NSRect(x: 60, y: 12, width: 300, height: 420)
+        let currentFrame = NSRect(
+            x: 60,
+            y: character.minY
+                + character.height * CharacterPlacement.conversationOverlapRatio
+                - 300,
+            width: 300,
+            height: 300
+        )
 
         XCTAssertNil(
             AttentionPanelRefitPolicy.frameToApply(

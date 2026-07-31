@@ -233,10 +233,6 @@ struct ConversationSurfaceView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: ConversationBubbleMetrics.controlSpacing) {
-            if model.state == .waiting {
-                waitingControls
-            }
-
             if
                 let failureHint = model.voiceComposer.failureHint,
                 trimmedDraft.isEmpty
@@ -287,7 +283,6 @@ struct ConversationSurfaceView: View {
                     height: $composerHeight,
                     focusRequest: panelState.focusRequest,
                     canFocus: panelState.canFocusComposer,
-                    accessibilityLabel: editorAccessibilityLabel(for: action),
                     onSubmit: { submit(action) },
                     onCancel: onCollapse
                 )
@@ -307,7 +302,7 @@ struct ConversationSurfaceView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(trimmedDraft.isEmpty)
-                .accessibilityLabel(submitAccessibilityLabel(for: action))
+                .accessibilityLabel("Send message")
 
                 ForEach(composerVoiceControls, id: \.label) { control in
                     voiceControlButton(control)
@@ -352,16 +347,8 @@ struct ConversationSurfaceView: View {
     }
 
     private var waiting: some View {
-        waitingControls
-            .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
-            .padding(.vertical, ConversationBubbleMetrics.verticalInset)
-            .conversationBubble()
-            .accessibilityElement(children: .contain)
-    }
-
-    private var waitingControls: some View {
         HStack(spacing: ConversationBubbleMetrics.controlSpacing) {
-            Text("Thinking…")
+            Text(model.waitingStatusText)
                 .font(ConversationBubbleMetrics.swiftUIFont)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -379,6 +366,10 @@ struct ConversationSurfaceView: View {
             .disabled(!model.isStopEnabled)
             .accessibilityLabel("Stop current turn")
         }
+            .padding(.horizontal, ConversationBubbleMetrics.horizontalInset)
+            .padding(.vertical, ConversationBubbleMetrics.verticalInset)
+            .conversationBubble()
+            .accessibilityElement(children: .contain)
     }
 
     private var composerAvailability: ConversationComposerAvailability {
@@ -387,8 +378,7 @@ struct ConversationSurfaceView: View {
             hasTask: session.threadInfo != nil,
             isSwitchingTask: session.isSwitchingThread,
             isSubmitting: session.isSubmittingInput,
-            isTurnActive: session.isTurnActive,
-            petOwnsTurn: session.canSteer
+            isTurnActive: session.isTurnActive
         ).availability
     }
 
@@ -406,28 +396,6 @@ struct ConversationSurfaceView: View {
     private func submit(_ action: ConversationSurfaceAction) {
         guard !trimmedDraft.isEmpty else { return }
         onSubmit(action)
-    }
-
-    private func editorAccessibilityLabel(
-        for action: ConversationSurfaceAction
-    ) -> String {
-        switch action {
-        case .send:
-            return "Message Desktop Pet"
-        case .steer:
-            return "Steer current turn"
-        }
-    }
-
-    private func submitAccessibilityLabel(
-        for action: ConversationSurfaceAction
-    ) -> String {
-        switch action {
-        case .send:
-            return "Send message"
-        case .steer:
-            return "Submit steering message"
-        }
     }
 
     private func perform(_ action: ConversationLiveVoiceAction) {

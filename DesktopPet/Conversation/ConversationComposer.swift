@@ -41,10 +41,7 @@ enum ConversationComposerKeyAction: Equatable, Sendable {
         if characters == "\u{1b}" {
             return .cancel
         }
-        if
-            (characters == "\r" || characters == "\u{3}"),
-            !modifiers.contains(.shift)
-        {
+        if characters == "\r" || characters == "\n" || characters == "\u{3}" {
             return .submit
         }
         return nil
@@ -59,22 +56,13 @@ enum ConversationComposerAvailability: Equatable, Sendable {
 enum ConversationComposerFocusPolicy {
     static func isEligible(
         surfaceState: ConversationSurfaceState,
-        enabledAction: ConversationSurfaceAction?,
         panelIsKey: Bool,
         requestedTaskID: String?,
         currentTaskID: String?,
         hasAttention: Bool,
         isDisposed: Bool
     ) -> Bool {
-        let actionMatchesState = switch surfaceState {
-        case .composing:
-            enabledAction == .send
-        case .waiting:
-            enabledAction == .steer
-        case .hidden, .passive:
-            false
-        }
-        return actionMatchesState
+        surfaceState == .composing
             && panelIsKey
             && requestedTaskID != nil
             && requestedTaskID == currentTaskID
@@ -93,7 +81,7 @@ enum ConversationComposerFocusPolicy {
 }
 
 enum ConversationComposerHeight {
-    static let maximumHeight: CGFloat = 105
+    static let maximumHeight: CGFloat = 100
 
     static func resolve(
         contentHeight: CGFloat,
@@ -109,7 +97,6 @@ struct ConversationComposerInputs: Equatable, Sendable {
     var isSwitchingTask: Bool
     var isSubmitting: Bool
     var isTurnActive: Bool
-    var petOwnsTurn: Bool
 
     var availability: ConversationComposerAvailability {
         guard isConnected else {
@@ -122,9 +109,7 @@ struct ConversationComposerInputs: Equatable, Sendable {
             return .unavailable("Desktop Pet is getting ready…")
         }
         if isTurnActive {
-            return petOwnsTurn
-                ? .enabled(.steer)
-                : .unavailable("This task is active elsewhere.")
+            return .unavailable("This task is active elsewhere.")
         }
         return .enabled(.send)
     }

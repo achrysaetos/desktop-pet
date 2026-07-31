@@ -302,22 +302,10 @@ final class ConversationPanelTests: XCTestCase {
         )
     }
 
-    func testComposerFocusEligibilityRequiresMatchingStateActionAndLiveKeyPanel() {
+    func testComposerFocusEligibilityRequiresComposingStateAndLiveKeyPanel() {
         XCTAssertTrue(
             ConversationComposerFocusPolicy.isEligible(
                 surfaceState: .composing,
-                enabledAction: .send,
-                panelIsKey: true,
-                requestedTaskID: "task",
-                currentTaskID: "task",
-                hasAttention: false,
-                isDisposed: false
-            )
-        )
-        XCTAssertTrue(
-            ConversationComposerFocusPolicy.isEligible(
-                surfaceState: .waiting,
-                enabledAction: .steer,
                 panelIsKey: true,
                 requestedTaskID: "task",
                 currentTaskID: "task",
@@ -329,7 +317,6 @@ final class ConversationPanelTests: XCTestCase {
         let ineligible: [
             (
                 ConversationSurfaceState,
-                ConversationSurfaceAction?,
                 Bool,
                 String?,
                 String?,
@@ -337,25 +324,21 @@ final class ConversationPanelTests: XCTestCase {
                 Bool
             )
         ] = [
-            (ConversationSurfaceState.composing, ConversationSurfaceAction.steer, true, "task", "task", false, false),
-            (.waiting, .send, true, "task", "task", false, false),
-            (.composing, nil, true, "task", "task", false, false),
-            (.waiting, nil, true, "task", "task", false, false),
-            (.composing, .send, false, "task", "task", false, false),
-            (.composing, .send, true, "task", "replacement", false, false),
-            (.composing, .send, true, "task", "task", true, false),
-            (.composing, .send, true, "task", "task", false, true),
+            (.waiting, true, "task", "task", false, false),
+            (.composing, false, "task", "task", false, false),
+            (.composing, true, "task", "replacement", false, false),
+            (.composing, true, "task", "task", true, false),
+            (.composing, true, "task", "task", false, true),
         ]
         for inputs in ineligible {
             XCTAssertFalse(
                 ConversationComposerFocusPolicy.isEligible(
                     surfaceState: inputs.0,
-                    enabledAction: inputs.1,
-                    panelIsKey: inputs.2,
-                    requestedTaskID: inputs.3,
-                    currentTaskID: inputs.4,
-                    hasAttention: inputs.5,
-                    isDisposed: inputs.6
+                    panelIsKey: inputs.1,
+                    requestedTaskID: inputs.2,
+                    currentTaskID: inputs.3,
+                    hasAttention: inputs.4,
+                    isDisposed: inputs.5
                 )
             )
         }
@@ -475,70 +458,31 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(session.composerText.isEmpty)
         XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
         XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        let steerEditor = try XCTUnwrap(try hostedTextView(in: panel))
-        XCTAssertEqual(steerEditor.accessibilityLabel(), "Steer current turn")
+        XCTAssertNil(
+            try hostedTextView(in: panel),
+            "An active turn must replace the composer with status and Stop."
+        )
         let steerRequests = await service.steerRequestsSnapshot()
         let interruptCalls = await service.interruptCallCount()
         XCTAssertTrue(steerRequests.isEmpty)
         XCTAssertEqual(interruptCalls, 0)
     }
 
-    func testOwnedWaitingPanelSubmitsExactSteerFromHostedTextViewAndRemainsWaiting()
+    func testOwnedWaitingPanelShowsStatusAndStopWithoutEditorOrSteeringPath()
         async throws
     {
-        let steerGate = ConversationPanelTestGate()
-        let service = ConversationPanelTestService(
-            startedThreadIDs: ["task"],
-            steerGate: steerGate
-        )
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
         let fixture = try await makeOwnedWaitingFixture(service: service)
         let session = fixture.session
         let controller = fixture.controller
         let panel = fixture.panel
         defer { controller.dispose() }
         XCTAssertEqual(session.petOwnedTurnID, "turn")
-
-        let editor = try hostedTextView(in: panel)
-        XCTAssertNotNil(
-            editor,
-            "An established pet-owned waiting turn must expose the shared editor."
-        )
-        guard let editor else {
-            let requests = await service.steerRequestsSnapshot()
-            XCTAssertTrue(
-                requests.isEmpty,
-                "Without the hosted editor there must be no hidden steering path."
-            )
-            return
-        }
-
-        XCTAssertTrue(editor.isEditable)
-        XCTAssertEqual(
-            editor.accessibilityLabel(),
-            "Steer current turn"
-        )
         XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        editor.string = "Steer with exact text"
-        editor.didChangeText()
-        XCTAssertEqual(session.composerText, "Steer with exact text")
-
-        editor.keyDown(with: try returnKeyEvent(for: panel))
-        await steerGate.waitUntilEntered()
-
+        XCTAssertFalse(controller.surfaceSnapshot.showsComposerInteraction)
+        XCTAssertNil(try hostedTextView(in: panel))
         let requests = await service.steerRequestsSnapshot()
-        XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(requests.first?.threadID, "task")
-        XCTAssertEqual(requests.first?.expectedTurnID, "turn")
-        XCTAssertEqual(requests.first?.text, "Steer with exact text")
-
-        await steerGate.open()
-        await waitForConversationSubmissionToSettle(session)
-        XCTAssertTrue(session.composerText.isEmpty)
-        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
-        XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        XCTAssertNotNil(
-            try hostedTextView(in: panel)
-        )
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testOpenOwnedWaitingPanelReturnsToSendComposerWhenThreadBecomesIdle()
@@ -559,10 +503,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(panel.isKeyWindow)
         XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
         XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        XCTAssertEqual(
-            try XCTUnwrap(try hostedTextView(in: panel)).accessibilityLabel(),
-            "Steer current turn"
-        )
+        XCTAssertNil(try hostedTextView(in: panel))
 
         await service.emit(
             .threadStatusChanged(threadId: "task", status: .idle)
@@ -579,7 +520,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(editor.accessibilityLabel(), "Message Desktop Pet")
     }
 
-    func testOwnedWaitingActivationDeferredRetryFocusesMountedSteerEditor()
+    func testOwnedWaitingActivationDoesNotMountOrFocusAnEditor()
         async throws
     {
         let service = ConversationPanelTestService(startedThreadIDs: ["task"])
@@ -594,17 +535,14 @@ final class ConversationPanelTests: XCTestCase {
         let panel = fixture.panel
         defer { controller.dispose() }
 
-        let editor = try XCTUnwrap(try hostedTextView(in: panel))
         panel.makeFirstResponder(nil)
-        XCTAssertFalse(panel.firstResponder === editor)
+        XCTAssertNil(try hostedTextView(in: panel))
 
         await waitForMainQueueTurn()
 
         XCTAssertTrue(panel.isKeyWindow)
-        XCTAssertTrue(
-            panel.firstResponder === editor,
-            "The activation retry must focus a newly mounted Steer editor."
-        )
+        XCTAssertNil(try hostedTextView(in: panel))
+        XCTAssertFalse(controller.surfaceSnapshot.showsComposerInteraction)
     }
 
     func testTurnStartPendingWaitingStaysStatusOnlyUntilOwnershipArrives()
@@ -649,79 +587,17 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertEqual(session.petOwnedTurnID, "turn")
         XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
         XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        XCTAssertNotNil(
-            try hostedTextView(in: panel)
-        )
+        XCTAssertNil(try hostedTextView(in: panel))
     }
 
-    func testFailedSteerRestoresCapturedTextBeforeNewerDraftAndRejectsDuplicate()
-        async throws
-    {
-        let steerGate = ConversationPanelTestGate()
-        let service = ConversationPanelTestService(
-            startedThreadIDs: ["task"],
-            steerGate: steerGate,
-            steerFailures: 1
-        )
+    func testTerminalCompletionReturnsStatusRowToIdleComposer() async throws {
+        let service = ConversationPanelTestService(startedThreadIDs: ["task"])
         let fixture = try await makeOwnedWaitingFixture(service: service)
         let session = fixture.session
         let controller = fixture.controller
         let panel = fixture.panel
         defer { controller.dispose() }
-        let submittedEditor = try XCTUnwrap(try hostedTextView(in: panel))
-        submittedEditor.string = "Failed steering"
-        submittedEditor.didChangeText()
-        let returnEvent = try returnKeyEvent(for: panel)
-        submittedEditor.keyDown(with: returnEvent)
-        await steerGate.waitUntilEntered()
-        defer { Task { await steerGate.open() } }
-
-        XCTAssertTrue(session.isSubmittingInput)
-        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
-        XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        session.composerText = "Newer draft"
-        submittedEditor.keyDown(with: returnEvent)
-        await Task.yield()
-        let duplicateRequests = await service.steerRequestsSnapshot()
-        XCTAssertEqual(duplicateRequests.count, 1)
-
-        await steerGate.open()
-        await waitForConversationSubmissionToSettle(session)
-
-        XCTAssertEqual(
-            session.composerText,
-            "Failed steering\nNewer draft"
-        )
-        XCTAssertEqual(session.petOwnedTurnID, "turn")
-        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
-        XCTAssertTrue(controller.surfaceSnapshot.isStopEnabled)
-        let restoredEditor = try XCTUnwrap(try hostedTextView(in: panel))
-        XCTAssertEqual(restoredEditor.string, "Failed steering\nNewer draft")
-        XCTAssertEqual(
-            restoredEditor.accessibilityLabel(),
-            "Steer current turn"
-        )
-        let completedRequests = await service.steerRequestsSnapshot()
-        XCTAssertEqual(completedRequests.count, 1)
-    }
-
-    func testTerminalCompletionDuringSteerReturnsToIdleComposer() async throws {
-        let steerGate = ConversationPanelTestGate()
-        let service = ConversationPanelTestService(
-            startedThreadIDs: ["task"],
-            steerGate: steerGate
-        )
-        let fixture = try await makeOwnedWaitingFixture(service: service)
-        let session = fixture.session
-        let controller = fixture.controller
-        let panel = fixture.panel
-        defer { controller.dispose() }
-        let steeringEditor = try XCTUnwrap(try hostedTextView(in: panel))
-        steeringEditor.string = "Finish while steering"
-        steeringEditor.didChangeText()
-        steeringEditor.keyDown(with: try returnKeyEvent(for: panel))
-        await steerGate.waitUntilEntered()
-        defer { Task { await steerGate.open() } }
+        XCTAssertNil(try hostedTextView(in: panel))
 
         await service.emit(
             .turnCompleted(
@@ -733,11 +609,7 @@ final class ConversationPanelTests: XCTestCase {
         )
         XCTAssertFalse(session.isTurnActive)
         XCTAssertNil(session.petOwnedTurnID)
-        XCTAssertTrue(session.isSubmittingInput)
-        XCTAssertEqual(controller.surfaceSnapshot.state, .waiting)
-
-        await steerGate.open()
-        await waitForConversationSubmissionToSettle(session)
+        await waitForMainQueueTurn()
 
         XCTAssertEqual(controller.surfaceSnapshot.state, .composing)
         XCTAssertFalse(controller.surfaceSnapshot.isStopEnabled)
@@ -746,7 +618,7 @@ final class ConversationPanelTests: XCTestCase {
         XCTAssertTrue(idleEditor.isEditable)
         XCTAssertEqual(idleEditor.accessibilityLabel(), "Message Desktop Pet")
         let requests = await service.steerRequestsSnapshot()
-        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testExternalActiveTurnHasNoEditorSteerOrStopPath() async throws {
