@@ -6,21 +6,33 @@ if [[ $# -ne 1 ]]; then
   exit 64
 fi
 
-SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
-CHARACTER_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd)"
+SCRIPT_DIRECTORY="$(cd -P "$(dirname "$0")" && pwd -P)"
+CHARACTER_DIRECTORY="$(cd -P "$SCRIPT_DIRECTORY/.." && pwd -P)"
 EMBEDDED_DIRECTORY="$CHARACTER_DIRECTORY/Embedded"
 PUBLIC_DIRECTORY="$CHARACTER_DIRECTORY/public"
 MANIFEST_PATH="$CHARACTER_DIRECTORY/asset-manifest.json"
 CATALOG_ASSETS_PATH="$CHARACTER_DIRECTORY/generated/catalog-assets.sh"
 RESOURCES_DIRECTORY="$1"
 
-if [[ "$RESOURCES_DIRECTORY" != */Character || "$RESOURCES_DIRECTORY" == "/Character" ]]; then
+if [[ "$RESOURCES_DIRECTORY" != /* || "${RESOURCES_DIRECTORY##*/}" != "Character" || "$RESOURCES_DIRECTORY" == "/Character" ]]; then
   echo "Refusing unsafe Character resource destination: $RESOURCES_DIRECTORY" >&2
   exit 64
 fi
 if [[ -L "$RESOURCES_DIRECTORY" ]]; then
   echo "Refusing symlinked Character resource destination: $RESOURCES_DIRECTORY" >&2
   exit 1
+fi
+RESOURCES_PARENT_DIRECTORY="${RESOURCES_DIRECTORY%/*}"
+if ! RESOURCES_PARENT_DIRECTORY="$(cd -P "$RESOURCES_PARENT_DIRECTORY" 2>/dev/null && pwd -P)"; then
+  echo "Refusing unsafe Character resource destination: $RESOURCES_DIRECTORY" >&2
+  exit 64
+fi
+RESOURCES_DIRECTORY="$RESOURCES_PARENT_DIRECTORY/Character"
+if [[ "$RESOURCES_DIRECTORY" == "$CHARACTER_DIRECTORY" ||
+      "$RESOURCES_DIRECTORY" == "$CHARACTER_DIRECTORY/"* ||
+      "$CHARACTER_DIRECTORY" == "$RESOURCES_DIRECTORY/"* ]]; then
+  echo "Refusing unsafe Character resource destination: $RESOURCES_DIRECTORY" >&2
+  exit 64
 fi
 
 embedded_files=(

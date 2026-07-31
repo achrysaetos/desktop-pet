@@ -25,6 +25,104 @@ afterEach(async () => {
 });
 
 describe("Xcode character resource staging", () => {
+  it("rejects a relative source alias without deleting the source", async () => {
+    const fixture = await createFixture();
+    const sentinel = join(fixture.character, "source-sentinel.txt");
+    await writeFile(sentinel, "source survives");
+
+    const failure = await execFileAsync(
+      "/bin/bash",
+      [fixture.builder, "./Character"],
+      { cwd: fixture.root },
+    ).then(() => null, (error) => error);
+
+    await expect(readFile(sentinel, "utf8")).resolves.toBe("source survives");
+    expect(failure).toMatchObject({
+      stderr: expect.stringContaining("Refusing unsafe Character resource destination"),
+    });
+  });
+
+  it("rejects the absolute source directory without deleting the source", async () => {
+    const fixture = await createFixture();
+    const sentinel = join(fixture.character, "source-sentinel.txt");
+    await writeFile(sentinel, "source survives");
+
+    const failure = await execFileAsync(
+      "/bin/bash",
+      [fixture.builder, fixture.character],
+    ).then(() => null, (error) => error);
+
+    await expect(readFile(sentinel, "utf8")).resolves.toBe("source survives");
+    expect(failure).toMatchObject({
+      stderr: expect.stringContaining("Refusing unsafe Character resource destination"),
+    });
+  });
+
+  it("rejects a source alias through a symlinked parent without deleting the source", async () => {
+    const fixture = await createFixture();
+    const sentinel = join(fixture.character, "source-sentinel.txt");
+    const sourceAlias = join(fixture.root, "source-alias");
+    await writeFile(sentinel, "source survives");
+    await symlink(".", sourceAlias);
+
+    const failure = await execFileAsync(
+      "/bin/bash",
+      [fixture.builder, join(sourceAlias, "Character")],
+    ).then(() => null, (error) => error);
+
+    await expect(readFile(sentinel, "utf8")).resolves.toBe("source survives");
+    expect(failure).toMatchObject({
+      stderr: expect.stringContaining("Refusing unsafe Character resource destination"),
+    });
+  });
+
+  it("rejects a destination inside the source directory", async () => {
+    const fixture = await createFixture();
+    const destination = join(fixture.character, "Build/Resources/Character");
+    await mkdir(dirname(destination), { recursive: true });
+
+    const failure = await execFileAsync(
+      "/bin/bash",
+      [fixture.builder, destination],
+    ).then(() => null, (error) => error);
+
+    expect(failure).toMatchObject({
+      stderr: expect.stringContaining("Refusing unsafe Character resource destination"),
+    });
+  });
+
+  it("rejects a destination that contains the source directory", async () => {
+    const fixture = await createFixture({ sourceInsideDestination: true });
+    const sentinel = join(fixture.character, "source-sentinel.txt");
+    await writeFile(sentinel, "source survives");
+
+    const failure = await execFileAsync(
+      "/bin/bash",
+      [fixture.builder, fixture.destination],
+    ).then(() => null, (error) => error);
+
+    await expect(readFile(sentinel, "utf8")).resolves.toBe("source survives");
+    expect(failure).toMatchObject({
+      stderr: expect.stringContaining("Refusing unsafe Character resource destination"),
+    });
+  });
+
+  it("rejects a destination whose parent does not exist", async () => {
+    const fixture = await createFixture();
+    const missingParent = join(fixture.root, "missing-parent");
+    const destination = join(missingParent, "Character");
+
+    const failure = await execFileAsync(
+      "/bin/bash",
+      [fixture.builder, destination],
+    ).then(() => null, (error) => error);
+
+    expect(failure).toMatchObject({
+      stderr: expect.stringContaining("Refusing unsafe Character resource destination"),
+    });
+    await expect(readdir(missingParent)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("replaces stale regular, symlink, and special entries with the exact bundle", async () => {
     const fixture = await createFixture();
     await writeFile(join(fixture.destination, "stale.txt"), "stale");
@@ -73,12 +171,14 @@ describe("Xcode character resource staging", () => {
   });
 });
 
-async function createFixture() {
+async function createFixture({ sourceInsideDestination = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "desktop-pet-xcode-staging-test-"));
   fixtureRoots.push(root);
-  const character = join(root, "Character");
-  const builder = join(character, "scripts/build-xcode-resources.sh");
   const destination = join(root, "Build/Contents/Resources/Character");
+  const character = sourceInsideDestination
+    ? join(destination, "Source/Character")
+    : join(root, "Character");
+  const builder = join(character, "scripts/build-xcode-resources.sh");
   await mkdir(dirname(builder), { recursive: true });
   await mkdir(destination, { recursive: true });
   await writeFile(
