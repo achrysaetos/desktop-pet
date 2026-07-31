@@ -1352,6 +1352,130 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(info.approvalPolicy, "on-request")
     }
 
+    func testStartRejectsMismatchedEffectiveCWDWithoutPublishingOrDisconnecting() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        guard case .connected = await events.next() else {
+            return XCTFail("Expected connected event")
+        }
+
+        let start = Task { try await server.startThread(cwd: "/tmp/project") }
+        let startValue = await outgoing.next()
+        let startData = try XCTUnwrap(startValue)
+        guard case let .request(startID, method, params) =
+            try RPCMessageCodec.decode(startData)
+        else {
+            return XCTFail("Expected thread/start request")
+        }
+        XCTAssertEqual(method, "thread/start")
+        XCTAssertEqual(params, .object(["cwd": .string("/tmp/project")]))
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: startID,
+                result: threadResult(
+                    id: "started-thread",
+                    effectiveCWD: .string("/tmp/other")
+                )
+            )
+        )
+
+        do {
+            _ = try await start.value
+            XCTFail("Expected mismatched effective cwd to be rejected")
+        } catch let error as CodexBridgeError {
+            guard case .malformedResponse = error else {
+                return XCTFail("Expected malformed response, got \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let publishedEvents = await events.values
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertTrue(publishedEvents.isEmpty)
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
+    }
+
+    func testStartUsesRequestedCWDFallbackWhenTopLevelCWDOmittedDespiteNestedMetadata() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let start = Task { try await server.startThread(cwd: "/tmp/project") }
+        let startValue = await outgoing.next()
+        let startData = try XCTUnwrap(startValue)
+        guard case let .request(startID, method, _) = try RPCMessageCodec.decode(startData) else {
+            return XCTFail("Expected thread/start request")
+        }
+        XCTAssertEqual(method, "thread/start")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: startID,
+                result: threadResult(
+                    id: "started-thread",
+                    effectiveCWD: nil,
+                    nestedCWD: "/tmp/other"
+                )
+            )
+        )
+
+        let info = try await start.value
+        XCTAssertEqual(info.id, "started-thread")
+        XCTAssertEqual(info.cwd, "/tmp/project")
+        await server.disconnect()
+    }
+
+    func testStartRejectsPresentNonStringEffectiveCWDInsteadOfUsingFallback() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let start = Task { try await server.startThread(cwd: "/tmp/project") }
+        let startValue = await outgoing.next()
+        let startData = try XCTUnwrap(startValue)
+        guard case let .request(startID, method, _) = try RPCMessageCodec.decode(startData) else {
+            return XCTFail("Expected thread/start request")
+        }
+        XCTAssertEqual(method, "thread/start")
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: startID,
+                result: threadResult(
+                    id: "started-thread",
+                    effectiveCWD: .number(7)
+                )
+            )
+        )
+
+        do {
+            _ = try await start.value
+            XCTFail("Expected present non-string cwd to be rejected")
+        } catch let error as CodexBridgeError {
+            guard case .malformedResponse = error else {
+                return XCTFail("Expected malformed response, got \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        await server.disconnect()
+    }
+
     func testResumeRejectsMismatchedThreadIdentityWithoutPublishingOrDisconnecting() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
@@ -1427,6 +1551,75 @@ final class CodexAppServerTests: XCTestCase {
                     "thread/resume returned an unexpected thread.id"
                 )
             )
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let publishedEvents = await events.values
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertTrue(publishedEvents.isEmpty)
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
+    }
+
+    func testResumeRejectsMismatchedEffectiveCWDWithoutPublishingOrDisconnecting() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        guard case .connected = await events.next() else {
+            return XCTFail("Expected connected event")
+        }
+
+        let resume = Task {
+            try await server.resumeThread(
+                threadId: "resumed-thread",
+                cwd: "/tmp/project"
+            )
+        }
+        let resumeValue = await outgoing.next()
+        let resumeData = try XCTUnwrap(resumeValue)
+        guard case let .request(resumeID, method, params) =
+            try RPCMessageCodec.decode(resumeData)
+        else {
+            return XCTFail("Expected thread/resume request")
+        }
+        XCTAssertEqual(method, "thread/resume")
+        XCTAssertEqual(
+            params,
+            .object([
+                "threadId": .string("resumed-thread"),
+                "cwd": .string("/tmp/project"),
+            ])
+        )
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: resumeID,
+                result: threadResult(
+                    id: "resumed-thread",
+                    effectiveCWD: .string("/tmp/other")
+                )
+            )
+        )
+
+        do {
+            _ = try await resume.value
+            XCTFail("Expected mismatched effective cwd to be rejected")
+        } catch let error as CodexBridgeError {
+            guard case .malformedResponse = error else {
+                return XCTFail("Expected malformed response, got \(error)")
+            }
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
@@ -2465,21 +2658,29 @@ final class CodexAppServerTests: XCTestCase {
         _ = try await connect.value
     }
 
-    private func threadResult(id: String) -> JSONValue {
-        .object([
+    private func threadResult(
+        id: String,
+        effectiveCWD: JSONValue? = .string("/tmp/project"),
+        nestedCWD: String = "/tmp/project"
+    ) -> JSONValue {
+        var result: [String: JSONValue] = [
             "thread": threadObject(
                 id: id,
+                cwd: nestedCWD,
                 name: "Thread name",
                 preview: "Thread preview",
                 recencyAt: 1_700_000_000
             ),
-            "cwd": .string("/tmp/project"),
             "model": .string("gpt-5-codex"),
             "modelProvider": .string("openai"),
             "sandbox": .string("workspace-write"),
             "approvalPolicy": .string("on-request"),
             "approvalsReviewer": .string("user"),
-        ])
+        ]
+        if let effectiveCWD {
+            result["cwd"] = effectiveCWD
+        }
+        return .object(result)
     }
 
     private func threadObject(

@@ -187,6 +187,7 @@ actor CodexAppServer {
             connectionEpoch: connectionEpoch
         )
         let info = try Self.parseThread(result, fallbackCWD: cwd)
+        try Self.validateEffectiveCWD(info, expectedCWD: cwd)
         await publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }
@@ -203,6 +204,7 @@ actor CodexAppServer {
             fallbackCWD: cwd,
             recoveringActiveTurnID: true
         )
+        try Self.validateEffectiveCWD(info, expectedCWD: cwd)
         guard info.id == threadId else {
             throw CodexBridgeError.malformedResponse(
                 "thread/resume returned an unexpected thread.id"
@@ -991,11 +993,22 @@ actor CodexAppServer {
             ?? thread["updatedAt"]?.int64Value
             ?? 0
         let runtimeStatus = try parseThreadStatus(thread["status"])
+        let effectiveCWD: String
+        if let responseCWD = value["cwd"] {
+            guard let responseCWD = responseCWD.stringValue else {
+                throw CodexBridgeError.malformedResponse(
+                    "thread response cwd was not a string"
+                )
+            }
+            effectiveCWD = responseCWD
+        } else {
+            effectiveCWD = fallbackCWD
+        }
         return ThreadInfo(
             id: id,
             name: thread["name"]?.stringValue,
             preview: thread["preview"]?.stringValue ?? "",
-            cwd: value["cwd"]?.stringValue ?? thread["cwd"]?.stringValue ?? fallbackCWD,
+            cwd: effectiveCWD,
             recencyDate: Date(timeIntervalSince1970: TimeInterval(recency)),
             runtimeStatus: runtimeStatus,
             activeTurnID: recoveringActiveTurnID
@@ -1006,6 +1019,17 @@ actor CodexAppServer {
             approvalPolicy: value["approvalPolicy"]?.displayString,
             approvalsReviewer: value["approvalsReviewer"]?.displayString
         )
+    }
+
+    private static func validateEffectiveCWD(
+        _ info: ThreadInfo,
+        expectedCWD: String
+    ) throws {
+        guard info.cwd == expectedCWD else {
+            throw CodexBridgeError.malformedResponse(
+                "thread response returned an unexpected cwd"
+            )
+        }
     }
 
     private static func activeTurnID(
