@@ -203,6 +203,11 @@ actor CodexAppServer {
             fallbackCWD: cwd,
             recoveringActiveTurnID: true
         )
+        guard info.id == threadId else {
+            throw CodexBridgeError.malformedResponse(
+                "thread/resume returned an unexpected thread.id"
+            )
+        }
         await publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }

@@ -1352,6 +1352,97 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(info.approvalPolicy, "on-request")
     }
 
+    func testResumeRejectsMismatchedThreadIdentityWithoutPublishingOrDisconnecting() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        let events = CodexEventRecorder()
+        try await completeHandshake(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing,
+            eventHandler: { await events.record($0) }
+        )
+        guard case .connected = await events.next() else {
+            return XCTFail("Expected connected event")
+        }
+
+        let resume = Task {
+            try await server.resumeThread(
+                threadId: "requested-thread",
+                cwd: "/tmp/project"
+            )
+        }
+        let resumeValue = await outgoing.next()
+        let resumeData = try XCTUnwrap(resumeValue)
+        guard case let .request(resumeID, resumeMethod, resumeParams) =
+            try RPCMessageCodec.decode(resumeData)
+        else {
+            return XCTFail("Expected thread/resume request")
+        }
+        XCTAssertEqual(resumeMethod, "thread/resume")
+        XCTAssertEqual(
+            resumeParams,
+            .object([
+                "threadId": .string("requested-thread"),
+                "cwd": .string("/tmp/project"),
+            ])
+        )
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: resumeID,
+                result: .object([
+                    "thread": .object([
+                        "id": .string("different-thread"),
+                        "cwd": .string("/tmp/project"),
+                        "name": .string("Different thread"),
+                        "preview": .string("Different preview"),
+                        "recencyAt": .number(1_700_000_000),
+                        "updatedAt": .number(1_700_000_000),
+                        "status": .object(["type": .string("active")]),
+                        "turns": .array([
+                            .object([
+                                "id": .string("active-turn"),
+                                "status": .string("inProgress"),
+                            ]),
+                        ]),
+                    ]),
+                    "cwd": .string("/tmp/project"),
+                    "model": .string("gpt-5-codex"),
+                    "modelProvider": .string("openai"),
+                    "sandbox": .string("workspace-write"),
+                    "approvalPolicy": .string("on-request"),
+                    "approvalsReviewer": .string("user"),
+                ])
+            )
+        )
+
+        do {
+            _ = try await resume.value
+            XCTFail("Expected mismatched thread identity to be rejected")
+        } catch let error as CodexBridgeError {
+            XCTAssertEqual(
+                error,
+                .malformedResponse(
+                    "thread/resume returned an unexpected thread.id"
+                )
+            )
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        try await assertModelListStillWorks(
+            server: server,
+            transport: transport,
+            outgoing: &outgoing
+        )
+        let publishedEvents = await events.values
+        let stopCallCount = await transport.stopCallCount
+        XCTAssertTrue(publishedEvents.isEmpty)
+        XCTAssertEqual(stopCallCount, 0)
+        await server.disconnect()
+    }
+
     func testResumeRecoversOnlyTheActiveTailTurnIdentity() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()
