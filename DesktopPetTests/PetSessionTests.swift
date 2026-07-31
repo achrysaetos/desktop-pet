@@ -2331,6 +2331,97 @@ final class PetSessionTests: XCTestCase {
         XCTAssertTrue(interrupts.isEmpty)
     }
 
+    func testResumedExternalTurnUsesExactIdentityAcrossTerminalStatus() async {
+        let summary = ThreadSummary(
+            id: "resumed-thread",
+            name: "Resumed task",
+            preview: "Continue",
+            cwd: "/tmp",
+            recencyDate: .distantPast
+        )
+        let service = FakeCodexService(
+            recentThreads: [summary],
+            initialThreadStatus: .active,
+            initialActiveTurnID: "resumed-turn"
+        )
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp", threadID: "resumed-thread")
+        )
+        let session = PetSession(serviceFactory: { service }, preferencesStore: store)
+
+        await session.connect()
+        XCTAssertEqual(session.activeTurnID, "resumed-turn")
+        XCTAssertTrue(session.isExternallyActive)
+        XCTAssertEqual(session.presentationState.turnID, "resumed-turn")
+
+        let request = PendingServerRequest(
+            id: .integer(90),
+            method: "item/commandExecution/requestApproval",
+            params: selectedRequestParams(threadID: "resumed-thread")
+        )
+        session.receive(.itemStarted(
+            threadId: "resumed-thread",
+            turnId: "resumed-turn",
+            item: .object(["id": .string("tool-1"), "type": .string("commandExecution")])
+        ))
+        session.receive(.pendingRequest(request))
+        XCTAssertEqual(session.presentationState.activeToolCount, 1)
+        session.receive(.turnCompleted(
+            threadId: "resumed-thread",
+            turnId: "foreign-turn",
+            status: .completed,
+            message: nil
+        ))
+        XCTAssertEqual(session.activeTurnID, "resumed-turn")
+        XCTAssertTrue(session.isTurnActive)
+        XCTAssertEqual(session.pendingRequests, [request])
+        XCTAssertEqual(session.presentationState.activeToolCount, 1)
+        XCTAssertNil(session.turnStatus)
+
+        session.receive(.threadStatusChanged(threadId: "resumed-thread", status: .idle))
+        XCTAssertNil(session.threadInfo?.activeTurnID)
+        XCTAssertEqual(session.activeTurnID, "resumed-turn")
+        XCTAssertEqual(session.pendingRequests, [request])
+
+        session.receive(.turnCompleted(
+            threadId: "resumed-thread",
+            turnId: "resumed-turn",
+            status: .failed,
+            message: "Exact failure"
+        ))
+        XCTAssertEqual(session.turnStatus, .failed)
+        XCTAssertEqual(session.lastError, "Exact failure")
+        XCTAssertFalse(session.isTurnActive)
+        XCTAssertNil(session.activeTurnID)
+        XCTAssertTrue(session.pendingRequests.isEmpty)
+        XCTAssertEqual(session.threadInfo?.runtimeStatus, .idle)
+    }
+
+    func testResumedExternalTerminalFailurePreservesSystemErrorStatus() async {
+        let service = FakeCodexService(
+            initialThreadStatus: .active,
+            initialActiveTurnID: "resumed-turn"
+        )
+        let store = InMemoryPetPreferencesStore(
+            preferences: PetPreferences(selectedFolderPath: "/tmp", threadID: "resumed-thread")
+        )
+        let session = PetSession(serviceFactory: { service }, preferencesStore: store)
+
+        await session.connect()
+        session.receive(.threadStatusChanged(threadId: "resumed-thread", status: .systemError))
+        session.receive(.turnCompleted(
+            threadId: "resumed-thread",
+            turnId: "resumed-turn",
+            status: .failed,
+            message: "Fatal failure"
+        ))
+
+        XCTAssertEqual(session.turnStatus, .failed)
+        XCTAssertEqual(session.threadInfo?.runtimeStatus, .systemError)
+        XCTAssertEqual(session.healthState, .error("Fatal failure"))
+        XCTAssertNil(session.activeTurnID)
+    }
+
     func testStopReturnsWhetherInterruptSubmissionSucceeded() async {
         let service = FakeCodexService(failingInterruptRequestNumbers: [2])
         let session = makeConnectedSession(service: service)
@@ -3936,6 +4027,7 @@ private actor FakeCodexService: CodexServing {
     private let completesFirstTurnBeforeResponse: Bool
     private let provisionalTurnIDBeforeResponse: String?
     private let initialThreadStatus: ThreadRuntimeStatus
+    private let initialActiveTurnID: String?
     private let approvalPolicy: String
     private let liveVoiceAvailability: LiveVoiceAvailability
     private let actionLog: SessionVoiceActionLog?
@@ -3967,6 +4059,7 @@ private actor FakeCodexService: CodexServing {
         completesFirstTurnBeforeResponse: Bool = false,
         provisionalTurnIDBeforeResponse: String? = nil,
         initialThreadStatus: ThreadRuntimeStatus = .idle,
+        initialActiveTurnID: String? = nil,
         approvalPolicy: String = "on-request",
         liveVoiceAvailability: LiveVoiceAvailability = .unavailable(
             .unsupportedCodexVersion(expected: "0.145.0", detected: "test")
@@ -4002,6 +4095,7 @@ private actor FakeCodexService: CodexServing {
         self.completesFirstTurnBeforeResponse = completesFirstTurnBeforeResponse
         self.provisionalTurnIDBeforeResponse = provisionalTurnIDBeforeResponse
         self.initialThreadStatus = initialThreadStatus
+        self.initialActiveTurnID = initialActiveTurnID
         self.approvalPolicy = approvalPolicy
         self.liveVoiceAvailability = liveVoiceAvailability
         self.actionLog = actionLog
@@ -4105,7 +4199,8 @@ private actor FakeCodexService: CodexServing {
                     preview: summary.preview,
                     cwd: cwd,
                     recencyDate: summary.recencyDate,
-                    runtimeStatus: .idle,
+                    runtimeStatus: initialThreadStatus,
+                    activeTurnID: initialActiveTurnID,
                     model: "gpt-5-codex",
                     sandbox: "workspace-write",
                     approvalPolicy: "on-request",
@@ -4266,6 +4361,7 @@ private actor FakeCodexService: CodexServing {
             cwd: cwd,
             recencyDate: Date(timeIntervalSince1970: 1_700_000_000),
             runtimeStatus: initialThreadStatus,
+            activeTurnID: initialActiveTurnID,
             model: "gpt-5-codex",
             sandbox: "workspace-write",
             approvalPolicy: approvalPolicy,

@@ -749,7 +749,7 @@ final class PetSession: ObservableObject {
         resetResponseText()
         activeToolItemIDs.removeAll()
         turnStatus = nil
-        activeTurnID = nil
+        activeTurnID = thread.activeTurnID
         petOwnedTurnID = nil
         startingTurnID = nil
         provisionalTurnEvents = []
@@ -931,10 +931,10 @@ final class PetSession: ObservableObject {
             guard threadID == threadInfo?.id else { return }
             if let petOwnedTurnID {
                 guard turnID == petOwnedTurnID else { return }
+            } else if let activeTurnID {
+                guard turnID == activeTurnID else { return }
             } else {
-                guard activeTurnID == turnID || threadInfo?.runtimeStatus == .active else {
-                    return
-                }
+                guard threadInfo?.runtimeStatus == .active else { return }
             }
             finishTurn(status: status, message: message)
 
@@ -1107,7 +1107,7 @@ final class PetSession: ObservableObject {
         } else {
             operationalError = nil
         }
-        if let threadInfo {
+        if let threadInfo, threadInfo.runtimeStatus == .active {
             self.threadInfo = threadInfo.updating(runtimeStatus: .idle)
         }
         clearPendingRequests()

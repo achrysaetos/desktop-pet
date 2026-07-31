@@ -1352,6 +1352,110 @@ final class CodexAppServerTests: XCTestCase {
         XCTAssertEqual(info.approvalPolicy, "on-request")
     }
 
+    func testResumeRecoversOnlyTheActiveTailTurnIdentity() async throws {
+        let transport = TestRPCTransport()
+        var outgoing = transport.outgoing.makeAsyncIterator()
+        let server = CodexAppServer(transport: transport)
+        try await completeHandshake(server: server, transport: transport, outgoing: &outgoing)
+
+        let resume = Task {
+            try await server.resumeThread(threadId: "resumed-thread", cwd: "/tmp/project")
+        }
+        let resumeValue = await outgoing.next()
+        let resumeData = try XCTUnwrap(resumeValue)
+        guard case let .request(resumeID, _, _) = try RPCMessageCodec.decode(resumeData) else {
+            return XCTFail("Expected thread/resume request")
+        }
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: resumeID,
+                result: .object([
+                    "thread": .object([
+                        "id": .string("resumed-thread"),
+                        "preview": .string("Thread preview"),
+                        "recencyAt": .number(1_700_000_000),
+                        "status": .object(["type": .string("active")]),
+                        "turns": .array([
+                            .object([
+                                "id": .string("stale-in-progress"),
+                                "status": .string("inProgress"),
+                            ]),
+                            .object([
+                                "id": .string("completed-turn"),
+                                "status": .string("completed"),
+                            ]),
+                            .object([
+                                "id": .string(" resumed-live-turn "),
+                                "status": .string("inProgress"),
+                            ]),
+                        ]),
+                    ]),
+                ])
+            )
+        )
+        let resumedInfo = try await resume.value
+        XCTAssertEqual(resumedInfo.activeTurnID, " resumed-live-turn ")
+
+        let start = Task { try await server.startThread(cwd: "/tmp/project") }
+        let startValue = await outgoing.next()
+        let startData = try XCTUnwrap(startValue)
+        guard case let .request(startID, _, _) = try RPCMessageCodec.decode(startData) else {
+            return XCTFail("Expected thread/start request")
+        }
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: startID,
+                result: .object([
+                    "thread": .object([
+                        "id": .string("fresh-thread"),
+                        "preview": .string("Thread preview"),
+                        "recencyAt": .number(1_700_000_000),
+                        "status": .object(["type": .string("active")]),
+                        "turns": .array([
+                            .object([
+                                "id": .string("fabricated-tail"),
+                                "status": .string("inProgress"),
+                            ]),
+                        ]),
+                    ]),
+                ])
+            )
+        )
+        let startedInfo = try await start.value
+        XCTAssertNil(startedInfo.activeTurnID)
+
+        let malformedResume = Task {
+            try await server.resumeThread(threadId: "malformed-thread", cwd: "/tmp/project")
+        }
+        let malformedValue = await outgoing.next()
+        let malformedData = try XCTUnwrap(malformedValue)
+        guard case let .request(malformedID, _, _) = try RPCMessageCodec.decode(malformedData) else {
+            return XCTFail("Expected thread/resume request")
+        }
+        await transport.receive(
+            try RPCWireEncoder.response(
+                id: malformedID,
+                result: .object([
+                    "thread": .object([
+                        "id": .string("malformed-thread"),
+                        "preview": .string("Thread preview"),
+                        "recencyAt": .number(1_700_000_000),
+                        "status": .object(["type": .string("active")]),
+                        "turns": .array([
+                            .object([
+                                "id": .string("nonblank-but-not-current"),
+                                "status": .string("completed"),
+                            ]),
+                        ]),
+                    ]),
+                ])
+            )
+        )
+        let malformedInfo = try await malformedResume.value
+        XCTAssertNil(malformedInfo.activeTurnID)
+        await server.disconnect()
+    }
+
     func testListsExactRecentThreadsAndParsesSummaryMetadata() async throws {
         let transport = TestRPCTransport()
         var outgoing = transport.outgoing.makeAsyncIterator()

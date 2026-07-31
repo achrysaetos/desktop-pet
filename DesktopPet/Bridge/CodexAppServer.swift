@@ -198,7 +198,11 @@ actor CodexAppServer {
             params: CodexRequestFactory.resumeThreadParams(threadID: threadId, cwd: cwd),
             connectionEpoch: connectionEpoch
         )
-        let info = try Self.parseThread(result, fallbackCWD: cwd)
+        let info = try Self.parseThread(
+            result,
+            fallbackCWD: cwd,
+            recoveringActiveTurnID: true
+        )
         await publish(.threadReady(info), connectionEpoch: connectionEpoch)
         return info
     }
@@ -970,25 +974,46 @@ actor CodexAppServer {
         }
     }
 
-    private static func parseThread(_ value: JSONValue, fallbackCWD: String) throws -> ThreadInfo {
+    private static func parseThread(
+        _ value: JSONValue,
+        fallbackCWD: String,
+        recoveringActiveTurnID: Bool = false
+    ) throws -> ThreadInfo {
         guard let thread = value["thread"], let id = thread["id"]?.stringValue else {
             throw CodexBridgeError.malformedResponse("thread response omitted thread.id")
         }
         let recency = thread["recencyAt"]?.int64Value
             ?? thread["updatedAt"]?.int64Value
             ?? 0
+        let runtimeStatus = try parseThreadStatus(thread["status"])
         return ThreadInfo(
             id: id,
             name: thread["name"]?.stringValue,
             preview: thread["preview"]?.stringValue ?? "",
             cwd: value["cwd"]?.stringValue ?? thread["cwd"]?.stringValue ?? fallbackCWD,
             recencyDate: Date(timeIntervalSince1970: TimeInterval(recency)),
-            runtimeStatus: try parseThreadStatus(thread["status"]),
+            runtimeStatus: runtimeStatus,
+            activeTurnID: recoveringActiveTurnID
+                ? activeTurnID(in: thread, runtimeStatus: runtimeStatus)
+                : nil,
             model: value["model"]?.stringValue,
             sandbox: value["sandbox"]?.displayString,
             approvalPolicy: value["approvalPolicy"]?.displayString,
             approvalsReviewer: value["approvalsReviewer"]?.displayString
         )
+    }
+
+    private static func activeTurnID(
+        in thread: JSONValue,
+        runtimeStatus: ThreadRuntimeStatus
+    ) -> String? {
+        guard runtimeStatus == .active,
+              let tail = thread["turns"]?.arrayValue?.last?.objectValue,
+              tail["status"]?.stringValue == "inProgress",
+              let id = tail["id"]?.stringValue,
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return id
     }
 
     private static func parseThreadSummary(_ value: JSONValue) throws -> ThreadSummary {

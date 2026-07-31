@@ -79,6 +79,7 @@ struct ThreadInfo: Equatable, Sendable {
     let cwd: String
     let recencyDate: Date
     let runtimeStatus: ThreadRuntimeStatus
+    let activeTurnID: String?
     let effectiveModel: String?
     let sandbox: String?
     let approvalPolicy: String?
@@ -94,6 +95,7 @@ struct ThreadInfo: Equatable, Sendable {
         cwd: String,
         recencyDate: Date = .distantPast,
         runtimeStatus: ThreadRuntimeStatus = .notLoaded,
+        activeTurnID: String? = nil,
         model: String?,
         sandbox: String?,
         approvalPolicy: String?,
@@ -105,6 +107,7 @@ struct ThreadInfo: Equatable, Sendable {
         self.cwd = cwd
         self.recencyDate = recencyDate
         self.runtimeStatus = runtimeStatus
+        self.activeTurnID = runtimeStatus == .active ? activeTurnID : nil
         effectiveModel = model
         self.sandbox = sandbox
         self.approvalPolicy = approvalPolicy
@@ -119,6 +122,7 @@ struct ThreadInfo: Equatable, Sendable {
             cwd: cwd,
             recencyDate: recencyDate,
             runtimeStatus: runtimeStatus,
+            activeTurnID: runtimeStatus == .active ? activeTurnID : nil,
             model: effectiveModel,
             sandbox: sandbox,
             approvalPolicy: approvalPolicy,
