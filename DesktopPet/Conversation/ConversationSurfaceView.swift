@@ -388,7 +388,7 @@ struct ConversationSurfaceView: View {
             isSwitchingTask: session.isSwitchingThread,
             isSubmitting: session.isSubmittingInput,
             isTurnActive: session.isTurnActive,
-            petOwnsTurn: session.petOwnedTurnID != nil
+            petOwnsTurn: session.canSteer
         ).availability
     }
 

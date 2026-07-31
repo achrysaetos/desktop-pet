@@ -66,9 +66,9 @@ enum ConversationPanelSubmissionPolicy {
 enum ConversationPanelActivationPolicy {
     static func shouldRestoreWaiting(
         hasCurrentTask: Bool,
-        petOwnedTurnID: String?
+        canSteer: Bool
     ) -> Bool {
-        hasCurrentTask && petOwnedTurnID != nil
+        hasCurrentTask && canSteer
     }
 }
 
@@ -167,10 +167,15 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         DispatchQueue.main.async { [weak self] in
             guard
                 let self,
-                !self.disposed,
-                self.model.state == .composing,
-                requestedTaskID == self.session.threadInfo?.id,
-                self.session.pendingRequests.isEmpty
+                ConversationComposerFocusPolicy.isEligible(
+                    surfaceState: self.model.state,
+                    enabledAction: self.enabledComposerAction,
+                    panelIsKey: true,
+                    requestedTaskID: requestedTaskID,
+                    currentTaskID: self.session.threadInfo?.id,
+                    hasAttention: !self.session.pendingRequests.isEmpty,
+                    isDisposed: self.disposed
+                )
             else { return }
             self.panel.makeKeyAndOrderFront(nil)
             self.requestComposerFocus(requestedTaskID: requestedTaskID)
@@ -313,6 +318,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             session.$lastError.map { _ in () }.eraseToAnyPublisher(),
         ]
         Publishers.MergeMany(authoritativeWaitingChanges)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] in
                 self?.clearSubmittedInterruptIfStale()
                 self?.reconcileWaitingState()
@@ -411,7 +417,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         submissionResult = nil
         submissionGeneration &+= 1
         let generation = submissionGeneration
-        model.setStopAvailable(session.petOwnedTurnID != nil)
+        model.setStopAvailable(session.canSteer)
         updatePanelPresentation()
         refitAndPosition()
 
@@ -467,6 +473,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             !disposed,
             model.state == .waiting,
             model.isStopEnabled,
+            session.canSteer,
             let taskID = session.threadInfo?.id,
             let turnID = session.petOwnedTurnID
         else { return nil }
@@ -502,7 +509,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
         guard
             ConversationPanelActivationPolicy.shouldRestoreWaiting(
                 hasCurrentTask: session.threadInfo != nil,
-                petOwnedTurnID: session.petOwnedTurnID
+                canSteer: session.canSteer
             ),
             let taskID = session.threadInfo?.id,
             let turnID = session.petOwnedTurnID
@@ -515,7 +522,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
 
         waitingTaskID = taskID
         submissionResult = true
-        model.setStopAvailable(true)
+        model.setStopAvailable(session.canSteer)
         if submittedInterrupt?.taskID == taskID, submittedInterrupt?.turnID == turnID {
             model.markStopSubmitted()
         }
@@ -543,7 +550,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             return
         }
 
-        model.setStopAvailable(session.petOwnedTurnID != nil)
+        model.setStopAvailable(session.canSteer)
         let hasDraft = !session.composerText
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
@@ -632,7 +639,7 @@ final class ConversationPanelController: NSObject, CharacterConversationControll
             isSwitchingTask: session.isSwitchingThread,
             isSubmitting: session.isSubmittingInput,
             isTurnActive: session.isTurnActive,
-            petOwnsTurn: session.petOwnedTurnID != nil
+            petOwnsTurn: session.canSteer
         ).availability {
         case let .enabled(action):
             return action
